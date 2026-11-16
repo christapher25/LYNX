@@ -1,4 +1,61 @@
-# LYNX tab-team handover (written by LEAD, 2026-11-13, on the owner's WRAP-UP AND STOP)
+# LYNX tab-team handover
+
+## STOP OF 2026-11-16 (written by LEAD on the owner's STOP FOR TODAY; newest first, the 2026-11-13 handover follows unchanged)
+
+Lean mode today: LEAD, DEV-A, TESTER. All loops are stopped. NO job is running. Nothing was pushed, no branch or data deleted. Nothing from row 21 has been applied to data.
+main = d894e5c (team restart: lean-mode team scripts, stage queue rows 20-22) plus this handover commit. NOTHING ELSE WAS MERGED TODAY: no task had all three reviews.
+
+### 1. Owner's order of 2026-11-16 and where each step stands
+1. data_refresh rerun: NOT DONE. Three runs failed at the same downstream step (corporate-actions refresh), each on transient NSE timeouts: 20261115_220002 (the owner's Sunday scheduled task; 3 symbols), 20261116_131529 (19 symbols), 20261116_143635 (1 symbol, SUMIT). One failed symbol in about 2,300 stops the chain; a pass takes about 80 minutes. The nine raw ingesters did succeed: raw sources are on disk to 2026-11-13 (fno_ban 2026-11-16, announcements 2026-11-15). Adjusted prices, universe and features still end 2026-11-09. The fix is task R20-12 (below). `--start` is still 2026-11-09 on purpose (it is also the corporate-actions refresh-from date); move it to 2026-11-13 only after a run passes.
+2. Row 21 (owner decision A: 297 price-consistent changes approved in 288 symbols; 44 held, listed with reasons in OWNER.md section 3): apply step and guard extension are built and waiting for review (R21-3, R21-4). Not applied.
+3. M3 data-corrected re-run + affected-trade count: tooling built, waiting for review (R21-5). Not run.
+4. App track: queue rows 22a/22b/22c added; brief APP-1 written (FastAPI read-only snapshot). Not started by DEV-A.
+Also done: row 20 status in STAGE_QUEUE.md updated; tools\team\setup-team.ps1 and launch-team.ps1 committed (d894e5c).
+
+### 2. Unmerged work (every branch below is kept; none is merged)
+| Task | What | Branch @ head | Tester branch | Dev | Test | Security (LEAD) | Verify |
+|---|---|---|---|---|---|---|---|
+| R20-12 | Corporate-actions refresh retries only its failed symbols (2 more rounds) | row20/refresh-retry-failed @ 92526cb | tester/R20-12 @ 16ef1d5 | READY | APPROVED | CLEAR | MISSING |
+| R21-3 | Row 21: build the approved file (297) and apply only parser-derived fields | row21/apply-reparse @ f04da58 | tester/R21-3 @ 6aa210b | READY | APPROVED | CLEAR | MISSING |
+| R21-4 | History guard `--expected-reparse` | row21/guard-reparse @ 483f315 | tester/R21-4 @ 6fcff28 | READY | APPROVED | CLEAR | MISSING |
+| R21-5 | M3 datafix re-run tooling (tag `datafix`, `--data-end` cap) + affected-trade count | row21/m3-datafix-rerun @ 7ebdc52 | - | READY | MISSING | MISSING | MISSING |
+| R20-11 | NSDL FPI step in data_refresh + two R20-10 follow-up warnings (owner decision B) | not started (brief written) | - | - | - | - | - |
+| APP-1 | FastAPI read-only signal snapshot (queue row 22a) | not started (brief written) | - | - | - | - | - |
+Why nothing merged: in lean mode TESTER also writes the verifier report (`reports\<ID>-verify.md`); it wrote the test reports but no verify report, although BOARD.md asked for it from 16:10. LEAD does not merge with a review missing. Briefs: LYNX-team\tasks\ (copied to docs/team/board/tasks/). Reports: LYNX-team\reports\.
+Low findings logged for a small follow-up task after the merges (not blocking): R21-3: refuse a `symbol` that is not a plain file stem (tester xfail test waits for it); tighten the in-code comparison for null-typed columns. R20-12: a symbol whose file vanishes before its retry is counted "recovered" (tester xfail test waits for it); a dangling comment line.
+
+### 3. Found today (not in the 2026-11-13 handover)
+- Three Windows scheduled tasks exist: "LYNX data refresh" (ran Sun 2026-11-15 22:00), "LYNX paper log" (ran Mon 2026-11-16 08:50), "LYNX publication monitor". LEAD touched none of them.
+- The scheduled paper log CRASHED (`ValueError: No objects to concatenate`, run_m1b.build_candidates) because adjusted prices ended 2026-11-09. It appended NO row (`data/processed/paper_log/runs.jsonl` unchanged since 2026-11-09); it wrote a model refit under `data/processed/paper_log/models/`. Its staleness check looks at the raw bhavcopy, not the adjusted prices: a small fix to brief later.
+- It will fire again Monday 2026-11-23 08:50 and would then append a permanent row, before the six backfill weeks and, if row 21 is not applied by then, on uncorrected prices. Owner decides whether to disable it (command in OWNER.md).
+- The Sunday data_refresh task will fire again 2026-11-22 22:00 and will fail at the same step unless R20-12 is merged first. It is harmless when it fails (files of failed symbols untouched, nothing downstream runs).
+- M3 caches (candidates, labels, features, regime) are keyed by code and file stat, and a tagged run wrote labels into the shared `m3/labels_hold` and read candidates from `m1b/`: R21-5 isolates the tagged run and caps sessions at the original run's last session, so the re-run differs from the record only in the corrected data.
+
+### 4. LEAD's choices today that the owner may overrule (also in OWNER.md)
+- data_refresh `--start` = last date for which the WHOLE chain passed (kept at 2026-11-09), not the newest raw file.
+- M3 data-corrected re-run: committed tuned hyperparameters, no re-tune; last decision date 2026-09-30; sessions and prices capped at the original run's last session.
+- After row 21, breadth history will change (computed from every member's adjusted close): one guard run with breadth exempt + compare report, as decided for breadth on 2026-11-12; the weekly guard then needs a new snapshot (owner's `--force`).
+- Guard rule for the universe after row 21: only AVG_TURNOVER may differ (float product of adjusted close and volume); LEAD will bound it with a before/after comparison. Keep a copy of `data/processed/universe/` and the breadth file BEFORE applying.
+- APP-1: four provisional points (Lite = counts only; Max watchlist without rules for rejected names; bearer tokens stored as hashes, passkeys later; disclaimer text naming M3 NO-GO). No stop/target fields: hold-to-horizon has none.
+
+### 5. Next, in order (on the owner's restart)
+1. TESTER: write `R20-12-verify.md` (92526cb), `R21-3-verify.md` (f04da58), `R21-4-verify.md` (483f315); then test + verify for R21-5 (7ebdc52). Or the owner tells LEAD to do the verifier's checks. LEAD: security review of R21-5.
+2. LEAD: merge R20-12 (+ tester/R20-12), then start `data_refresh` (about 1.5-3 hours with the rebuilds; RAM gate 2 GB); confirm the guard passes at its end; then set `--start` to 2026-11-13 in the job entry (owner commits the allowlist).
+3. LEAD: merge R21-3 and R21-4 (+ tester branches). Run `build-approved` to the committed file `docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json` (expect 297 / 288 symbols / 44 held), commit it. Copy the universe directory and the breadth file to `logs/row21/before/`. Add job entries (apply, guard with `--expected-reparse`, one-run guard with breadth exempt) with the Edit tool; owner commits the allowlist. Then: apply (expect 288 applied, 0 failed) -> adjust_prices -> universe -> delivery, pledging, circuits, fno, flows, breadth -> guard -> compare_breadth report -> universe comparison.
+4. LEAD: merge R21-5, add the `m3fix_*` job entries from its report, run the datafix re-run (`--tag datafix --end 2026-09-30 --data-end <original last session>`), the report (`logs/m3_report_datafix.md`; `logs/m3_report.md` untouched) and the affected-trade count. Then STOP for the owner.
+5. DEV-A in parallel: R20-11, then APP-1. Then the small follow-up task for the low findings, and the paper-log staleness check.
+6. Paper-log backfill: only after row 21 is applied AND on the owner's explicit go (decision C).
+
+### 6. The owner's open items
+- Nudge TESTER for the verify reports, or hand the verifier's checks to LEAD (OWNER.md item 00).
+- Restart the DEV-A tab (long context; its handoff is in reports\R21-5-dev.md).
+- Decide whether to disable the "LYNX paper log" scheduled task before 2026-11-23 08:50.
+- Confirm or change the choices in section 4.
+- Later: commit `scripts\jobs.json` whenever LEAD reports an allowlist edit (none is pending today: the file is unchanged).
+
+---
+
+## HANDOVER OF 2026-11-13 (written by LEAD, 2026-11-13, on the owner's WRAP-UP AND STOP)
 
 Team: LEAD, DEV-A, DEV-B, TESTER, SECURITY, VERIFIER, each in its own tab and worktree (set-up scripts in `tools/team/`).
 All loops are stopped. No job is running. Nothing was pushed, no branch was deleted, no data was deleted.
