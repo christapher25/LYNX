@@ -181,6 +181,7 @@ def test_build_no_stored_row_or_duplicate_rows_refused(world, tmp_path):
     world.write()
     assert world.build() == 2
     assert not world.approved.exists()
+    (tmp_path / "w2").mkdir()
     w2 = World(tmp_path / "w2")
     w2.files["AAA"].append(dict(w2.files["AAA"][1]))
     w2.write()
@@ -250,12 +251,10 @@ def test_apply_changes_only_listed_fields_of_listed_rows(built):
             if name not in FIELDS:
                 assert new.schema.field(name).type == old.schema.field(name).type, (sym, name)
                 assert new[name].equals(old[name]), (sym, name)
-    # untouched rows: every cell equal
-    a_old, a_new = before["AAA"].to_pandas(), built.table("AAA").to_pandas()
-    pd.testing.assert_series_equal(a_new.iloc[0].astype(object), a_old.iloc[0].astype(object), check_names=False)
-    b_old, b_new = before["BBB"].to_pandas(), built.table("BBB").to_pandas()
-    for f in FIELDS:
-        assert prp._same(b_new.loc[1, f], b_old.loc[1, f]), f
+    # untouched rows: every listed cell equal (a null-typed column may become typed; null stays null)
+    for sym, i in (("AAA", 0), ("BBB", 1), ("CCC", 0)):
+        o, n = before[sym].to_pylist()[i], built.table(sym).to_pylist()[i]
+        assert all(prp._same(n[f], o[f]) for f in FIELDS), (sym, i)
     # listed rows: exactly the new values
     got = built.table("AAA").to_pylist()[1]
     assert got["adjustment_factor"] == 0.5 and got["face_value_from"] == 10.0 and got["face_value_to"] == 5.0
