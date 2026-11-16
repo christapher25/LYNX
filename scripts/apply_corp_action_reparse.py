@@ -233,7 +233,8 @@ def _apply_symbol(path: Path, entries: list[dict], dry_run: bool) -> dict:
             table = _build_table(original.schema, work)
             check = lambda tmp: _check_written(tmp, original, changed)       # noqa: E731
             if dry_run:
-                with tempfile.TemporaryDirectory() as d:
+                # the check file is outside data/; a Windows lock on it (scanner/indexer) when cleaning up is not a symbol failure
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
                     tmp = Path(d) / path.name
                     pq.write_table(table, tmp, compression="snappy")
                     check(tmp)

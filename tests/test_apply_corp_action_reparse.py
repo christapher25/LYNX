@@ -328,6 +328,27 @@ def test_apply_dry_run_leaves_every_file_identical(built):
     assert {x["symbol"]: x["status"] for x in s["symbols"]} == {"AAA": "applied", "BBB": "applied"}
 
 
+def test_apply_dry_run_tolerates_locked_temp_cleanup(built, monkeypatch):
+    """Seen on the real run: Windows refused to delete the dry-run check file (WinError 32). That file is outside data/ and
+    the check has already passed, so the symbol must not fail."""
+    import tempfile
+    real = tempfile.TemporaryDirectory
+
+    class Locked(real):
+        def __init__(self, *a, ignore_cleanup_errors=False, **kw):
+            super().__init__(*a, ignore_cleanup_errors=ignore_cleanup_errors, **kw)
+            self._ignore = ignore_cleanup_errors
+
+        def __exit__(self, *exc):
+            super().__exit__(*exc)
+            if not self._ignore:
+                raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(acr.tempfile, "TemporaryDirectory", Locked)
+    assert built.apply("--dry-run") == 0
+    assert {x["symbol"]: x["status"] for x in built.summary_doc()["symbols"]} == {"AAA": "applied", "BBB": "applied"}
+
+
 def test_apply_never_applies_held(built):
     before = (built.actions / "CCC.parquet").read_bytes()
     assert built.apply() == 0
