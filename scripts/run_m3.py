@@ -31,6 +31,7 @@ Realised FDR is an empirical number. q = 0.30 is an engineering target, not a gu
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import hashlib
 import inspect
@@ -59,6 +60,8 @@ WINDOW_START = run_m1.WINDOW_START
 CLIFF = m1.LIQUIDITY_CLIFF_RANK                      # fixed by the pre-registration (top 200 by trailing turnover)
 LOG_ARMS = (*m3.ARMS, "ungated")
 NO_LEVEL = math.inf                                  # hold-to-horizon has no stop and no target: k_s = k_t = infinity in the chunk key
+DATAFIX_TAG = "datafix"                              # R21-5: the data-corrected re-run (row 21); fixed by LEAD
+SHARED_DIRS = ("m3", "m1b", "m1", "m2", "baselines")  # a tagged (non-mechanics) run neither reads nor writes these
 
 
 def _logger(tag: str) -> None:
@@ -84,7 +87,27 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--force", action="store_true", help="rebuild this stage's outputs (overwrites its own files; nothing is deleted)")
     ap.add_argument("--mechanics-check", action="store_true", help="LightGBM stand-in, MECHANICS_ prefix: NOT a result")
     ap.add_argument("--tag", default="", help="suffix for the output directory; small checks never touch the full-run files")
+    ap.add_argument("--data-end", default=None, help="tagged runs only (required with tag datafix): cap the session calendar and every "
+                                                     "price bar at this date, so the run sees exactly the sessions the original run saw")
+    ap.add_argument("--approved", default=None, help="--report with tag datafix: the owner-approved corrections file (named with its sha256)")
     return ap
+
+
+def check_args(a) -> None:
+    """Refused before any data is read. A tagged non-mechanics run is a data-corrected re-run: no re-tuning, the fold schedule fixed,
+    --data-end required for the datafix tag, --end allowed only up to --data-end."""
+    if a.data_end and not a.tag:
+        raise SystemExit("--data-end is valid only with a --tag (a data-corrected re-run never writes the original outputs)")
+    if a.tag == DATAFIX_TAG and not a.data_end:
+        raise SystemExit(f"tag {DATAFIX_TAG} requires --data-end (the last session the original run had on disk)")
+    if a.tag == DATAFIX_TAG and a.tune:
+        raise SystemExit(f"tag {DATAFIX_TAG}: no re-tuning; the committed vanta.m3.B1_HOLD_PARAMS_BY_HORIZON are used as they are")
+    if a.data_end and a.end and pd.Timestamp(a.end) > pd.Timestamp(a.data_end):
+        raise SystemExit(f"--end {a.end} is after --data-end {a.data_end}")
+    if a.end and not a.mechanics_check and not (a.tag and a.data_end):
+        raise SystemExit("--end may be used only with --mechanics-check or in a tagged run with --data-end (the judged window is the whole window)")
+    if (a.score or a.impact) and not a.report:
+        refuse_schedule_overrides(a, "score" if a.score else "cell")
 
 
 # ---------------------------------------------------------------------------------------------------------------- paths
@@ -100,25 +123,101 @@ def scored_name(h: int, mechanics: bool) -> str:
     return f"scored_{'MECHANICS_' if mechanics else ''}b1hold_h{h}.parquet"
 
 
-def hold_label_dir(h: int) -> Path:
-    """Shared by every tag: a chunk's file name carries a hash of everything that determines its rows, so tags cannot collide."""
-    return M3_DIR / "labels_hold" / f"h{h}_cliff{CLIFF}_hold_{m3.hold_label_source_fp()}"
+_ROUTE = {"tag": "", "mechanics": False}             # set by route_inputs at the start of every stage; defaults of the cache helpers
+
+
+def _route(tag, mechanics) -> tuple[str, bool]:
+    return (_ROUTE["tag"] if tag is None else tag, _ROUTE["mechanics"] if mechanics is None else mechanics)
+
+
+def isolated(tag: str, mechanics: bool) -> bool:
+    """A tagged, non-mechanics run (the data-corrected re-run): every price-dependent input is rebuilt under m3_<tag>/."""
+    return bool(tag) and not mechanics
+
+
+def inputs_dir(tag: str) -> Path:
+    return out_dir_for(tag) / "inputs"
+
+
+def route_inputs(tag: str, mechanics: bool) -> Path:
+    """Point the M1b/M1 cache globals for this run. Untagged or mechanics: today's read-only source data/processed/m1b (run_m1.M1_DIR left
+    as it is). Isolated: m3_<tag>/inputs for both, so the candidate table, the liquidity rank (whose fallback scans run_m1.M1_DIR for an
+    older file chosen by mtime) and the regime posterior are built and read there and nowhere else."""
+    run_m1b.FORCE = False
+    _ROUTE.update(tag=tag, mechanics=mechanics)
+    if isolated(tag, mechanics):
+        d = inputs_dir(tag)
+        d.mkdir(parents=True, exist_ok=True)
+        run_m1b.M1B_DIR = d
+        run_m1.M1_DIR = d
+        return d
+    run_m1b.M1B_DIR = config.PROCESSED_DATA_DIR / "m1b"
+    return run_m1b.M1B_DIR
+
+
+def capped_sessions(data_end=None) -> pd.DatetimeIndex:
+    s = pd.DatetimeIndex(pd.to_datetime(trading_sessions()))
+    return s[s <= pd.Timestamp(data_end)] if data_end else s
+
+
+@contextlib.contextmanager
+def capped_bars(data_end=None):
+    """While active, the label builder's per-symbol loader (scripts.report_nel_coverage.load_symbol) returns no bar, ATR value, circuit
+    hit or published day after data_end. No-op without data_end."""
+    if not data_end:
+        yield
+        return
+    import scripts.report_nel_coverage as rnc
+    cap = pd.Timestamp(data_end)
+    orig = rnc.load_symbol
+
+    def load(symbol):
+        got = orig(symbol)
+        if got is None:
+            return None
+        bars, atr, hits, cov = got
+        return (bars[bars.index <= cap], atr[atr.index <= cap], hits[pd.to_datetime(hits["date"]) <= cap].reset_index(drop=True),
+                {d for d in cov if pd.Timestamp(d) <= cap})
+    rnc.load_symbol = load
+    try:
+        yield
+    finally:
+        rnc.load_symbol = orig
+
+
+def hold_label_dir(h: int, tag: str | None = None, mechanics: bool | None = None) -> Path:
+    """Untagged and mechanics runs share data/processed/m3/labels_hold (a chunk's name carries a hash of everything that determines its
+    rows). An isolated (data-corrected) run keeps its own under m3_<tag>/labels_hold."""
+    tag, mechanics = _route(tag, mechanics)
+    base = out_dir_for(tag) if isolated(tag, mechanics) else M3_DIR
+    return base / "labels_hold" / f"h{h}_cliff{CLIFF}_hold_{m3.hold_label_source_fp()}"
 
 
 # ---------------------------------------------------------------------------------------------------------------- labels and features
-def load_candidates(sessions: pd.DatetimeIndex) -> pd.DataFrame:
-    """The M1b candidate table (cache; never built here)."""
-    run_m1b.M1B_DIR = config.PROCESSED_DATA_DIR / "m1b"            # read-only source of candidates / regime cache
-    run_m1b.FORCE = False
-    return run_m2.load_candidates(sessions)
+def load_candidates(sessions: pd.DatetimeIndex, tag: str | None = None, mechanics: bool | None = None) -> pd.DataFrame:
+    """Untagged / mechanics: the M1b candidate table (cache; never built here). Isolated: built from the data on disk into m3_<tag>/inputs
+    with M1b's own builder and key (same code path), or read back from there."""
+    tag, mechanics = _route(tag, mechanics)
+    route_inputs(tag, mechanics)
+    if not isolated(tag, mechanics):
+        return run_m2.load_candidates(sessions)
+    dates = run_m1.weekly_dates(sessions, WINDOW_START, sessions[-1])
+    cf = run_m1b.M1B_DIR / f"candidates_cliff{CLIFF}_{dates.min().date()}_{dates.max().date()}_{run_m1b._candidate_key(dates, CLIFF)}.parquet"
+    cands = run_m1b._read_or_none(cf)
+    if cands is None:
+        logger.info(f"tag {tag}: building the candidate table from the data on disk into {cf.parent}")
+        cands = run_m1b.build_candidates(dates, CLIFF)
+        run_m1b._atomic_to_parquet(cands, cf)
+    cands["decision_date"] = pd.to_datetime(cands["decision_date"]).astype("datetime64[ns]")
+    return cands
 
 
-def build_hold_labels(cands: pd.DataFrame, h: int, sessions, terminal) -> pd.DataFrame:
+def build_hold_labels(cands: pd.DataFrame, h: int, sessions, terminal, tag: str | None = None, mechanics: bool | None = None) -> pd.DataFrame:
     """Hold-to-horizon labels (vanta.m2.hold_to_horizon_label via the same chunked, hash-keyed, resumable build_labels the M1b labels use),
-    one chunk file per symbol under data/processed/m3/labels_hold/. Impact is NOT applied here. Rows are exactly the requested
+    one chunk file per symbol under hold_label_dir(h, tag, mechanics). Impact is NOT applied here. Rows are exactly the requested
     (symbol, decision_date) pairs; passing the same candidate set again reuses every finished chunk."""
     with run_m2._hold_labels():
-        labels = run_m1b.build_labels(cands, h, NO_LEVEL, NO_LEVEL, hold_label_dir(h), sessions, terminal)
+        labels = run_m1b.build_labels(cands, h, NO_LEVEL, NO_LEVEL, hold_label_dir(h, tag, mechanics), sessions, terminal)
     df = cands.merge(labels, on=["symbol", "decision_date"], how="left", validate="one_to_one").assign(horizon=h)
     df["fill_status"] = df["fill_status"].fillna("NO_DATA")
     for c in ("decision_date", "label_end_date", "entry_date"):
@@ -180,8 +279,9 @@ def refuse_schedule_overrides(a, what: str) -> None:
     overrides any of that is refused BEFORE any data is read; only a labelled mechanics check may use another schedule."""
     if getattr(a, "mechanics_check", False):
         return
+    end_ok = bool(getattr(a, "tag", "")) and bool(getattr(a, "data_end", None))    # a data-corrected re-run stops at the original's last date
     bad = [k for k, v in (("train_years", a.train_years != 4), ("val_years", a.val_years != 1), ("first_year", a.first_year is not None),
-                          ("max_folds", bool(a.max_folds)), ("end", bool(a.end))) if v]
+                          ("max_folds", bool(a.max_folds)), ("end", bool(a.end) and not end_ok)) if v]
     if bad:
         raise SystemExit(f"{what}: {', '.join(bad)} may be overridden only in a --mechanics-check (M3_PREREG section 4 fixes the fold schedule "
                          "and the window)")
@@ -190,20 +290,22 @@ def refuse_schedule_overrides(a, what: str) -> None:
 # ---------------------------------------------------------------------------------------------------------------- tune
 def run_tune(h: int, a) -> None:
     refuse_schedule_overrides(a, "tune")
+    route_inputs(a.tag, False)
     out_dir = out_dir_for(a.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
     tuned_f = out_dir / f"b1hold_tuned_h{h}.json"
     if tuned_f.exists() and not a.force:
         logger.info(f"{tuned_f.name} exists; skipping (--force to redo). Contents: {tuned_f.read_text()}")
         return
-    sessions = pd.DatetimeIndex(pd.to_datetime(trading_sessions()))
+    sessions = capped_sessions(getattr(a, "data_end", None))
     cands = load_candidates(sessions)
     folds = _make_folds(sessions, h, cands, a)
     f0 = folds[0]
     d0 = cands[cands["decision_date"] < f0.test_start].reset_index(drop=True)      # fold 0's test window and everything later is never read
     logger.info(f"tune h={h}: fold 0 fit [{f0.train_start.date()}, {f0.val_start.date()}), evaluate [{f0.val_start.date()}, "
                 f"{f0.test_start.date()}), embargo {f0.embargo}; {len(d0):,} candidates before the test year")
-    lab = _apply_impact(build_hold_labels(d0, h, sessions, load_terminal_values()), "floor")
+    with capped_bars(getattr(a, "data_end", None)):
+        lab = _apply_impact(build_hold_labels(d0, h, sessions, load_terminal_values()), "floor")
     panel, _ = feature_panel(d0, sessions, _cand_cache_name(sessions), out_dir, a.force)
     best = bl.choose_hyperparameters(m3.B1_HOLD_GRID, lambda p, seed: bl.b1_model_factory(**p)(seed), panel, lab, f0, sessions, seed=0)
     merged = {**bl.B1_PARAMS, **best}
@@ -220,18 +322,20 @@ def run_score(h: int, a) -> None:
     except ValueError as e:
         raise SystemExit(str(e)) from e
     refuse_schedule_overrides(a, "score")
+    route_inputs(a.tag, mech)
     out_dir = out_dir_for(a.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = f"{'MECHANICS_' if mech else ''}b1hold_h{h}"
     if (out_dir / f"scored_{name}.parquet").exists() and not a.force:
         logger.info(f"scored_{name}.parquet exists; skipping (--force to redo)")
         return
-    sessions = pd.DatetimeIndex(pd.to_datetime(trading_sessions()))
+    sessions = capped_sessions(getattr(a, "data_end", None))
     end = pd.Timestamp(a.end) if a.end else sessions[-1]
-    cands = load_candidates(sessions)                          # keyed on the full window; labels are built on the FULL set (chunk reuse)
+    cands = load_candidates(sessions)             # keyed on the full window; labels are built on the FULL set (chunk reuse)
     if a.end:                                                  # a small check: label only what it needs (its own chunks)
         cands = cands[cands["decision_date"] <= end].reset_index(drop=True)
-    df = _apply_impact(build_hold_labels(cands, h, sessions, load_terminal_values()), "floor")
+    with capped_bars(getattr(a, "data_end", None)):
+        df = _apply_impact(build_hold_labels(cands, h, sessions, load_terminal_values()), "floor")
     df = df[df["decision_date"] <= end].reset_index(drop=True)
     folds = _make_folds(sessions, h, df, a)
     logger.info(f"score h={h}: {len(df):,} candidates {df['decision_date'].min().date()}..{df['decision_date'].max().date()}; {len(folds)} folds, "
@@ -291,7 +395,7 @@ def _fingerprint(*files, extra=()) -> str:
 cell_is_current = run_m2.cell_is_current
 
 
-def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool) -> None:
+def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool, data_end=None) -> None:
     out_dir = out_dir_for(tag)
     out_dir.mkdir(parents=True, exist_ok=True)
     st = stem(h, impact)
@@ -301,11 +405,12 @@ def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool
     scored_f = out_dir / scored_name(h, mechanics)
     if not scored_f.exists():
         raise SystemExit(f"{scored_f} is missing: run `python -m scripts.run_m3 --score --horizon {h}` first")
-    sessions = pd.DatetimeIndex(pd.to_datetime(trading_sessions()))
+    sessions = capped_sessions(data_end)
     explicit_end = end is not None
     end = pd.Timestamp(end) if end else sessions[-1]
-    expected_fp = _fingerprint(scored_f, *sorted((config.PROCESSED_DATA_DIR / "m1b").glob(f"candidates_cliff{CLIFF}_*.parquet")),
-                               extra=(h, impact, str(end.date()), mechanics, m3.hold_label_source_fp()))
+    cand_dir = route_inputs(tag, mechanics)                                       # untagged: data/processed/m1b exactly as before
+    extra = (h, impact, str(end.date()), mechanics, m3.hold_label_source_fp()) + ((str(data_end),) if isolated(tag, mechanics) else ())
+    expected_fp = _fingerprint(scored_f, *sorted(cand_dir.glob(f"candidates_cliff{CLIFF}_*.parquet")), extra=extra)
     if not force and cell_is_current(meta_f, files, expected_fp):
         logger.info(f"{st}: outputs exist and match the current inputs/code ({meta_f.name}); skipping")
         return
@@ -314,7 +419,8 @@ def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool
     cands = load_candidates(sessions)
     if explicit_end:                                                                # a small check: label only what it needs
         cands = cands[cands["decision_date"] <= end].reset_index(drop=True)
-    lab = build_hold_labels(cands, h, sessions, load_terminal_values())             # the FULL set otherwise: reuses the --score chunks
+    with capped_bars(data_end):                                                     # the FULL set otherwise: reuses the --score chunks
+        lab = build_hold_labels(cands, h, sessions, load_terminal_values())
     df = _apply_impact(lab[lab["decision_date"] <= end].reset_index(drop=True), impact)
     scored = load_b1_scores(h, out_dir, mechanics, end)
     logger.info(f"{st}: {len(df):,} candidates, {len(scored):,} B1-scored rows, {scored['decision_date'].nunique()} weeks")
@@ -402,11 +508,56 @@ def _comparator_rows(tbl: pd.DataFrame) -> list[str]:
     return L
 
 
-def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None) -> str:
+def report_path(tag: str) -> Path:
+    return REPORT_PATH if not tag else config.LOG_DIR / f"m3_report_{tag}.md"
+
+
+def datafix_lines(data_end, approved) -> list[str]:
+    """The block that opens the data-corrected report (R21-5; wording fixed by LEAD)."""
+    ap = Path(approved) if approved else None
+    sha = hashlib.sha256(ap.read_bytes()).hexdigest() if ap is not None and ap.exists() else "NOT GIVEN"
+    return ["**DATA-CORRECTED RE-RUN (row 21).** Same pre-registration (docs/vanta/M3_PREREG.md, unchanged), same code, same tuned parameters "
+            "(not re-tuned), same last decision date 2026-09-30. Differs from logs/m3_report.md only in the input data: 297 owner-approved "
+            f"corporate-action corrections (file {ap if ap is not None else 'NOT GIVEN'}, sha256 {sha}). 44 proposed corrections were held "
+            "and are NOT applied. The original report is kept as the record.", "",
+            f"Data end (calendar and price bars capped): {data_end}. The run sees exactly the sessions the original run had on disk; labels "
+            "that had not matured then stay unmatured. Known, bounded difference: corporate actions dated after the cap are already in the "
+            "backward adjustment on disk (prices before those ex-dates are scaled); this does not change any return inside a holding window "
+            "that ends before the ex-date.", ""]
+
+
+def comparison_lines(tbl: pd.DataFrame, original_csv: Path) -> list[str]:
+    """Original vs re-run for every judged cell (floor, h = 20 and 60, arm), the five criteria. The original table is only read."""
+    L = ["## Original vs data-corrected (judged cells)", ""]
+    if not original_csv.exists():
+        return L + [f"- original table {original_csv} not found; no comparison", ""]
+    orig = pd.read_csv(original_csv)
+    orig = orig[orig["judged"].astype(bool)]
+    new = tbl[tbl["judged"].astype(bool)] if len(tbl) else tbl
+    L += ["| arm | h | c2 FDR orig / new | c3 worst yr orig / new | c4 pub rate orig / new | c5 diff orig / new | c1 orig / new | GO orig / new |",
+          "|---|---|---|---|---|---|---|---|"]
+    for _, o in orig.sort_values(["impact", "arm", "horizon"]).iterrows():
+        m = new[(new["impact"] == o["impact"]) & (new["arm"] == o["arm"]) & (new["horizon"] == o["horizon"])] if len(new) else new
+        n = m.iloc[0] if len(m) else None
+
+        def pair(col, p=3):
+            return f"{_fmt(o[col], p)} / {_fmt(n[col], p) if n is not None else 'not run'}"
+
+        def tf(col):
+            return f"{_tf(o[col])} / {_tf(n[col]) if n is not None else 'not run'}"
+        L.append(f"| {o['arm']} | {o['horizon']} | {pair('c2_fdr')} | {pair('c3_worst_year_fdr')} | {pair('c4_publication_rate')} | "
+                 f"{pair('c5_diff', 4)} | {tf('c1')} | {tf('go_all')} |")
+    return L + [""]
+
+
+def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None, data_end=None, approved=None) -> str:
     out_dir = out_dir_for(tag)
     inv_ok, inv_line = invariants if invariants is not None else run_m2.run_invariants()
     cells = {(h, i): _load_cell(out_dir, h, i) for h in m3.ALL_HORIZONS for i in m3.IMPACTS}
-    L = ["# M3 report (Stage 13M): the VANTA gate with B1 trained on hold-to-horizon net labels", "", m3.report_header(), "",
+    L = ["# M3 report (Stage 13M): the VANTA gate with B1 trained on hold-to-horizon net labels", ""]
+    if tag == DATAFIX_TAG:
+        L += datafix_lines(data_end, approved)
+    L += [m3.report_header(), "",
          "Pre-registration: docs/vanta/M3_PREREG.md (committed before any M3 training, tuning or run). Labels: hold-to-horizon net (entry at the "
          "next session's open, exit at the horizon-end close, no stop, no target, the Stage 13A cost model, the same impact floor 0.05% per side "
          "rank 1-200 and 0.20% rank 201-700; the liquidity cliff keeps only rank <= 200, so only the 0.05% tier applies). JUDGED: floor run at "
@@ -524,7 +675,7 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None) ->
           "Loser = underperformed the Nifty 50 over the same holding window, after costs; the weekly false-discovery proportion is also "
           "split into up-weeks and down-weeks of the Nifty 50 weekly return.", ""]
     try:
-        run_m1b.M1B_DIR = config.PROCESSED_DATA_DIR / "m1b"
+        route_inputs(tag, False)                                         # untagged: data/processed/m1b as before; tagged: m3_<tag>/inputs
         nifty = run_m1b.load_nifty50_close()
     except Exception as e:                                               # noqa: BLE001 - a missing index file must not hide the rest
         nifty = None
@@ -565,6 +716,8 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None) ->
           "abstain if Kish ESS < 200; missing posterior at T -> (a)'s age-only calibration, flagged); (c) arm (a) plus abstain when the "
           "filtered (forward-algorithm) P(state 2) at T >= 0.5 (missing -> as (a), flagged). k_s and k_t are not used (no levels).", "",
           m3.report_footer()]
+    if tag == DATAFIX_TAG:
+        L += ["", *comparison_lines(tbl, M3_DIR / "m3_go_table.csv")]
     text = "\n".join(L) + "\n"
     tbl.to_csv(out_dir / "m3_go_table.csv", index=False)
     return text
@@ -572,10 +725,11 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None) ->
 
 def main() -> None:
     a = build_parser().parse_args()
+    check_args(a)
     _logger(a.tag)
     if a.report:
-        text = report(a.tag, a.n_boot)
-        path = REPORT_PATH if not a.tag else config.LOG_DIR / f"m3_report_{a.tag}.md"
+        text = report(a.tag, a.n_boot, data_end=a.data_end, approved=a.approved)
+        path = report_path(a.tag)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         logger.info(f"wrote {path}")
@@ -594,9 +748,7 @@ def main() -> None:
         return
     if a.impact is None:
         raise SystemExit("--impact is required for a cell (or use --tune / --score / --report)")
-    if a.end and not a.mechanics_check:
-        raise SystemExit("--end may be used only with --mechanics-check (the judged window is the whole window)")
-    run_cell(a.horizon, a.impact, end=a.end, tag=a.tag, mechanics=a.mechanics_check, force=a.force)
+    run_cell(a.horizon, a.impact, end=a.end, tag=a.tag, mechanics=a.mechanics_check, force=a.force, data_end=a.data_end)
 
 
 if __name__ == "__main__":
