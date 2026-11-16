@@ -47,7 +47,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ing, "_today", lambda: TODAY)
     fake = Fake()
     monkeypatch.setattr(ing, "fetch_symbol_year", fake)
-    return type("Env", (), {"out": out, "fake": fake, "tmp": tmp_path})
+    waits = []
+    monkeypatch.setattr(ing, "_retry_wait", waits.append)     # R20-12: tests never sleep
+    return type("Env", (), {"out": out, "fake": fake, "tmp": tmp_path, "waits": waits})
 
 
 def seed(env, symbol, records_by_year):
@@ -689,3 +691,116 @@ def test_d_refresh_time_estimate_is_requests_times_delay_without_dividing_by_wor
     env.fake.records = {(s, 2026): OLD_2026 for s in ("AAA", "BBB", "CCC", "DDD")}
     _, msgs = _run_capture(env)
     assert any("est. 4 min" in m for m in msgs)
+
+
+# ---- R20-12: symbol-level retry rounds in refresh mode ----------------------------------------------------------
+class Flaky(Fake):
+    """fails[(symbol, year)] = how many calls raise a timeout before the records are returned."""
+
+    def __init__(self, records=None, fails=None):
+        super().__init__(records)
+        self.fails = dict(fails or {})
+
+    def __call__(self, session, symbol, year):
+        self.calls.append((symbol, year))
+        if self.fails.get((symbol, year), 0) > 0:
+            self.fails[(symbol, year)] -= 1
+            raise ConnectionError(f"ConnectTimeout {symbol} {year}")
+        return self.records.get((symbol, year), [])
+
+
+NEW_2026 = OLD_2026 + [rec("Interim Dividend - Rs 5 Per Share", "15-Oct-2026")]
+
+
+def _flaky(env, monkeypatch, records, fails):
+    fake = Flaky(records, fails)
+    monkeypatch.setattr(ing, "fetch_symbol_year", fake)
+    return fake
+
+
+def test_r20_12_retry_constants():
+    assert ing.RETRY_ROUNDS == 2 and ing.RETRY_WAIT_SECONDS == 60
+
+
+def test_r20_12_symbol_failing_twice_then_succeeding_recovers(env, monkeypatch):
+    old = seed(env, "AAA", {2026: OLD_2026})
+    fake = _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 2})
+    assert ing.cli(["--refresh-from", "2026-09-01"]) == 0
+    df = pd.read_parquet(env.out / "AAA.parquet")
+    assert len(df) == len(old) + 1                                              # gained its row once, no duplicate
+    assert (df["raw_subject"] == "Interim Dividend - Rs 5 Per Share").sum() == 1
+    assert fake.calls == [("AAA", 2026)] * 3
+    assert env.waits == [60, 60]
+    recs = manifest_records(env)
+    assert recs[-1]["status"] == "ok" and recs[-1]["rows"] == 1
+    assert "failed" not in [r["status"] for r in recs]
+
+
+def test_r20_12_recovered_symbol_is_counted_like_a_first_pass_success(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 1})
+    summary = ing.run_refresh(date(2026, 9, 1))
+    assert summary["gained"] == {"AAA": [("2026-10-15", "dividend")]}
+    assert summary["first_pass_failed"] == ["AAA"] and summary["recovered"] == ["AAA"] and summary["failed"] == []
+    assert env.waits == [60]
+
+
+def test_r20_12_symbol_failing_three_times_exits_1_file_untouched_and_named(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    before = (env.out / "AAA.parquet").read_bytes()
+    fake = _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 3})
+    msgs, sink, logger = _capture("INFO")
+    try:
+        assert ing.cli(["--refresh-from", "2026-09-01"]) == 1
+    finally:
+        logger.remove(sink)
+    assert (env.out / "AAA.parquet").read_bytes() == before
+    assert fake.calls == [("AAA", 2026)] * 3 and env.waits == [60, 60]
+    assert [r["status"] for r in manifest_records(env)] == ["failed"]
+    final = [m for m in msgs if "refresh complete" in m]
+    assert final and "AAA" in final[-1]
+    assert re.search(r"first pass failed 1\b.*recovered 0\b.*still failing 1\b", final[-1])
+
+
+def test_r20_12_no_failures_no_wait(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {})
+    summary = ing.run_refresh(date(2026, 9, 1))
+    assert env.waits == [] and summary["first_pass_failed"] == [] and summary["recovered"] == []
+
+
+def test_r20_12_retry_round_fetches_only_the_failed_symbols(env, monkeypatch):
+    for s in ("AAA", "BBB", "CCC"):
+        seed(env, s, {2026: OLD_2026})
+    fake = _flaky(env, monkeypatch, {(s, 2026): OLD_2026 for s in ("AAA", "BBB", "CCC")}, {("BBB", 2026): 1})
+    summary = ing.run_refresh(date(2026, 9, 1))
+    from collections import Counter
+    assert Counter(s for s, _ in fake.calls) == {"AAA": 1, "BBB": 2, "CCC": 1}
+    assert summary["failed"] == [] and summary["recovered"] == ["BBB"] and env.waits == [60]
+
+
+def test_r20_12_recovered_in_round_two_and_one_still_failing(env, monkeypatch):
+    for s in ("AAA", "BBB"):
+        seed(env, s, {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026, ("BBB", 2026): NEW_2026}, {("AAA", 2026): 2, ("BBB", 2026): 5})
+    summary = ing.run_refresh(date(2026, 9, 1))
+    assert summary["first_pass_failed"] == ["AAA", "BBB"] and summary["recovered"] == ["AAA"] and summary["failed"] == ["BBB"]
+    assert sorted(r["status"] for r in manifest_records(env)) == ["failed", "ok"]
+
+
+def test_r20_12_symbols_runs_get_the_same_retry_rounds(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    seed(env, "BBB", {2026: OLD_2026})
+    fake = _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 2})
+    assert ing.cli(["--refresh-from", "2026-09-01", "--symbols", "AAA"]) == 0
+    assert fake.calls == [("AAA", 2026)] * 3 and env.waits == [60, 60]
+    assert len(pd.read_parquet(env.out / "AAA.parquet")) == 2
+
+
+def test_r20_12_retry_keeps_the_pre_refresh_from_refusal(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    early = OLD_2026 + [rec("Bonus 1:1", "10-Jun-2026")]                        # new, but before --refresh-from
+    _flaky(env, monkeypatch, {("AAA", 2026): early}, {("AAA", 2026): 1})
+    summary = ing.run_refresh(date(2026, 9, 1))
+    assert len(pd.read_parquet(env.out / "AAA.parquet")) == 1
+    assert summary["skipped_by_type"] == {"bonus": 1} and summary["recovered"] == ["AAA"]
