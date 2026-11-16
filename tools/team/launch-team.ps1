@@ -1,6 +1,8 @@
 # Opens one Windows Terminal window with a tab per role.
 # Usage: powershell -ExecutionPolicy Bypass -File tools\team\launch-team.ps1 [-Roles LEAD,DEV-A,TESTER]
 param([string[]]$Roles = @('LEAD', 'DEV-A', 'DEV-B', 'TESTER', 'SECURITY', 'VERIFIER'))
+# powershell -File passes 'LEAD,DEV-A,TESTER' as one string, so split on commas.
+$Roles = @($Roles | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $bin = 'C:\Users\chris\PycharmProjects\LYNX-team\bin'
 $parts = @()
 foreach ($r in $Roles) {

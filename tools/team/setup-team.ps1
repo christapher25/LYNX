@@ -1,6 +1,8 @@
 # One-time setup for the LYNX tab team (one Claude Code session per tab, coordinated through files).
 # Run from the main checkout:  powershell -ExecutionPolicy Bypass -File tools\team\setup-team.ps1
 # Safe to re-run: existing worktrees, links and board files are left as they are.
+# -Lean (owner 2026-11-14, usage limit): LEAD on Opus every 30m, DEV-A every 20m, TESTER every 30m. Launch with -Roles LEAD,DEV-A,TESTER.
+param([switch]$Lean)
 $ErrorActionPreference = 'Continue'   # native tools write progress to stderr; exit codes are checked instead
 $root = 'C:\Users\chris\PycharmProjects'
 $repo = Join-Path $root 'LYNX_V1'
@@ -83,6 +85,11 @@ $roles = @(
     @{ Name = 'SECURITY'; Dir = (Join-Path $root 'LYNX_V1-sec');    Model = 'sonnet'; Every = '20m'; Role = 'security'; Extra = '' },
     @{ Name = 'VERIFIER'; Dir = (Join-Path $root 'LYNX_V1-verify'); Model = 'sonnet'; Every = '20m'; Role = 'verifier'; Extra = '' }
 )
+if ($Lean) {
+    $lead.Model = 'opus'; $lead.Every = '30m'
+    $roles[1].Every = '20m'; $roles[3].Every = '30m'
+    Write-Host 'Lean mode: LEAD opus/30m, DEV-A 20m, TESTER 30m (launch only these three).'
+}
 $lines = @()
 foreach ($r in $roles) {
     $loop = "/loop $($r.Every) You are $($r.Name). Follow $team\roles\$($r.Role).md and run one cycle."
