@@ -1,0 +1,64 @@
+{
+ "schema_version": 1,
+ "decision_date": "2026-09-25",
+ "generated_at_utc": "2026-09-26T03:00:00Z",
+ "model_version": "b1-hold-fixture",
+ "gate": {
+  "q": 0.3,
+  "cap": 10,
+  "arm": "a"
+ },
+ "source": "test fixture (not a real run)",
+ "horizons": [
+  20,
+  60
+ ],
+ "signals": [
+  {
+   "symbol": "AAA",
+   "horizon": 20,
+   "entry_rule": "next session open",
+   "exit_rule": "close of session 20 after entry",
+   "percentile": 0.99,
+   "published": true,
+   "rank": 1
+  },
+  {
+   "symbol": "BBB",
+   "horizon": 20,
+   "entry_rule": "next session open",
+   "exit_rule": "close of session 20 after entry",
+   "percentile": 0.95,
+   "published": true,
+   "rank": 2
+  },
+  {
+   "symbol": "CCC",
+   "horizon": 20,
+   "entry_rule": "next session open",
+   "exit_rule": "close of session 20 after entry",
+   "percentile": 0.5,
+   "published": false,
+   "rank": 3
+  },
+  {
+   "symbol": "AAA",
+   "horizon": 60,
+   "entry_rule": "next session open",
+   "exit_rule": "close of session 60 after entry",
+   "percentile": 0.97,
+   "published": true,
+   "rank": 1
+  },
+  {
+   "symbol": "DDD",
+   "horizon": 60,
+   "entry_rule": "next session open",
+   "exit_rule": "close of session 60 after entry",
+   "percentile": 0.2,
+   "published": false,
+   "rank": 2
+  }
+ ],
+ "note": "extra"
+}
