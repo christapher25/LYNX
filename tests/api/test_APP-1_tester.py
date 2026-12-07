@@ -41,8 +41,6 @@ def auth(t):
 
 
 # ------------------------------------------------------------------------------------------------ token-hash file shapes
-@pytest.mark.xfail(strict=True, reason="APP-1 tester finding 1: a deeply nested token-hash file raises RecursionError in json.loads -> "
-                                       "500 without Cache-Control: no-store, instead of 503 'auth not configured'")
 @pytest.mark.parametrize("body", [b"[" * 100000 + b"]" * 100000, ('{"a":' * 50000 + "1" + "}" * 50000).encode()],
                          ids=["list", "dict"])
 def test_deeply_nested_token_file_is_503_not_500(tmp_path, body):
@@ -51,11 +49,28 @@ def test_deeply_nested_token_file_is_503_not_500(tmp_path, body):
     assert r.headers.get("cache-control") == "no-store"
 
 
-def test_token_file_with_a_utf8_bom_fails_closed(tmp_path):
-    """Windows PowerShell 5.1 `Out-File -Encoding utf8` writes a BOM. Today that file is 'not configured' (503), never open access."""
+def test_token_file_with_a_utf8_bom_is_read(tmp_path):
+    """Windows PowerShell 5.1 `Out-File -Encoding utf8` writes a BOM. Since APP-2 item 8 the file is read as utf-8-sig: the tiers still hold
+    (pro allowed, max refused, an unknown token 401), so the BOM neither opens nor blocks access."""
     good = json.dumps({hash_token(PRO): "pro"}).encode()
-    r = _app(tmp_path, token_bytes=b"\xef\xbb\xbf" + good).get("/v1/pro/signals", headers=auth(PRO))
-    assert r.status_code == 503 and "signals" not in r.text
+    c = _app(tmp_path, token_bytes=b"\xef\xbb\xbf" + good)
+    assert c.get("/v1/pro/signals", headers=auth(PRO)).status_code == 200
+    assert c.get("/v1/max/watchlist", headers=auth(PRO)).status_code == 403
+    assert c.get("/v1/pro/signals", headers=auth(MAX)).status_code == 401
+
+
+def test_token_file_with_a_double_bom_fails_closed(tmp_path):
+    """Only one leading BOM is stripped; anything stranger is still 'auth not configured', never open."""
+    good = json.dumps({hash_token(PRO): "pro"}).encode()
+    r = _app(tmp_path, token_bytes=b"\xef\xbb\xbf\xef\xbb\xbf" + good).get("/v1/pro/signals", headers=auth(PRO))
+    assert r.status_code == 503 and r.json() == {"detail": "auth not configured"}
+
+
+def test_utf16_token_file_fails_closed(tmp_path):
+    """PowerShell 5.1's default `>` redirection writes UTF-16LE with a BOM: not readable as utf-8-sig, so 503, never open."""
+    good = json.dumps({hash_token(PRO): "pro"}).encode("utf-16")
+    r = _app(tmp_path, token_bytes=good).get("/v1/pro/signals", headers=auth(PRO))
+    assert r.status_code == 503 and r.json() == {"detail": "auth not configured"}
 
 
 def test_uppercase_hash_file_fails_closed_not_401(tmp_path):
