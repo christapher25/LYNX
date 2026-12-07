@@ -99,7 +99,6 @@ def test_interrupt_during_the_wait_then_resume(env, monkeypatch):
     assert len(pd.read_parquet(env.out / "BBB.parquet")) == 2                  # BBB not doubled by the rerun
 
 
-@pytest.mark.xfail(strict=True, reason="finding 2: a symbol whose file vanished before its retry is counted as recovered")
 def test_file_removed_before_retry_is_not_counted_recovered(env, monkeypatch):
     seed(env, "AAA", {2026: OLD_2026})
     _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 1})
