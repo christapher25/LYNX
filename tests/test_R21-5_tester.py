@@ -252,3 +252,138 @@ def test_comparison_with_empty_rerun_table(tmp_path):
 def test_comparison_without_original_table(tmp_path):
     lines = run_m3.comparison_lines(pd.DataFrame(), tmp_path / "missing.csv")
     assert any("not found" in l for l in lines)
+
+
+# ================================================================================================ part B: count_row21_affected_trades
+import json as _json
+
+from scripts import count_row21_affected_trades as cat
+
+B_SESSIONS = pd.bdate_range("2018-01-01", "2020-12-31")
+
+
+def _b_log(rows, with_dates=True, h=5, arm="a"):
+    out = []
+    for sym, dec, pub, *ee in rows:
+        i = B_SESSIONS.searchsorted(pd.Timestamp(dec), side="right")
+        e, x = (pd.Timestamp(ee[0]), pd.Timestamp(ee[1])) if ee else (B_SESSIONS[i], B_SESSIONS[i + h - 1])
+        r = {"decision_date": pd.Timestamp(dec), "symbol": sym, "horizon": h, "score": 0.5, "fill_status": "FILLED", "y_net": 0.02,
+             "published": pub, "arm": arm}
+        if with_dates:
+            r.update(entry_date=e, label_end_date=x)
+        out.append(r)
+    return pd.DataFrame(out)
+
+
+def _b_run(tmp_path, logs: dict, doc: dict, metas: dict | None = None):
+    root = tmp_path / "processed"
+    for rel, df in logs.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(root / rel)
+    for rel, meta in (metas or {}).items():
+        (root / rel).write_text(_json.dumps(meta))
+    ap = tmp_path / "approved.json"
+    ap.write_text(_json.dumps(doc))
+    out = tmp_path / "out" / "affected.md"
+    assert cat.main(["--approved", str(ap), "--out", str(out)], processed_dir=root, sessions=B_SESSIONS) == 0
+    return pd.read_csv(out.with_suffix(".counts.csv")), pd.read_csv(out.with_suffix(".csv")), out.read_text(encoding="utf-8")
+
+
+def _appr(sym, ex, factor=0.5):
+    return {"symbol": sym, "ex_date": ex, "raw_subject": f"Split {ex}", "kind": "gain", "old": {"adjustment_factor": None},
+            "new": {"adjustment_factor": factor}}
+
+
+def _row(c, **kw):
+    m = c
+    for k, v in kw.items():
+        m = m[m[k] == v]
+    assert len(m) == 1, (kw, len(m))
+    return m.iloc[0]
+
+
+def test_b_entry_on_the_ex_date_is_spanning_and_flagged(tmp_path):
+    ex = "2020-03-16"
+    log = _b_log([("AAA", "2020-03-13", True, "2020-03-16", "2020-03-20")])
+    c, t, _ = _b_run(tmp_path, {"m3/log_h5_floor_a.parquet": log}, {"approved": [_appr("AAA", ex)], "held": []})
+    r = _row(c, milestone="M3", window="whole", list="approved")
+    assert r.published_spanning_ex_date == 1 and r.published_spanning_entry_on_ex_date == 1
+    assert r.published_before_ex_date == 1
+
+
+def test_b_lookback_boundary_is_exactly_252_sessions(tmp_path):
+    """Look-back = the 252 sessions ending at the decision date: an ex-date 251 sessions back is in, 252 back is out."""
+    dec = B_SESSIONS[600]
+    inside, outside = B_SESSIONS[600 - 251], B_SESSIONS[600 - 252]
+    log = _b_log([("AAA", dec, True), ("BBB", dec, True)])
+    doc = {"approved": [_appr("AAA", str(inside.date())), _appr("BBB", str(outside.date()))], "held": []}
+    c, _, _ = _b_run(tmp_path, {"m3/log_h5_floor_a.parquet": log}, doc)
+    assert _row(c, milestone="M3", window="whole", list="approved").published_lookback_contains_ex_date == 1
+
+
+def test_b_two_ex_dates_csv_names_the_one_spanned(tmp_path):
+    log = _b_log([("AAA", "2020-06-05", True)])                  # entry 06-08 .. exit 06-12
+    doc = {"approved": [_appr("AAA", "2020-01-15", 0.5), _appr("AAA", "2020-06-10", 0.2)], "held": []}
+    c, t, _ = _b_run(tmp_path, {"m3/log_h5_floor_a.parquet": log}, doc)
+    assert len(t) == 1 and t.iloc[0]["ex_date"] == "2020-06-10" and t.iloc[0]["factor"] == pytest.approx(0.2)
+    r = _row(c, milestone="M3", window="whole", list="approved")
+    assert r.published_lookback_contains_ex_date == 1 and r.published_before_ex_date == 1   # 01-15 in the look-back; 06-10 after
+
+
+def test_b_same_symbol_in_both_lists_counted_in_each_never_merged(tmp_path):
+    log = _b_log([("AAA", "2020-03-10", True), ("AAA", "2020-06-05", True)])
+    doc = {"approved": [_appr("AAA", "2020-03-16")],
+           "held": [{"symbol": "AAA", "ex_date": "2020-06-10", "raw_subject": "x", "new_factor": 0.1, "check_combined": "no_price",
+                     "no_price_reason": "r"}]}
+    c, t, _ = _b_run(tmp_path, {"m3/log_h5_floor_a.parquet": log}, doc)
+    assert _row(c, milestone="M3", window="whole", list="approved").published_spanning_ex_date == 1
+    assert _row(c, milestone="M3", window="whole", list="held").published_spanning_ex_date == 1
+    assert sorted(zip(t["list"], t["ex_date"])) == [("approved", "2020-03-16"), ("held", "2020-06-10")]
+
+
+def test_b_cutoff_boundary_and_null_ex_date(tmp_path):
+    lists = cat.load_lists(_write(tmp_path / "a.json", {
+        "approved": [_appr("ON", "2026-09-29"), _appr("AFTER", "2026-09-30")],
+        "held": [{"symbol": "NULL", "ex_date": None, "raw_subject": "x", "new_factor": None, "check_combined": "no_price",
+                  "no_price_reason": "r"}]}))
+    assert list(lists["approved"]["symbol"]) == ["ON"] and lists["held"].empty
+
+
+def _write(p, doc):
+    p.write_text(_json.dumps(doc))
+    return p
+
+
+def test_b_m2_variants_use_their_own_meta_file(tmp_path):
+    log = _b_log([("AAA", "2019-06-07", True), ("AAA", "2020-03-10", True)], h=20)
+    metas = {"m2/meta_h20_floor_atr.json": {"first_judged_week": "2020-01-03"},
+             "m2/meta_h20_floor_hold.json": {"first_judged_week": "2019-01-04"}}
+    c, _, _ = _b_run(tmp_path, {"m2/log_h20_floor_atr_a.parquet": log, "m2/log_h20_floor_hold_a.parquet": log},
+                     {"approved": [_appr("AAA", "2020-03-16")], "held": []}, metas)
+    assert _row(c, milestone="M2", arm="atr_a", window="judged", list="approved").published_total == 1
+    assert _row(c, milestone="M2", arm="hold_a", window="judged", list="approved").published_total == 2
+
+
+def test_b_m1_window_from_a_weekend_decision_date(tmp_path):
+    """No recorded dates: entry = first session AFTER the decision date (a Saturday here), exit = h-1 sessions later."""
+    log = _b_log([("AAA", "2020-03-07", True)], with_dates=False)     # Saturday -> entry Mon 03-09, exit Fri 03-13 (h=5)
+    c1, _, _ = _b_run(tmp_path / "x", {"m1/log_h5_floor_ungated.parquet": log}, {"approved": [_appr("AAA", "2020-03-13")], "held": []})
+    c2, _, _ = _b_run(tmp_path / "y", {"m1/log_h5_floor_ungated.parquet": log}, {"approved": [_appr("AAA", "2020-03-16")], "held": []})
+    assert _row(c1, milestone="M1", window="whole", list="approved").published_spanning_ex_date == 1
+    assert _row(c2, milestone="M1", window="whole", list="approved").published_spanning_ex_date == 0
+
+
+def test_b_empty_log_and_stray_files(tmp_path):
+    empty = _b_log([("AAA", "2020-03-10", True)]).iloc[0:0]
+    logs = {"m3/log_h5_floor_a.parquet": empty, "m3/log_h5_floor_b.parquet.bak": _b_log([("AAA", "2020-03-10", True)])}
+    c, t, text = _b_run(tmp_path, logs, {"approved": [_appr("AAA", "2020-03-16")], "held": []})
+    assert set(c["arm"]) == {"a"} and (c["published_total"] == 0).all() and t.empty
+    assert "M1: no saved logs" in text
+
+
+def test_b_unpublished_rows_are_candidates_not_trades(tmp_path):
+    log = _b_log([("AAA", "2020-03-10", False), ("AAA", "2020-03-11", False)])
+    c, t, _ = _b_run(tmp_path, {"m3/log_h5_floor_a.parquet": log}, {"approved": [_appr("AAA", "2020-03-16")], "held": []})
+    r = _row(c, milestone="M3", window="whole", list="approved")
+    assert r.published_total == 0 and r.published_spanning_ex_date == 0 and r.candidate_rows_in_symbol == 2
+    assert r.candidate_weeks_with_symbol == 2 and t.empty
