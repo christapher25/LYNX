@@ -119,11 +119,21 @@ def stem(h: int, impact: str) -> str:
     return f"h{h}_{impact}"
 
 
-def scored_name(h: int, mechanics: bool) -> str:
-    return f"scored_{'MECHANICS_' if mechanics else ''}b1hold_h{h}.parquet"
+def _end_suffix(tag: str, mechanics: bool, data_end) -> str:
+    """Isolated (data-corrected) runs key their label chunks and scored outputs on --data-end, so a re-run of the same tag with another cap
+    never reuses them. Untagged and mechanics runs keep their existing keys and names."""
+    return f"_end{pd.Timestamp(data_end).date()}" if data_end and isolated(tag, mechanics) else ""
 
 
-_ROUTE = {"tag": "", "mechanics": False}             # set by route_inputs at the start of every stage; defaults of the cache helpers
+def score_stem(h: int, mechanics: bool, tag: str = "", data_end=None) -> str:
+    return f"{'MECHANICS_' if mechanics else ''}b1hold_h{h}{_end_suffix(tag, mechanics, data_end)}"
+
+
+def scored_name(h: int, mechanics: bool, tag: str = "", data_end=None) -> str:
+    return f"scored_{score_stem(h, mechanics, tag, data_end)}.parquet"
+
+
+_ROUTE = {"tag": "", "mechanics": False, "data_end": None}   # tag/mechanics set by route_inputs; data_end by capped_bars while active
 
 
 def _route(tag, mechanics) -> tuple[str, bool]:
@@ -150,8 +160,10 @@ def route_inputs(tag: str, mechanics: bool) -> Path:
         d.mkdir(parents=True, exist_ok=True)
         run_m1b.M1B_DIR = d
         run_m1.M1_DIR = d
+        run_m1b.M1_DIR = d               # R21-5 round 1: liquidity_rank_frame's mtime fallback scans run_m1b's OWN M1_DIR
         return d
     run_m1b.M1B_DIR = config.PROCESSED_DATA_DIR / "m1b"
+    run_m1b.M1_DIR = config.PROCESSED_DATA_DIR / "m1"   # its import-time value; undoes an earlier isolated route in this process
     return run_m1b.M1B_DIR
 
 
@@ -163,7 +175,8 @@ def capped_sessions(data_end=None) -> pd.DatetimeIndex:
 @contextlib.contextmanager
 def capped_bars(data_end=None):
     """While active, the label builder's per-symbol loader (scripts.report_nel_coverage.load_symbol) returns no bar, ATR value, circuit
-    hit or published day after data_end. No-op without data_end."""
+    hit or published day after data_end, and the cap is recorded in _ROUTE["data_end"] so an isolated run's hold-label chunk key carries it.
+    No-op without data_end."""
     if not data_end:
         yield
         return
@@ -179,18 +192,21 @@ def capped_bars(data_end=None):
         return (bars[bars.index <= cap], atr[atr.index <= cap], hits[pd.to_datetime(hits["date"]) <= cap].reset_index(drop=True),
                 {d for d in cov if pd.Timestamp(d) <= cap})
     rnc.load_symbol = load
+    prev = _ROUTE.get("data_end")
+    _ROUTE["data_end"] = cap
     try:
         yield
     finally:
         rnc.load_symbol = orig
+        _ROUTE["data_end"] = prev
 
 
 def hold_label_dir(h: int, tag: str | None = None, mechanics: bool | None = None) -> Path:
     """Untagged and mechanics runs share data/processed/m3/labels_hold (a chunk's name carries a hash of everything that determines its
-    rows). An isolated (data-corrected) run keeps its own under m3_<tag>/labels_hold."""
+    rows). An isolated (data-corrected) run keeps its own under m3_<tag>/labels_hold, keyed also on the active --data-end cap."""
     tag, mechanics = _route(tag, mechanics)
     base = out_dir_for(tag) if isolated(tag, mechanics) else M3_DIR
-    return base / "labels_hold" / f"h{h}_cliff{CLIFF}_hold_{m3.hold_label_source_fp()}"
+    return base / "labels_hold" / f"h{h}_cliff{CLIFF}_hold_{m3.hold_label_source_fp()}{_end_suffix(tag, mechanics, _ROUTE.get('data_end'))}"
 
 
 # ---------------------------------------------------------------------------------------------------------------- labels and features
@@ -325,9 +341,9 @@ def run_score(h: int, a) -> None:
     route_inputs(a.tag, mech)
     out_dir = out_dir_for(a.tag)
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"{'MECHANICS_' if mech else ''}b1hold_h{h}"
-    if (out_dir / f"scored_{name}.parquet").exists() and not a.force:
-        logger.info(f"scored_{name}.parquet exists; skipping (--force to redo)")
+    stem_ = score_stem(h, mech, a.tag, getattr(a, "data_end", None))       # isolated runs: keyed on --data-end too
+    if (out_dir / f"scored_{stem_}.parquet").exists() and not a.force:
+        logger.info(f"scored_{stem_}.parquet exists; skipping (--force to redo)")
         return
     sessions = capped_sessions(getattr(a, "data_end", None))
     end = pd.Timestamp(a.end) if a.end else sessions[-1]
@@ -356,9 +372,9 @@ def run_score(h: int, a) -> None:
              f"fill_status {df['fill_status'].value_counts().to_dict()}",
              f"- first scored week {win['first_scored_week']:%Y-%m-%d}; first judged week "
              + (f"{win['first_judged_week']:%Y-%m-%d}" if pd.notna(win["first_judged_week"]) else "NONE in this window")]
-    prefix = run_baselines.leak_prefix(leak) + ("MECHANICS_" if mech else "")
+    prefix = run_baselines.leak_prefix(leak)
     banner = ("MECHANICS CHECK ONLY (LightGBM stand-in): NOT a result and not usable by the M3 cells." if mech else "M3 B1 (hold labels) run.")
-    run_baselines.write_outputs(out_dir, f"{prefix}b1hold_h{h}", banner, result, rep, leak, labels, df, h, extra)
+    run_baselines.write_outputs(out_dir, f"{prefix}{stem_}", banner, result, rep, leak, labels, df, h, extra)
     if run_baselines.leak_prefix(leak):
         logger.error(f"LEAK CHECK FLAGGED ({leak.reasons}; audit violations {leak.audit_violations}): outputs written with the LEAKFLAGGED_ "
                      "prefix; do not use them")
@@ -366,8 +382,8 @@ def run_score(h: int, a) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------- one cell
-def load_b1_scores(h: int, out_dir: Path, mechanics: bool, end) -> pd.DataFrame:
-    f = out_dir / scored_name(h, mechanics)
+def load_b1_scores(h: int, out_dir: Path, mechanics: bool, end, tag: str = "", data_end=None) -> pd.DataFrame:
+    f = out_dir / scored_name(h, mechanics, tag, data_end)
     if not f.exists():
         raise SystemExit(f"{f} is missing: run `python -m scripts.run_m3 --score --horizon {h}` first (a LEAKFLAGGED_ output is never used)")
     s = pd.read_parquet(f, columns=["decision_date", "symbol", "score"]).rename(columns={"score": "b1"})
@@ -402,7 +418,7 @@ def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool
     meta_f = out_dir / f"meta_{st}.json"
     files = [out_dir / f"log_{st}_{arm}.parquet" for arm in LOG_ARMS]
     t0 = time.time()
-    scored_f = out_dir / scored_name(h, mechanics)
+    scored_f = out_dir / scored_name(h, mechanics, tag, data_end)
     if not scored_f.exists():
         raise SystemExit(f"{scored_f} is missing: run `python -m scripts.run_m3 --score --horizon {h}` first")
     sessions = capped_sessions(data_end)
@@ -422,7 +438,7 @@ def run_cell(h: int, impact: str, *, end, tag: str, mechanics: bool, force: bool
     with capped_bars(data_end):                                                     # the FULL set otherwise: reuses the --score chunks
         lab = build_hold_labels(cands, h, sessions, load_terminal_values())
     df = _apply_impact(lab[lab["decision_date"] <= end].reset_index(drop=True), impact)
-    scored = load_b1_scores(h, out_dir, mechanics, end)
+    scored = load_b1_scores(h, out_dir, mechanics, end, tag, data_end)
     logger.info(f"{st}: {len(df):,} candidates, {len(scored):,} B1-scored rows, {scored['decision_date'].nunique()} weeks")
     df["matured_at"] = m1.matured_at(df["label_end_date"], sessions)
     post = run_m1b.regime_posterior(h, 2015, end.year, end)
@@ -517,9 +533,11 @@ def datafix_lines(data_end, approved) -> list[str]:
     ap = Path(approved) if approved else None
     sha = hashlib.sha256(ap.read_bytes()).hexdigest() if ap is not None and ap.exists() else "NOT GIVEN"
     return ["**DATA-CORRECTED RE-RUN (row 21).** Same pre-registration (docs/vanta/M3_PREREG.md, unchanged), same code, same tuned parameters "
-            "(not re-tuned), same last decision date 2026-09-30. Differs from logs/m3_report.md only in the input data: 297 owner-approved "
+            "(not re-tuned), same last decision date 2026-09-30. Differs from logs/m3_report.md in the input data: mainly 297 owner-approved "
             f"corporate-action corrections (file {ap if ap is not None else 'NOT GIVEN'}, sha256 {sha}). 44 proposed corrections were held "
-            "and are NOT applied. The original report is kept as the record.", "",
+            "and are NOT applied. Three other data changes were made after the original run (2026-11-02): the owner-approved correction of "
+            "2026-11-11 (AASTHA bonus ex 2026-09-28 and 112 dividends), circuit bands for 2026-09-28 and 2026-09-29 filled late (1,343 "
+            "allowed guard differences), and corporate actions dated after 2026-09-29 added. The original report is kept as the record.", "",
             f"Data end (calendar and price bars capped): {data_end}. The run sees exactly the sessions the original run had on disk; labels "
             "that had not matured then stay unmatured. Known, bounded difference: corporate actions dated after the cap are already in the "
             "backward adjustment on disk (prices before those ex-dates are scaled); this does not change any return inside a holding window "
@@ -697,7 +715,7 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None, da
     L += ["", "## B1 (hold labels) rank IC and net per published signal per fold (reported)", "",
           "Parameters tuned once per horizon on fold 0's inner split only (hold labels, M2 grid and selection rule); h = 60 has its own tuning.", ""]
     for h in m3.ALL_HORIZONS:
-        fr = out_dir / f"fold_report_b1hold_h{h}.json"
+        fr = out_dir / f"fold_report_{score_stem(h, False, tag, data_end)}.json"     # isolated runs: the --data-end-keyed stem
         L.append(f"- h={h}{'' if h in m3.JUDGED_HORIZONS else ' (NOT JUDGED)'}: B1 params {m3.hold_params(h)}"
                  + ("" if fr.exists() else f"; {fr.name} not found"))
         if fr.exists():
