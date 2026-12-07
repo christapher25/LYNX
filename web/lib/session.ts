@@ -1,0 +1,91 @@
+// Sign-in and sign-out, the only non-GET routes. The token arrives in the sign-in form, is checked once against /v1/lite/summary on the
+// server, and is kept only in an HttpOnly, SameSite=Strict, Path=/ session cookie (Secure in production). JavaScript in the browser never
+// sees it. A request whose Origin is not this host is refused. Nothing here logs.
+import { ENDPOINTS, callApi } from "./api.ts";
+
+export const COOKIE = "lynx_session";
+const MAX_TOKEN = 512;
+const TOKEN_RE = /^[\x21-\x7e]+$/;          // printable ASCII, no spaces or control characters
+
+const FLAGS = "HttpOnly; SameSite=Strict; Path=/";
+
+export function sessionCookie(token: string, secure: boolean): string {
+  return `${COOKIE}=${encodeURIComponent(token)}; ${FLAGS}${secure ? "; Secure" : ""}`;
+}
+
+export function clearedCookie(secure: boolean): string {
+  return `${COOKIE}=; ${FLAGS}; Max-Age=0${secure ? "; Secure" : ""}`;
+}
+
+/** The token from the cookie value (as next/headers returns it), or undefined. */
+export function tokenFromCookie(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const t = decodeURIComponent(value);
+    return validToken(t) ? t : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function validToken(t: unknown): t is string {
+  return typeof t === "string" && t.length > 0 && t.length <= MAX_TOKEN && TOKEN_RE.test(t);
+}
+
+/** True only when the Origin header names exactly this host (scheme ignored: the Host header carries none). */
+export function sameOrigin(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  const host = req.headers.get("host");
+  if (!origin || !host || origin === "null") return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
+function redirect(location: string, setCookie?: string): Response {
+  const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
+  if (setCookie) headers.set("Set-Cookie", setCookie);
+  return new Response(null, { status: 303, headers });
+}
+
+function refused(): Response {
+  return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+export type SessionDeps = { baseUrl: string | null | undefined; secure: boolean; fetchImpl?: typeof fetch };
+
+export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Response> {
+  if (!sameOrigin(req)) return refused();
+  if (!deps.baseUrl?.trim()) return redirect("/?error=not_configured");
+  let token: unknown;
+  try {
+    token = (await req.formData()).get("token");
+  } catch {
+    token = null;
+  }
+  if (!validToken(token)) return redirect("/?error=invalid");
+  const state = await callApi(ENDPOINTS.summary, token, { baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl });
+  switch (state.kind) {
+    case "ok":
+      return redirect("/summary", sessionCookie(token, deps.secure));
+    case "unavailable":
+      // the API checks the token before the snapshot: "no valid snapshot" means the token was accepted
+      return state.detail === "no valid snapshot" ? redirect("/summary", sessionCookie(token, deps.secure)) : redirect("/?error=unavailable");
+    case "unauthorized":
+    case "forbidden":
+      return redirect("/?error=invalid");
+    case "network":
+      return redirect("/?error=network");
+    case "not_configured":
+      return redirect("/?error=not_configured");
+    default:
+      return redirect("/?error=bad_response");
+  }
+}
+
+export function handleSignOut(req: Request, deps: { secure: boolean }): Response {
+  if (!sameOrigin(req)) return refused();
+  return redirect("/", clearedCookie(deps.secure));
+}

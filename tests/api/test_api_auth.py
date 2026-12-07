@@ -98,3 +98,20 @@ def test_tokens_cli_refuses_an_unknown_tier():
 
 def test_two_tokens_differ():
     assert auth.new_token() != auth.new_token()
+
+
+# ---- APP-2 item 8 -------------------------------------------------------------------------------------------------
+DEEP = {"list": b"[" * 100000 + b"]" * 100000, "dict": ('{"a":' * 50000 + "1" + "}" * 50000).encode()}
+
+
+@pytest.mark.parametrize("kind", sorted(DEEP))
+def test_deeply_nested_table_is_not_configured(tmp_path, kind):
+    p = tmp_path / "tokens.json"
+    p.write_bytes(DEEP[kind])
+    assert auth.load_token_hashes(p) is None
+
+
+def test_table_with_a_utf8_bom_is_read(tmp_path):
+    p = tmp_path / "tokens.json"
+    p.write_bytes(b"\xef\xbb\xbf" + json.dumps({h("x"): "pro"}).encode())
+    assert auth.load_token_hashes(p) == {h("x"): "pro"}

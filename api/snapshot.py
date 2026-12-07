@@ -99,7 +99,7 @@ def load_snapshot(path) -> Snapshot | None:
         return parse_snapshot(p.read_bytes())
     except FileNotFoundError:
         return None
-    except (OSError, ValidationError, ValueError) as e:
+    except (OSError, ValidationError, ValueError, RecursionError) as e:
         logger.warning("signal snapshot {} is invalid and is not served: {}", p.name, str(e).splitlines()[0])
         return None
 
