@@ -804,3 +804,40 @@ def test_r20_12_retry_keeps_the_pre_refresh_from_refusal(env, monkeypatch):
     summary = ing.run_refresh(date(2026, 9, 1))
     assert len(pd.read_parquet(env.out / "AAA.parquet")) == 1
     assert summary["skipped_by_type"] == {"bonus": 1} and summary["recovered"] == ["AAA"]
+
+
+# ---- R21-6 item 1: a symbol whose file vanished before its retry is "vanished", not "recovered" -------------------------
+def test_r21_6_vanished_symbol_is_not_counted_as_recovered(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    seed(env, "BBB", {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026, ("BBB", 2026): NEW_2026}, {("AAA", 2026): 1, ("BBB", 2026): 1})
+    monkeypatch.setattr(ing, "_retry_wait", lambda s: (env.out / "AAA.parquet").unlink())     # AAA's file is gone before the retry
+    msgs, sink, logger = _capture("INFO")
+    try:
+        summary = ing.run_refresh(date(2026, 9, 1))
+    finally:
+        logger.remove(sink)
+    assert summary["recovered"] == ["BBB"] and summary["vanished"] == ["AAA"] and summary["failed"] == []
+    final = [m for m in msgs if "refresh complete" in m]
+    assert re.search(r"recovered 1\b", final[-1]) and re.search(r"vanished 1\b", final[-1]) and "AAA" in final[-1]
+
+
+def test_r21_6_vanished_does_not_change_the_exit_code(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {("AAA", 2026): 1})
+    monkeypatch.setattr(ing, "_retry_wait", lambda s: (env.out / "AAA.parquet").unlink())
+    assert ing.cli(["--refresh-from", "2026-09-01"]) == 0
+
+
+def test_r21_6_no_retry_means_nothing_vanished(env, monkeypatch):
+    seed(env, "AAA", {2026: OLD_2026})
+    _flaky(env, monkeypatch, {("AAA", 2026): NEW_2026}, {})
+    assert ing.run_refresh(date(2026, 9, 1))["vanished"] == []
+
+
+def test_r21_6_request_delay_comment_sits_under_request_delay():
+    src = Path(ing.__file__).read_text(encoding="utf-8").splitlines()
+    i = next(n for n, line in enumerate(src) if line.startswith("REQUEST_DELAY"))
+    assert "more fragile dynamic API" in src[i + 1]
+    j = next(n for n, line in enumerate(src) if line.startswith("def _retry_wait"))
+    assert not any("more fragile dynamic API" in line for line in src[j:j + 6])

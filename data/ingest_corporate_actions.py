@@ -83,6 +83,7 @@ BASE_HEADERS = {
 # keep well under that even for the most dividend-active names.
 CHUNK_YEARS = 1
 REQUEST_DELAY = 0.6   # gentler than the archive fetches — this is NSE's
+                       # more fragile dynamic API, not the static archive
 # refresh mode: symbols that failed the pass are retried (only they) after RETRY_WAIT_SECONDS, up to RETRY_ROUNDS more times
 RETRY_ROUNDS = 2
 RETRY_WAIT_SECONDS = 60
@@ -91,7 +92,6 @@ RETRY_WAIT_SECONDS = 60
 def _retry_wait(seconds: float) -> None:
     """The wait before a retry round (tests replace it so they never sleep)."""
     time.sleep(seconds)
-                       # more fragile dynamic API, not the static archive
 
 
 def get_universe_from_bhavcopy() -> dict[str, tuple[int, int]]:
@@ -496,9 +496,14 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
     gained: dict[str, list] = {}
     skipped_by_type: Counter = Counter()
     skipped_with_factor: list[tuple] = []
+    retried = {"ok": [], "vanished": []}   # R21-6: outcome of the symbols retried; only `ok` counts as recovered
 
-    def handle(result: dict, last: bool, round_failed: list[str]) -> None:
+    def handle(result: dict, last: bool, round_failed: list[str], retry: bool = False) -> None:
         """One symbol's result, the same in every round. A failure is recorded `failed` in the manifest only in the last round."""
+        if retry and result["status"] in ("ok", "skipped"):
+            retried["ok" if result["status"] == "ok" else "vanished"].append(result["symbol"])
+            if result["status"] == "skipped":
+                log.warning("{}: its file is gone; skipped in the retry round (not recovered)", result["symbol"])
         if result["status"] == "failed":
             round_failed.append(result["symbol"])
             if last:
@@ -517,14 +522,14 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
                 for ex_date, action_type in result["added"]:
                     log.info("{}: NEW action ex_date {} type {}", result["symbol"], ex_date, action_type)
 
-    def one_pass(batch: list[str], last: bool) -> list[str]:
+    def one_pass(batch: list[str], last: bool, retry: bool = False) -> list[str]:
         """Refresh `batch` (same pool, rate limiter and merge rules every round); returns the symbols that failed."""
         round_failed: list[str] = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(refresh_symbol, sym, refresh_from, today.year): sym for sym in batch}
             for done, future in enumerate(as_completed(futures), 1):
                 with lock:
-                    handle(future.result(), last, round_failed)
+                    handle(future.result(), last, round_failed, retry)
                     if done % 100 == 0:
                         manifest.flush()
         manifest.flush()
@@ -537,16 +542,17 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
             break
         log.info("retry round {}/{}: {} failed symbol(s) after {} s: {}", n, RETRY_ROUNDS, len(failed), RETRY_WAIT_SECONDS, failed)
         _retry_wait(RETRY_WAIT_SECONDS)
-        failed = one_pass(failed, last=n == RETRY_ROUNDS)
-    recovered = sorted(set(first_pass_failed) - set(failed))
-    log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)); first pass failed {}, recovered {}, still failing {} "
-             "(files untouched): {}", len(gained), sum(len(v) for v in gained.values()), len(first_pass_failed), len(recovered),
-             len(failed), failed)
+        failed = one_pass(failed, last=n == RETRY_ROUNDS, retry=True)
+    recovered = sorted(set(retried["ok"]))
+    vanished = sorted(set(retried["vanished"]))
+    log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)); first pass failed {}, recovered {}, vanished {} (file gone "
+             "before its retry){}, still failing {} (files untouched): {}", len(gained), sum(len(v) for v in gained.values()),
+             len(first_pass_failed), len(recovered), len(vanished), f" {vanished}" if vanished else "", len(failed), failed)
     skipped_with_factor.sort()
     log.info("pre-refresh_from actions NOT added: {} total, by action_type {}; with an adjustment factor: {}",
              sum(skipped_by_type.values()), dict(sorted(skipped_by_type.items())), skipped_with_factor)
     return {"requests": requests_planned, "gained": dict(sorted(gained.items())), "failed": sorted(failed),
-            "first_pass_failed": first_pass_failed, "recovered": recovered,
+            "first_pass_failed": first_pass_failed, "recovered": recovered, "vanished": vanished,
             "skipped_by_type": dict(sorted(skipped_by_type.items())), "skipped_with_factor": skipped_with_factor}
 
 
