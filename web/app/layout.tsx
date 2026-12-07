@@ -5,7 +5,7 @@ import "./globals.css";
 export const metadata = {
   title: "LYNX",
   description: "LYNX research signals: shows what the LYNX API returns. LYNX never places trades.",
-  referrer: "no-referrer" as const,
+  referrer: "same-origin" as const,
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

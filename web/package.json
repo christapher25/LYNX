@@ -4,9 +4,9 @@
   "private": true,
   "description": "LYNX website, first slice: shows what the LYNX API returns. No decision logic, no trading.",
   "scripts": {
-    "dev": "node scripts/run-next.mjs dev",
+    "dev": "node scripts/run-next.mjs dev -H 127.0.0.1",
     "build": "node scripts/run-next.mjs build",
-    "start": "node scripts/run-next.mjs start",
+    "start": "node scripts/run-next.mjs start -H 127.0.0.1",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test --test-reporter=spec \"test/**/*.test.ts\"",
     "e2e": "node scripts/e2e.mjs"

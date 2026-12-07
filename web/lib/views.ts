@@ -20,6 +20,24 @@ const UNAVAILABLE_TEXT: Readonly<Record<string, string>> = Object.freeze({
   "no valid snapshot": "There is no valid signal snapshot to show yet (no valid snapshot).",
 });
 
+/** A table lookup that sees only the table's own keys: "__proto__", "constructor" or "toString" never resolve to an inherited value. */
+function own(table: Readonly<Record<string, string>>, key: unknown): string | undefined {
+  return typeof key === "string" && Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+const SIGN_IN_ERRORS: Readonly<Record<string, string>> = Object.freeze({
+  invalid: "That access token was not accepted.",
+  unavailable: "The LYNX API cannot check access tokens right now (auth not configured).",
+  network: "The LYNX API could not be reached. Try again later.",
+  not_configured: "API not configured: the LYNX API address is not set on this server.",
+  bad_response: "The LYNX API gave an answer the website could not read.",
+});
+
+/** The home page's sign-in error text for the `error` query value, or undefined (the value itself is never shown). */
+export function signInError(raw: unknown): string | undefined {
+  return own(SIGN_IN_ERRORS, raw);
+}
+
 export type Meta = { decisionDate: string; generatedAtUtc: string; stale: boolean };
 export type SummaryView = Meta & { counts: Array<[string, number]>; disclaimer: string; noneText: string | null };
 export type Gate = { q: number; cap: number; arm: string };
@@ -136,7 +154,7 @@ export function pageModel(page: PageName, state: ApiState): PageModel {
         throw e;
       }
     case "unavailable":
-      return message("unavailable", UNAVAILABLE_TEXT[state.detail] ?? `${MESSAGES.unavailable.text} (${state.detail})`);
+      return message("unavailable", own(UNAVAILABLE_TEXT, state.detail) ?? `${MESSAGES.unavailable.text} (${state.detail})`);
     default:
       return message(state.kind);
   }

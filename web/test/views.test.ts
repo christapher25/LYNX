@@ -151,3 +151,23 @@ test("no stop, target, price, quantity or order field reaches a view", () => {
 test("the token never appears in a page model", () => {
   for (const [state] of STATES) assert.ok(!JSON.stringify(pageModel("signals", state)).includes(TOKEN));
 });
+
+// ---- APP-2 Round 1 (TESTER finding 1): lookups use own keys only -------------------------------------------------------
+test("signInError: known keys give their text; inherited or unknown keys give nothing", async () => {
+  const { signInError } = await import("../lib/views.ts");
+  assert.match(signInError("invalid") ?? "", /not accepted/);
+  assert.match(signInError("not_configured") ?? "", /API not configured/);
+  for (const k of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "nope", "", undefined, ["invalid"]]) {
+    assert.equal(signInError(k), undefined, String(k));
+  }
+});
+
+for (const detail of ["__proto__", "constructor", "toString"]) {
+  test(`503 with the detail ${detail} gives the generic text with the detail, never an inherited value`, () => {
+    const m = pageModel("summary", { kind: "unavailable", detail });
+    assert.equal(m.kind, "message");
+    if (m.kind !== "message") return;
+    assert.equal(typeof m.text, "string");
+    assert.ok(m.text.startsWith(MESSAGES.unavailable.text) && m.text.includes(detail));
+  });
+}

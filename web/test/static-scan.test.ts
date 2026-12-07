@@ -79,3 +79,16 @@ test("package.json: exactly the allowed dependencies, exact versions, telemetry 
   assert.match(read(join(WEB, "scripts", "run-next.mjs")), /NEXT_TELEMETRY_DISABLED: "1"/);
   for (const s of ["dev", "build", "start"]) assert.match(pkg.scripts[s], /run-next\.mjs/);
 });
+
+test("Referrer-Policy is same-origin (no-referrer makes browsers send Origin: null on form posts)", () => {
+  const proxy = read(join(WEB, "proxy.ts"));
+  const layout = read(join(WEB, "app", "layout.tsx"));
+  assert.match(proxy, /"Referrer-Policy": "same-origin"/);
+  assert.match(layout, /referrer: "same-origin"/);
+  assert.doesNotMatch(proxy + layout, /no-referrer/);
+});
+
+test("dev and start listen on 127.0.0.1 only", () => {
+  const pkg = JSON.parse(read(join(WEB, "package.json")));
+  for (const s of ["dev", "start"]) assert.match(pkg.scripts[s], /\s-H 127\.0\.0\.1(\s|$)/, s);
+});

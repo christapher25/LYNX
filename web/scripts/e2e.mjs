@@ -3,10 +3,12 @@
 // 1. temporary dir: the ok snapshot fixture and a token-hash file for three new random tokens (lite, pro, max); nothing under data\.
 // 2. the API (api.main.create_app on those two files) with uvicorn on 127.0.0.1; `next build`, then `next start` on 127.0.0.1.
 // 3. sign in per tier through the form route, then fetch each page's HTML and check what it shows; headers, Origin refusal, sign-out.
-// 4. both processes are stopped (process tree) whatever happens. Exit 0 only when every check passed.
+// 4. a real browser (headless Edge or Chrome, DevTools protocol, temporary profile): type a pro token, sign in, /summary, /signals,
+//    sign out, /signals says "Not signed in". No browser found = FAIL.
+// 5. every process is stopped (process tree) whatever happens. Exit 0 only when every check passed.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,6 +59,143 @@ async function waitFor(url, ms = 90000) {
 
 const count = (hay, needle) => hay.split(needle).length - 1;
 
+// ------------------------------------------------------------------------------------------------ real browser (DevTools protocol)
+// Headless Edge or Chrome already on the machine (LYNX_BROWSER overrides), a temporary profile, driven with Node's built-in WebSocket.
+const BROWSERS = [
+  process.env.LYNX_BROWSER,
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "/usr/bin/microsoft-edge", "/usr/bin/google-chrome", "/usr/bin/chromium",
+].filter(Boolean);
+
+/** Delete a temporary directory; Windows can hold a killed browser's profile files for a few seconds. A leftover is reported, not fatal. */
+async function removeLater(dir) {
+  for (let i = 0; i < 30; i++) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+  console.log(`WARNING could not remove the temporary directory ${dir}; delete it by hand`);
+}
+
+/** Ask the browser to close (Browser.close over DevTools) and wait for it to exit, so it releases its profile; kill the tree if it lingers. */
+async function closeBrowser(proc, profile) {
+  const exited = new Promise((resolve) => (proc.exitCode !== null ? resolve() : proc.once("exit", resolve)));
+  try {
+    const port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split(/\r?\n/)[0];
+    const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+    const b = await devtools(version.webSocketDebuggerUrl);
+    b.send("Browser.close").catch(() => {});
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 10000))]);
+    b.close();
+  } catch {
+    // fall through to the kill
+  }
+  stop(proc);
+  await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+}
+
+/** LYNX_BROWSER, when set, is the only candidate (a missing path fails); otherwise the first installed Edge or Chrome. */
+function findBrowser() {
+  const candidates = process.env.LYNX_BROWSER ? [process.env.LYNX_BROWSER] : BROWSERS;
+  return candidates.find((p) => existsSync(p)) ?? null;
+}
+
+async function devtools(wsUrl) {
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.onopen = resolve;
+    ws.onerror = () => reject(new Error("DevTools WebSocket failed to open"));
+  });
+  let next = 0;
+  const pending = new Map();
+  ws.onmessage = (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.id && pending.has(m.id)) {
+      const { resolve, reject } = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) reject(new Error(m.error.message));
+      else resolve(m.result);
+    }
+  };
+  return {
+    send(method, params = {}) {
+      const id = ++next;
+      ws.send(JSON.stringify({ id, method, params }));
+      return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    },
+    close() { ws.close(); },
+  };
+}
+
+async function browserSignIn(web, token) {
+  const exe = findBrowser();
+  if (!exe) {
+    check("real browser found (Edge or Chrome; set LYNX_BROWSER)", false, "no browser found: the browser step cannot run");
+    return;
+  }
+  const profile = mkdtempSync(join(tmpdir(), "lynx-e2e-browser-"));
+  const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
+    "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-background-networking", "about:blank"],
+  { stdio: "ignore" });
+  let client;
+  try {
+    let port = null;
+    for (let i = 0; i < 100 && !port; i++) {
+      try {
+        port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split(/\r?\n/)[0];
+      } catch {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    if (!port) throw new Error("the browser did not open its DevTools port");
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const page = targets.find((t) => t.type === "page");
+    client = await devtools(page.webSocketDebuggerUrl);
+    const evaluate = async (expr) => (await client.send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true })).result.value;
+    const waitUntil = async (expr, ms = 20000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        try {
+          if (await evaluate(expr)) return true;
+        } catch {
+          // navigation in progress
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return false;
+    };
+    const ready = (path) => `location.pathname === ${JSON.stringify(path)} && document.readyState === "complete"`;
+    await client.send("Page.enable");
+    await client.send("Page.navigate", { url: `${web}/` });
+    check("browser: home page loads", await waitUntil(`${ready("/")} && !!document.getElementById("token")`));
+    await evaluate(`document.getElementById("token").focus()`);
+    await client.send("Input.insertText", { text: token });
+    await evaluate(`document.querySelector('form[action="/api/session"] button[type="submit"]').click(); true`);
+    check("browser: signing in with a pro token lands on /summary with data",
+      await waitUntil(`${ready("/summary")} && document.body.innerText.includes("Published signals per horizon")`),
+      await evaluate("location.href").catch(() => "?"));
+    await client.send("Page.navigate", { url: `${web}/signals` });
+    check("browser: /signals shows the published signals", await waitUntil(`${ready("/signals")} && document.querySelectorAll("li.card").length === 3`));
+    check("browser: the token is not readable from page JavaScript", !(await evaluate(`document.cookie.includes(${JSON.stringify(token)})`)));
+    await evaluate(`document.querySelector('form[action="/api/session/signout"] button').click(); true`);
+    check("browser: sign-out goes home", await waitUntil(`${ready("/")} && !!document.getElementById("token")`));
+    await client.send("Page.navigate", { url: `${web}/signals` });
+    check("browser: after sign-out /signals says Not signed in", await waitUntil(`${ready("/signals")} && document.body.innerText.includes("Not signed in")`));
+  } catch (e) {
+    check("browser step ran", false, e?.message);
+  } finally {
+    client?.close();
+    await closeBrowser(proc, profile);
+    await removeLater(profile);
+  }
+}
+
 async function main() {
   const tmp = mkdtempSync(join(tmpdir(), "lynx-e2e-"));
   const tokens = Object.fromEntries(["lite", "pro", "max"].map((t) => [t, randomBytes(32).toString("base64url")]));
@@ -106,7 +245,7 @@ async function main() {
     check("CSP limited to self", csp.includes("default-src 'self'") && csp.includes("frame-ancestors 'none'") && !/https?:/.test(csp), csp);
     check("X-Frame-Options DENY", home.headers.get("x-frame-options") === "DENY");
     check("nosniff", home.headers.get("x-content-type-options") === "nosniff");
-    check("Referrer-Policy no-referrer", home.headers.get("referrer-policy") === "no-referrer");
+    check("Referrer-Policy same-origin", home.headers.get("referrer-policy") === "same-origin");
     check("no x-powered-by", home.headers.get("x-powered-by") === null);
     const nonce = /'nonce-([^']+)'/.exec(csp)?.[1];
     const scripts = [...homeHtml.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
@@ -172,6 +311,7 @@ async function main() {
       const out = await fetch(`${web}/api/session/signout`, { method: "POST", redirect: "manual", headers: { origin: web, cookie } });
       check(`${tier}: sign-out clears the cookie`, out.status === 303 && (out.headers.get("set-cookie") ?? "").toLowerCase().includes("max-age=0"));
     }
+    await browserSignIn(web, tokens.pro);
     const leaked = Object.values(tokens).filter((t) => allHtml.some((h) => h.includes(t)) || webOutput.some((o) => o.includes(t)));
     check("no token in any page or in the server output", leaked.length === 0);
     check("no stop, target or quantity field in any page", !allHtml.some((h) => /\b(stop|target|quantity|broker)\b/i.test(h)));

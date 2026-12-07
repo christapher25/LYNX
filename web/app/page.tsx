@@ -1,20 +1,12 @@
 import { apiBaseUrl } from "../lib/api.ts";
+import { signInError } from "../lib/views.ts";
 
 export const dynamic = "force-dynamic";
-
-const SIGN_IN_ERRORS: Readonly<Record<string, string>> = Object.freeze({
-  invalid: "That access token was not accepted.",
-  unavailable: "The LYNX API cannot check access tokens right now (auth not configured).",
-  network: "The LYNX API could not be reached. Try again later.",
-  not_configured: "API not configured: the LYNX API address is not set on this server.",
-  bad_response: "The LYNX API gave an answer the website could not read.",
-});
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 export default async function Home({ searchParams }: Props) {
-  const raw = (await searchParams).error;
-  const error = typeof raw === "string" ? SIGN_IN_ERRORS[raw] : undefined;
+  const error = signInError((await searchParams).error);
   const configured = apiBaseUrl() !== null;
   return (
     <>
