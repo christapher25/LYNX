@@ -388,6 +388,39 @@ def _refuse(T, problems: list, check_only: bool) -> int:
 
 
 # ---------------------------------------------------------------------------------------------------------------- main
+def universe_prices_end(T) -> pd.Timestamp | None:
+    """Newest DATE over the adjusted-price files of T's universe symbols (UNIVERSE_DIR/<T.year>.parquet). None when no such file has a
+    bar; NaT when the universe snapshot itself is missing (that case is left to input_problems, as before)."""
+    T = pd.Timestamp(T)
+    uni = Path(config.UNIVERSE_DIR) / f"{T.year}.parquet"
+    if not uni.exists():
+        return pd.NaT
+    newest = None
+    for s in pd.read_parquet(uni, columns=["SYMBOL"])["SYMBOL"].astype(str).unique():
+        f = Path(config.ADJUSTED_PRICES_DIR) / f"{s}.parquet"
+        if f.exists():
+            d = pd.read_parquet(f, columns=["DATE"])["DATE"]
+            if len(d):
+                last = pd.Timestamp(d.max())
+                newest = last if newest is None or last > newest else newest
+    return newest
+
+
+def stale_prices_refusal(T, check_only: bool) -> int | None:
+    """R21-6: refuse (exit 3, through _refuse) before any model training or candidate build when the adjusted prices of T's universe end
+    before T. An already-recorded T is left to run_decide (NOOP, exit 0). Returns None when nothing is refused."""
+    T = pd.Timestamp(T)
+    done = P.read_decisions(LOG_DIR)
+    if not done.empty and (done["decision_date"] == T).any():
+        return None
+    end = universe_prices_end(T)
+    if end is not None and pd.isna(end):
+        return None
+    if end is None or end < T:
+        return _refuse(T, [f"adjusted prices end {None if end is None else end.date()}, before the decision date {T.date()}"], check_only)
+    return None
+
+
 def main() -> int:
     a = build_parser().parse_args()
     _logger()
@@ -405,12 +438,19 @@ def main() -> int:
     if cv["dirty"]:
         logger.warning(f"code is dirty ({len(cv['dirty_files'])} changed paths): rows will carry commit {cv['commit'][:12]}+dirty")
     if a.check:
+        refused = stale_prices_refusal(T, check_only=True)
+        if refused is not None:
+            return refused
         return run_decide(T, sessions, latest_eq, cv, a.allow_late, check_only=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     rc = 0
     if a.stage in ("all", "outcomes"):
         run_outcomes(sessions, latest_eq)
+    if a.stage in ("all", "models", "decide"):
+        refused = stale_prices_refusal(T, check_only=False)
+        if refused is not None:
+            return refused
     if a.stage in ("all", "models"):
         if m3.is_placeholder(20) or m3.is_placeholder(60):
             logger.error("vanta.m3 B1_HOLD_PARAMS_BY_HORIZON[20 or 60] is still the placeholder: tune and commit before the paper log trains")

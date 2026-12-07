@@ -390,3 +390,64 @@ def test_apply_in_code_verification_keeps_original_on_difference(built, monkeypa
     assert built.apply() == 1
     assert built.snapshot() == before
     assert not any(p.suffix == ".tmp" for p in built.actions.iterdir())
+
+
+# ---- R21-6 item 2 -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("bad", ["../AAA", "..", ".", "sub/AAA", "sub\AAA", "C:AAA", "C:\AAA", "/AAA", "AAA/"])
+def test_r21_6_symbol_that_is_not_a_plain_file_stem_is_refused(built, bad):
+    doc = built.doc()
+    doc["approved"][0]["symbol"] = bad
+    built.approved.write_text(json.dumps(doc), encoding="utf-8")
+    before = built.snapshot()
+    assert built.apply() == 2
+    assert built.snapshot() == before and not built.summary.exists()
+
+
+@pytest.mark.parametrize("ok", ["M&M", "BAJAJ-AUTO", "AAA"])
+def test_r21_6_plain_symbols_are_accepted_by_load_approved(built, ok):
+    doc = built.doc()
+    doc["approved"][0]["symbol"] = ok
+    built.approved.write_text(json.dumps(doc), encoding="utf-8")
+    assert acr.load_approved(built.approved)["approved"][0]["symbol"] == ok
+
+
+NUMERIC = [f for f in acr.FIELDS if f not in ("action_type", "parse_confidence")]
+
+
+def _null_typed_original():
+    import pyarrow as pa
+    cols = {"symbol": pa.array(["AAA"], pa.string())}
+    cols.update({f: pa.nulls(1, pa.null()) for f in acr.FIELDS})
+    return pa.table(cols)
+
+
+def _written(tmp_path, values: dict):
+    import pyarrow as pa
+    cols = {"symbol": pa.array(["AAA"], pa.string())}
+    for f in acr.FIELDS:
+        v = values.get(f)
+        cols[f] = pa.array([v]) if v is not None else pa.nulls(1, pa.null())
+    p = tmp_path / "w.parquet"
+    pq.write_table(pa.table(cols), p)
+    return p
+
+
+def _want(values):
+    return {0: {f: values.get(f) for f in acr.FIELDS}}
+
+
+@pytest.mark.parametrize("field, value", [("adjustment_factor", "0.5"), ("ratio_new", "1"), ("dividend_amount", "2.0"),
+                                          ("action_type", 1), ("parse_confidence", 0.5)])
+def test_r21_6_null_typed_column_written_with_the_wrong_type_fails(tmp_path, field, value):
+    with pytest.raises(acr.SymbolFailed):
+        acr._check_written(_written(tmp_path, {field: value}), _null_typed_original(), _want({field: value}))
+
+
+@pytest.mark.parametrize("field, value", [("adjustment_factor", 0.5), ("ratio_new", 1.0), ("action_type", "split"),
+                                          ("parse_confidence", "high")])
+def test_r21_6_null_typed_column_written_with_the_right_type_passes(tmp_path, field, value):
+    acr._check_written(_written(tmp_path, {field: value}), _null_typed_original(), _want({field: value}))
+
+
+def test_r21_6_null_typed_column_left_null_passes(tmp_path):
+    acr._check_written(_written(tmp_path, {}), _null_typed_original(), {})

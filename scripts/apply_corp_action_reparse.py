@@ -24,7 +24,7 @@ import re
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
 
 import pandas as pd
@@ -133,6 +133,14 @@ def build_approved(proposal: Path, sha256: str, expect_count: int, actions_dir: 
 
 
 # ---------------------------------------------------------------- apply
+_TEXT_FIELDS = ("action_type", "parse_confidence")
+
+
+def _plain_stem(symbol: str) -> bool:
+    """True iff `symbol` names a file directly inside the actions dir: no separator, no drive or colon, not "." or "..". (R21-6)"""
+    return (symbol not in (".", "..") and not any(c in symbol for c in "/\\:")
+            and PureWindowsPath(symbol).name == symbol and PurePosixPath(symbol).name == symbol)
+
 
 def load_approved(path: Path) -> dict:
     try:
@@ -148,6 +156,8 @@ def load_approved(path: Path) -> dict:
         if not isinstance(e, dict) or not isinstance(e.get("symbol"), str) or not e["symbol"].strip() \
                 or not isinstance(e.get("raw_subject"), str) or not isinstance(e.get("ex_date"), str) or not _DATE_RE.match(e["ex_date"]):
             raise Refused(f"approved entry {i}: needs symbol, ex_date (YYYY-MM-DD) and raw_subject")
+        if not _plain_stem(e["symbol"]):
+            raise Refused(f"approved entry {i}: symbol {e['symbol']!r} is not a plain file name")
         for side in ("old", "new"):
             if not isinstance(e.get(side), dict) or set(e[side]) != set(FIELDS):
                 raise Refused(f"approved entry {i}: '{side}' must have exactly the fields {FIELDS}")
@@ -184,6 +194,10 @@ def _check_written(tmp: Path, original: pa.Table, changed: dict[int, dict]) -> N
                 raise SymbolFailed(f"written file differs in column {name}")
         elif o_type != pa.null() and g_type != o_type:
             raise SymbolFailed(f"written file changed the type of column {name}")
+        elif o_type == pa.null() and g_type != pa.null():          # R21-6: a null-typed column takes the value's proper type
+            ok = pa.types.is_string(g_type) or pa.types.is_large_string(g_type) if name in _TEXT_FIELDS else pa.types.is_floating(g_type)
+            if not ok:
+                raise SymbolFailed(f"written file gave the null-typed column {name} the type {g_type}")
     o_rows, g_rows = original.select(FIELDS).to_pylist(), got.select(FIELDS).to_pylist()
     for i, (o, g) in enumerate(zip(o_rows, g_rows)):
         want = changed.get(i, o)

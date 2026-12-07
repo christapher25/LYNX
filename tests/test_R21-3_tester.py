@@ -112,7 +112,6 @@ def test_subject_differing_only_in_whitespace_is_not_matched(tmp_path):
     assert (w.actions / "AAA.parquet").read_bytes() == before
 
 
-@pytest.mark.xfail(strict=True, reason="finding 1: apply accepts a symbol with a path separator and writes outside the actions dir")
 def test_symbol_with_path_separator_is_refused(tmp_path):
     w = _world(tmp_path)
     assert w.build() == 0
