@@ -306,3 +306,9 @@ def test_r1_report_reads_the_fold_report_of_its_own_cap(tree):
         "n_published": 1, "n_filled": 1, "n_no_fill": 0, "n_no_data": 0}]))
     text = run_m3.report("datafix", 10, invariants=(True, "ok"), data_end="2026-09-30", approved=None)
     assert "fold 7 test 2020-01-01" in text
+
+
+def test_r1_item6_header_says_terminal_values_are_not_capped():
+    text = " ".join(run_m3.datafix_lines("2026-09-30", None))
+    assert "terminal values are not capped at --data-end" in text
+    assert "newest universe snapshot" in text and "delisted between 2026-09-30 and the refresh" in text

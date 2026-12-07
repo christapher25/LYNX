@@ -541,7 +541,8 @@ def datafix_lines(data_end, approved) -> list[str]:
             f"Data end (calendar and price bars capped): {data_end}. The run sees exactly the sessions the original run had on disk; labels "
             "that had not matured then stay unmatured. Known, bounded difference: corporate actions dated after the cap are already in the "
             "backward adjustment on disk (prices before those ex-dates are scaled); this does not change any return inside a holding window "
-            "that ends before the ex-date.", ""]
+            "that ends before the ex-date. Also, terminal values are not capped at --data-end, so the delisting rule uses the newest universe "
+            "snapshot and can move only symbols delisted between 2026-09-30 and the refresh.", ""]
 
 
 def comparison_lines(tbl: pd.DataFrame, original_csv: Path) -> list[str]:
