@@ -215,3 +215,153 @@ def test_paper_log_label_cache_keyed_by_label_source():
     src = Path(__file__).resolve().parents[1].joinpath("scripts", "run_paper_log.py").read_text(encoding="utf-8")
     assert "hold_label_source_fp()" in src.split("def label_cache")[1].split("def hold_labels")[0]
     assert 'CACHE_DIR / "labels_hold" / f"h{h}"' not in src
+
+
+# ---------------------------------------------------------------------------------------------------------------- R21-6 item 3
+# main() refuses (exit 3, through _refuse) BEFORE any model or candidate work when the adjusted prices of T's universe end before T.
+# Everything heavy is faked and every path is under tmp_path: the real paper log is never read or written.
+import sys as _sys
+
+T_FRI = TS("2026-12-04")
+SESS = pd.bdate_range("2026-10-01", "2026-12-04")
+
+
+class _Main:
+    def __init__(self, tmp_path, monkeypatch, *, price_end=T_FRI, other_end=None, recorded=False):
+        from scripts import run_paper_log as rpl
+        self.rpl, self.tmp, self.calls = rpl, tmp_path, []
+        self.log_dir = tmp_path / "paper_log"
+        uni, adj = tmp_path / "universe", tmp_path / "adjusted"
+        uni.mkdir()
+        adj.mkdir()
+        pd.DataFrame({"SYMBOL": ["AAA", "BBB"], "RANK": [1, 2]}).to_parquet(uni / f"{T_FRI.year}.parquet")
+        for sym, end in (("AAA", price_end), ("BBB", other_end or TS("2026-11-27"))):
+            pd.DataFrame({"SYMBOL": sym, "DATE": pd.bdate_range("2026-11-02", end)}).to_parquet(adj / f"{sym}.parquet")
+        pd.DataFrame({"SYMBOL": "ZZZ", "DATE": pd.bdate_range("2026-11-02", "2026-12-31")}).to_parquet(adj / "ZZZ.parquet")  # not in T's universe
+        monkeypatch.setattr(rpl.config, "UNIVERSE_DIR", uni)
+        monkeypatch.setattr(rpl.config, "ADJUSTED_PRICES_DIR", adj)
+        monkeypatch.setattr(rpl, "LOG_DIR", self.log_dir)
+        monkeypatch.setattr(rpl, "CACHE_DIR", self.log_dir / "cache")
+        monkeypatch.setattr(rpl, "MODEL_DIR", self.log_dir / "models")
+        monkeypatch.setattr(rpl, "_logger", lambda: None)
+        monkeypatch.setattr(rpl, "trading_sessions", lambda: list(SESS))
+        monkeypatch.setattr(rpl, "latest_equity_session", lambda: price_end)
+        monkeypatch.setattr(rpl, "_weekly", lambda s: pd.DatetimeIndex([T_FRI]))
+        monkeypatch.setattr(rpl.P, "code_version", lambda root: {"commit": "0" * 40, "dirty": False, "dirty_files": []})
+        monkeypatch.setattr(rpl.P, "freshness_problems", lambda *a, **k: [])
+        monkeypatch.setattr(rpl.m3, "is_placeholder", lambda h: False)
+        monkeypatch.setattr(rpl, "run_outcomes", lambda *a, **k: self.calls.append("outcomes"))
+        monkeypatch.setattr(rpl, "ensure_model", lambda *a, **k: self.calls.append("ensure_model"))
+        monkeypatch.setattr(rpl, "load_model", lambda *a, **k: (self.calls.append("load_model"), None)[1])
+        monkeypatch.setattr(rpl, "candidates_for_dates", lambda *a, **k: (self.calls.append("candidates"), pd.DataFrame())[1])
+        done = pd.DataFrame({"decision_date": [T_FRI], "horizon": [20]}) if recorded else pd.DataFrame()
+        monkeypatch.setattr(rpl.P, "read_decisions", lambda d: done)
+        self.monkeypatch = monkeypatch
+
+    def run(self, *argv, fake_decide=True):
+        from loguru import logger as lg
+        if fake_decide:
+            self.monkeypatch.setattr(self.rpl, "run_decide", lambda *a, **k: (self.calls.append(("decide", k.get("check_only", False))), 0)[1])
+        self.monkeypatch.setattr(_sys, "argv", ["run_paper_log", "--decision-date", str(T_FRI.date()), *argv])
+        msgs = []
+        sink = lg.add(lambda m: msgs.append(str(m)), level="INFO")
+        try:
+            rc = self.rpl.main()
+        finally:
+            lg.remove(sink)
+        return rc, msgs
+
+    def runs_events(self):
+        f = self.log_dir / "runs.jsonl"
+        return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+
+STALE = TS("2026-11-27")
+
+
+@pytest.mark.parametrize("stage", ["all", "models", "decide"])
+def test_r21_6_stale_prices_refused_before_any_model_or_candidate_work(tmp_path, monkeypatch, stage):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    rc, msgs = w.run("--stage", stage)
+    assert rc == 3
+    refused = [m for m in msgs if "REFUSED" in m]
+    assert len(refused) == 1 and "adjusted prices end 2026-11-27, before the decision date 2026-12-04" in refused[0]
+    assert not {"ensure_model", "load_model", "candidates"} & set(w.calls) and not [c for c in w.calls if isinstance(c, tuple)]
+    ev = w.runs_events()
+    assert [e["event"] for e in ev] == ["refused"] and ev[0]["decision_date"] == "2026-12-04"
+    assert ev[0]["problems"] == ["adjusted prices end 2026-11-27, before the decision date 2026-12-04"]
+    assert not (w.log_dir / "decisions.jsonl").exists()
+
+
+def test_r21_6_stage_all_still_runs_outcomes_first(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    rc, _ = w.run("--stage", "all")
+    assert rc == 3 and w.calls == ["outcomes"]
+
+
+def test_r21_6_stage_outcomes_alone_is_not_checked(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    rc, msgs = w.run("--stage", "outcomes")
+    assert rc == 0 and w.calls == ["outcomes"] and not any("REFUSED" in m for m in msgs)
+
+
+@pytest.mark.parametrize("stage", ["all", "models", "decide"])
+def test_r21_6_prices_reaching_t_change_nothing(tmp_path, monkeypatch, stage):
+    w = _Main(tmp_path, monkeypatch, price_end=T_FRI)                 # newest = exactly T: not stale
+    rc, msgs = w.run("--stage", stage)
+    assert rc == 0 and not any("REFUSED" in m for m in msgs)
+    expected = {"all": ["outcomes", "ensure_model", "ensure_model", ("decide", False)], "models": ["ensure_model", "ensure_model"],
+                "decide": [("decide", False)]}[stage]
+    assert w.calls == expected
+
+
+def test_r21_6_newest_date_over_the_universe_counts_one_symbol_reaching_t_is_enough(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE, other_end=T_FRI)  # BBB reaches T
+    rc, _ = w.run("--stage", "decide")
+    assert rc == 0
+
+
+def test_r21_6_symbols_outside_ts_universe_do_not_count(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)                 # ZZZ (not in the universe) runs past T
+    assert w.run("--stage", "decide")[0] == 3
+
+
+def test_r21_6_recorded_t_with_stale_prices_stays_a_noop(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE, recorded=True)
+    rc, msgs = w.run("--stage", "decide", fake_decide=False)          # the real run_decide: NOOP
+    assert rc == 0 and any("NOOP" in m for m in msgs) and not any("REFUSED" in m for m in msgs)
+    assert w.runs_events() == []
+
+
+def test_r21_6_check_with_stale_prices_refuses_and_writes_nothing(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    rc, msgs = w.run("--check")
+    assert rc == 3 and len([m for m in msgs if "REFUSED" in m]) == 1
+    assert not w.log_dir.exists() and w.calls == []
+
+
+def test_r21_6_check_with_a_recorded_t_is_a_noop(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE, recorded=True)
+    rc, msgs = w.run("--check", fake_decide=False)
+    assert rc == 0 and not any("REFUSED" in m for m in msgs) and not w.log_dir.exists()
+
+
+def test_r21_6_check_with_current_prices_goes_on_to_run_decide(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=T_FRI)
+    rc, _ = w.run("--check")
+    assert rc == 0 and w.calls == [("decide", True)]
+
+
+def test_r21_6_missing_universe_snapshot_is_left_to_the_later_checks(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    (tmp_path / "universe" / f"{T_FRI.year}.parquet").unlink()
+    rc, msgs = w.run("--stage", "decide")
+    assert rc == 0 and w.calls == [("decide", False)] and not any("REFUSED" in m for m in msgs)
+
+
+def test_r21_6_no_adjusted_file_for_any_universe_symbol_is_refused(tmp_path, monkeypatch):
+    w = _Main(tmp_path, monkeypatch, price_end=STALE)
+    for s in ("AAA", "BBB"):
+        (tmp_path / "adjusted" / f"{s}.parquet").unlink()
+    rc, msgs = w.run("--stage", "decide")
+    assert rc == 3 and any("adjusted prices end None, before the decision date 2026-12-04" in m for m in msgs)
