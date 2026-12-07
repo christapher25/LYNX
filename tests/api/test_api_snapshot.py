@@ -101,3 +101,21 @@ def test_cli_rejects_each_bad_fixture(name):
 
 def test_cli_missing_file_exits_1():
     assert _cli("validate", "tests/api/fixtures/nope.json").returncode == 1
+
+
+# ---- APP-2 item 8 -------------------------------------------------------------------------------------------------
+DEEP = {"list": b"[" * 100000 + b"]" * 100000, "dict": ('{"a":' * 50000 + "1" + "}" * 50000).encode()}
+
+
+@pytest.mark.parametrize("kind", sorted(DEEP))
+def test_deeply_nested_snapshot_is_refused(tmp_path, kind):
+    p = tmp_path / "s.json"
+    p.write_bytes(DEEP[kind])
+    assert snap.load_snapshot(p) is None
+
+
+def test_a_recursion_error_while_parsing_is_refused(tmp_path, monkeypatch):
+    p = tmp_path / "s.json"
+    p.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(snap, "parse_snapshot", lambda raw: (_ for _ in ()).throw(RecursionError("deep")))
+    assert snap.load_snapshot(p) is None

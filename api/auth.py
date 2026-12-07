@@ -27,8 +27,8 @@ def load_token_hashes(path) -> dict[str, str] | None:
     if path is None:
         return None
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))      # utf-8-sig: a PowerShell-written BOM is accepted
+    except (OSError, ValueError, RecursionError):                         # RecursionError: a deeply nested file
         return None
     if not isinstance(data, dict) or not data:
         return None
