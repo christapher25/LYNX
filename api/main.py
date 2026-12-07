@@ -1,0 +1,213 @@
+"""LYNX read-only API (APP-1): serves the latest validated signal snapshot. GET only; computes nothing.
+
+    uvicorn api.main:app            # paths from config.SIGNAL_SNAPSHOT_PATH and API_TOKEN_HASHES_PATH (.env)
+
+Tiers on the server (Lite < Pro < Max) from `Authorization: Bearer <token>`: missing, malformed or unknown -> 401 with an empty body; a
+valid token whose tier is too low -> 403 with an empty body (v6 13.2). Token-hash file unset or invalid -> 503 "auth not configured",
+never open access. Snapshot absent or invalid -> 503 "no valid snapshot", never an empty list. A snapshot whose decision date is more than
+STALE_AFTER_DAYS calendar days old is still served with "stale": true. Every signal object and the summary carry the disclaimer; a response
+model makes it impossible to serialise one without it. Every response is Cache-Control: no-store. CORS only for listed origins.
+PROVISIONAL (OWNER.md item 01): the Lite contents (fixed at Stage 26 in v6), the watchlist shape, the disclaimer wording, token hashes
+instead of passkeys/Argon2id.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from loguru import logger
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+
+import config
+from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
+from api.disclaimer import DISCLAIMER
+from api.snapshot import Gate, Snapshot, load_snapshot
+
+STALE_AFTER_DAYS = 10
+IST = timezone(timedelta(hours=5, minutes=30))
+_FROM_CONFIG = object()
+
+
+def _today() -> date:
+    return datetime.now(IST).date()
+
+
+# ------------------------------------------------------------------------------------------------ response models
+class _Out(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class _Disclaimed(_Out):
+    disclaimer: str                                   # required: no default, so a signal cannot be built without it
+
+    @field_validator("disclaimer")
+    @classmethod
+    def _is_the_disclaimer(cls, v: str) -> str:
+        if v != DISCLAIMER:
+            raise ValueError("disclaimer must be api.disclaimer.DISCLAIMER")
+        return v
+
+
+class SignalOut(_Disclaimed):
+    symbol: str
+    horizon: int
+    entry_rule: str
+    exit_rule: str
+    percentile: float
+    rank: int
+    published: bool
+
+
+class WatchRow(_Disclaimed):
+    symbol: str
+    horizon: int
+    percentile: float
+    rank: int
+    published: bool
+    entry_rule: str | None = None
+    exit_rule: str | None = None
+
+    @model_validator(mode="after")
+    def _rules_only_when_published(self):
+        if not self.published and (self.entry_rule is not None or self.exit_rule is not None):
+            raise ValueError("an unpublished row carries no entry or exit rule")
+        if self.published and (self.entry_rule is None or self.exit_rule is None):
+            raise ValueError("a published row carries its entry and exit rule")
+        return self
+
+
+class _Meta(_Out):
+    decision_date: date
+    generated_at_utc: datetime
+    stale: bool
+
+
+class Summary(_Meta):
+    published_counts: dict[str, int]
+    disclaimer: str
+
+    @field_validator("disclaimer")
+    @classmethod
+    def _is_the_disclaimer(cls, v: str) -> str:
+        if v != DISCLAIMER:
+            raise ValueError("disclaimer must be api.disclaimer.DISCLAIMER")
+        return v
+
+
+class _Full(_Meta):
+    model_version: str
+    gate: Gate
+    source: str
+    horizons: list[int]
+
+
+class Signals(_Full):
+    signals: list[SignalOut]
+
+
+class Watchlist(_Full):
+    watchlist: list[WatchRow]
+
+
+# ------------------------------------------------------------------------------------------------ errors
+class _Deny(Exception):
+    """401/403: answered with an EMPTY body."""
+
+    def __init__(self, status: int):
+        self.status = status
+
+
+class _Unavailable(Exception):
+    def __init__(self, detail: str):
+        self.detail = detail
+
+
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG) -> FastAPI:
+    """Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
+    "not configured"."""
+    app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
+
+    def snap_path():
+        return config.SIGNAL_SNAPSHOT_PATH if snapshot_path is _FROM_CONFIG else snapshot_path
+
+    def tok_path():
+        return config.API_TOKEN_HASHES_PATH if token_hashes_path is _FROM_CONFIG else token_hashes_path
+
+    origins = config.API_ALLOWED_ORIGINS if allowed_origins is _FROM_CONFIG else list(allowed_origins or [])
+    if "*" in origins:
+        raise RuntimeError("a wildcard CORS origin is not allowed")
+    if origins:
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET"], allow_headers=["Authorization"],
+                           allow_credentials=False)
+
+    @app.middleware("http")
+    async def _no_store_and_log(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        logger.info("api {} {} -> {}", request.method, request.url.path, response.status_code)   # never headers or the query
+        return response
+
+    @app.exception_handler(_Deny)
+    async def _deny(request: Request, exc: _Deny):
+        headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
+        return Response(status_code=exc.status, content=b"", headers=headers)
+
+    @app.exception_handler(_Unavailable)
+    async def _unavailable(request: Request, exc: _Unavailable):
+        return JSONResponse(status_code=503, content={"detail": exc.detail})
+
+    def require(tier: str):
+        def dep(request: Request) -> Snapshot:
+            table = load_token_hashes(tok_path())
+            if table is None:
+                raise _Unavailable("auth not configured")
+            token = parse_bearer(request.headers.get("authorization"))
+            got = lookup_tier(token, table) if token is not None else None
+            if got is None:
+                raise _Deny(401)
+            if not tier_allows(got, tier):
+                raise _Deny(403)
+            snap = load_snapshot(snap_path())
+            if snap is None:
+                raise _Unavailable("no valid snapshot")
+            return snap
+        return dep
+
+    def meta(s: Snapshot) -> dict:
+        return {"decision_date": s.decision_date, "generated_at_utc": s.generated_at_utc,
+                "stale": (_today() - s.decision_date).days > STALE_AFTER_DAYS}
+
+    def full(s: Snapshot) -> dict:
+        return {**meta(s), "model_version": s.model_version, "gate": s.gate, "source": s.source, "horizons": list(s.horizons)}
+
+    def ordered(s: Snapshot):
+        return sorted(s.signals, key=lambda r: (r.horizon, r.rank))
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "snapshot": "present" if load_snapshot(snap_path()) is not None else "absent"}
+
+    @app.get("/v1/lite/summary", response_model=Summary)
+    def lite_summary(s: Snapshot = Depends(require("lite"))):
+        counts = {str(h): sum(1 for r in s.signals if r.horizon == h and r.published) for h in s.horizons}
+        return Summary(**meta(s), published_counts=counts, disclaimer=DISCLAIMER)
+
+    @app.get("/v1/pro/signals", response_model=Signals)
+    def pro_signals(s: Snapshot = Depends(require("pro"))):
+        rows = [SignalOut(symbol=r.symbol, horizon=r.horizon, entry_rule=r.entry_rule, exit_rule=r.exit_rule, percentile=r.percentile,
+                          rank=r.rank, published=r.published, disclaimer=DISCLAIMER) for r in ordered(s) if r.published]
+        return Signals(**full(s), signals=rows)
+
+    @app.get("/v1/max/watchlist", response_model=Watchlist, response_model_exclude_none=True)
+    def max_watchlist(s: Snapshot = Depends(require("max"))):
+        rows = [WatchRow(symbol=r.symbol, horizon=r.horizon, percentile=r.percentile, rank=r.rank, published=r.published,
+                         entry_rule=r.entry_rule if r.published else None, exit_rule=r.exit_rule if r.published else None,
+                         disclaimer=DISCLAIMER) for r in ordered(s)]
+        return Watchlist(**full(s), watchlist=rows)
+
+    return app
+
+
+app = create_app()

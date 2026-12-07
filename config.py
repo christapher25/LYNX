@@ -78,10 +78,32 @@ def _require_database_url() -> str:
     return url
 
 
+# ── API (APP-1) ──────────────────────────────────────────────────
+# The read-only API serves this one file and computes nothing. The token-hash file and the allowed origins come from .env, lazily
+# (below): importing config never needs them. API_TOKEN_HASHES_PATH has no default: unset -> None -> every protected endpoint 503.
+SIGNAL_SNAPSHOT_PATH = PROCESSED_DATA_DIR / "signal_snapshot" / "latest.json"
+
+
+def _api_token_hashes_path():
+    raw = os.getenv("API_TOKEN_HASHES_PATH", "").strip()
+    return Path(raw) if raw else None
+
+
+def _api_allowed_origins() -> list[str]:
+    origins = [o.strip() for o in os.getenv("API_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    if "*" in origins:
+        raise RuntimeError("API_ALLOWED_ORIGINS must list origins; a wildcard is not allowed")
+    return origins
+
+
 def __getattr__(name: str):
-    """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily."""
+    """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily; so do the API settings."""
     if name == "DATABASE_URL":
         return _require_database_url()
+    if name == "API_TOKEN_HASHES_PATH":
+        return _api_token_hashes_path()
+    if name == "API_ALLOWED_ORIGINS":
+        return _api_allowed_origins()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
