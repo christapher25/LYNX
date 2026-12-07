@@ -82,3 +82,24 @@ def test_cli_default_is_off(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["x"])
     nsdl.main()
     assert seen["refetch_start_month"] is False
+
+
+def test_flag_across_a_year_end(sandbox):
+    out, fetched = sandbox
+    on_disk(out, "2026-11", "2026-12", "2027-01")
+    nsdl.run(start=date(2026, 11, 20), end=date(2027, 1, 5), refresh_months=1, delay=0, refetch_start_month=True)
+    assert fetched == [date(2026, 11, 1), date(2027, 1, 1)]
+
+
+def test_a_failed_fetch_leaves_the_old_file_and_records_failed(sandbox, monkeypatch):
+    out, _ = sandbox
+    on_disk(out, "2026-12")
+
+    def boom(session, month, today):
+        raise ValueError("parsed to no rows")
+
+    monkeypatch.setattr(nsdl, "fetch_month", boom)
+    counts = nsdl.run(start=date(2026, 12, 1), end=TODAY, refresh_months=1, delay=0, refetch_start_month=True)
+    assert counts["failed"] == 1
+    assert (out / "2026-12.parquet").read_bytes() == b"old"
+    assert '"failed"' in nsdl.MANIFEST_PATH.read_text(encoding="utf-8")

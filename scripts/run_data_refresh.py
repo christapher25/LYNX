@@ -16,6 +16,11 @@ disk), and the run only says "complete" when every step passed.
 fii_dii is forward capture of the latest day only: a failed fetch writes nothing and exits 0, which is not an error, but
 the day is lost for good, so the wrapper logs a WARNING when there is no capture for today (IST) or the last session.
 
+nsdl_fpi (R20-11) fetches NSDL's monthly FPI files from the month of the start date through the current month: past months on
+disk are skipped, the start month and the current month are always re-fetched (a month file grows during its month; the
+ingester writes atomically and deletes nothing). Its newest-on-disk value is the newest day inside the newest month file. NSDL
+publishes with a lag, so that day may trail the latest session by up to NSDL_MAX_LAG_SESSIONS sessions; more is a WARNING only.
+
 --days semantics differ for announcements: data.ingest_announcements takes `--days N` as a window that ENDS YESTERDAY
 (N days, yesterday inclusive), whereas the other ingesters count back from today. The wrapper passes the same flag to all
 of them; today's announcements are therefore picked up by the next day's run.
@@ -51,13 +56,18 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import (ANNOUNCEMENTS_DIR, BHAVCOPY_DIR, DELIVERY_DIR, FII_DII_DIR, FNO_BAN_DIR, FNO_BHAVCOPY_DIR,  # noqa: E402
-                    LOG_DIR, MANIFEST_DIR, PRICE_BAND_HITS_DIR, PROCESSED_DATA_DIR, RAW_DATA_DIR, SEC_LIST_DIR)
+                    LOG_DIR, MANIFEST_DIR, NSDL_FPI_DIR, PRICE_BAND_HITS_DIR, PROCESSED_DATA_DIR, RAW_DATA_DIR,
+                    SEC_LIST_DIR)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DAYS = 21
 DEFAULT_STEP_TIMEOUT_HOURS = 2.0
 IST = timezone(timedelta(hours=5, minutes=30))
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# NSDL publishes FPI figures with a lag: its newest day may trail the latest session by this many sessions before the wrapper warns
+# (a warning, never a failure: the flows block already flags missing days). R20-11.
+NSDL_MAX_LAG_SESSIONS = 3
+_MONTH_FILE_RE = re.compile(r"^(\d{4})-(\d{2})\.parquet$")
 
 # Where each step's data lands (for the currency line and the fii_dii check). Manifests: MANIFEST_DIR/<step>.jsonl.
 DATA_DIRS = {
@@ -69,6 +79,7 @@ DATA_DIRS = {
     "price_band_hits": PRICE_BAND_HITS_DIR,
     "indices": RAW_DATA_DIR / "indices",
     "fii_dii": FII_DII_DIR,
+    "nsdl_fpi": NSDL_FPI_DIR,
     "announcements": ANNOUNCEMENTS_DIR,
 }
 
@@ -81,6 +92,7 @@ class Step:
     weekend_pass: bool = True
     has_manifest: bool = True
     range_chunks: bool = False      # stores <prefix>_<start>_<end>.parquet range chunks and refuses overlapping ranges
+    monthly: bool = False           # stores YYYY-MM.parquet month files; keyed by month start in its manifest (nsdl_fpi)
 
 
 STEPS = [
@@ -92,6 +104,7 @@ STEPS = [
     Step("price_band_hits", "data.ingest_price_band_hits"),
     Step("indices", "data.ingest_indices"),
     Step("fii_dii", "data.ingest_fii_dii", takes_range=False, weekend_pass=False, has_manifest=False),
+    Step("nsdl_fpi", "data.ingest_nsdl_fpi", weekend_pass=False, monthly=True),
     Step("announcements", "data.ingest_announcements", weekend_pass=False, range_chunks=True),
 ]
 
@@ -199,7 +212,7 @@ def _log_wrapup(rows: list[tuple[str, str, float]], orphans: list[str], guard_li
     for name, status, secs in rows:
         logger.info("  {:<18} {:<22} {:>8.1f}", name, status, secs)
     logger.info("  total time {:.1f}s", total)
-    newest = {n: (str(newest_on_disk(d)) if d is not None else "none") for n, d in DATA_DIRS.items()}
+    newest = {n: str(_newest(n)) for n in DATA_DIRS}
     logger.info("  newest on disk: {}", newest)
     if orphans:
         logger.warning("  orphan lines reported by the children (listed, NOT deleted; {}):", len(orphans))
@@ -271,13 +284,44 @@ def chunk_files(step_name: str) -> list[tuple[date, date, str]]:
     return found
 
 
+def _uncovered(chunks: list[tuple[date, date, str]], first: date, last: date) -> list[tuple[date, date]]:
+    """Maximal runs of calendar days in [first, last] that no chunk covers."""
+    holes: list[tuple[date, date]] = []
+    day = first
+    while day <= last:
+        covering = [b for a, b, _ in chunks if a <= day <= b]
+        if covering:
+            day = max(covering) + timedelta(days=1)
+            continue
+        hole_start = day
+        while day <= last and not any(a <= day <= b for a, b, _ in chunks):
+            day += timedelta(days=1)
+        holes.append((hole_start, day - timedelta(days=1)))
+    return holes
+
+
 def effective_start(step: Step, start: date, today: date) -> tuple[date, date | None]:
     """For a range-chunk step: the later of `start` and the day after the newest chunk's END (the ingester refuses a range that
-    partially overlaps a chunk). Returns (effective start, newest chunk end or None when no chunk parses)."""
-    chunks = chunk_files(step.name)
+    partially overlaps a chunk). Returns (effective start, newest chunk end or None when no chunk parses).
+    R20-11: a chunk whose END is today or later is ignored here with a WARNING (a stray future-dated file must not make the step
+    "already current" forever), and when `start` lies before the newest chunk, every run of days between `start` and that chunk's
+    start that no chunk covers is named in a WARNING (the step still starts after the newest chunk)."""
+    chunks = []
+    for a, b, name in chunk_files(step.name):
+        if b >= today:
+            logger.warning("step {}: ignoring {} when finding the newest chunk: its end date {} is today ({}) or later",
+                           step.name, name, b, today)
+            continue
+        chunks.append((a, b, name))
     if not chunks:
         return start, None
-    newest_end = max(b for _, b, _ in chunks)
+    newest_start, newest_end, _ = max(chunks, key=lambda c: (c[1], c[0]))
+    if start < newest_start:
+        holes = _uncovered(chunks, start, newest_start - timedelta(days=1))
+        if holes:
+            logger.warning("step {}: --start {} is before the newest chunk ({}..{}) and these dates are not covered by any chunk on "
+                           "disk: {}. The step still starts after the newest chunk; the hole needs its own run.", step.name, start,
+                           newest_start, newest_end, ", ".join(f"{a}..{b}" for a, b in holes))
     return max(start, newest_end + timedelta(days=1)), newest_end
 
 
@@ -409,8 +453,58 @@ def _first_date(key: str) -> date | None:
         return None
 
 
+def nsdl_newest_day() -> date | None:
+    """Newest daily DATE inside the newest YYYY-MM.parquet NSDL month file (the file name gives only the month). None when there
+    is no month file or the newest one cannot be read (WARNING)."""
+    months = sorted(p for p in Path(DATA_DIRS["nsdl_fpi"]).glob("*.parquet") if _MONTH_FILE_RE.match(p.name))
+    if not months:
+        return None
+    newest = months[-1]
+    try:
+        import pandas as pd
+        value = pd.read_parquet(newest, columns=["DATE"])["DATE"].max()
+        return None if pd.isna(value) else pd.Timestamp(value).date()
+    except Exception as e:                                          # noqa: BLE001 - reported, never fatal
+        logger.warning("step nsdl_fpi: could not read the newest day from {}: {}", newest.name, e)
+        return None
+
+
+def _newest(name: str) -> date | None:
+    return nsdl_newest_day() if name == "nsdl_fpi" else newest_on_disk(DATA_DIRS[name])
+
+
+def _sessions_on_disk(today: date) -> list[date]:
+    """Session dates = equity bhavcopy file dates on disk, up to today."""
+    out = set()
+    for path in Path(DATA_DIRS["bhavcopy"]).glob("*.parquet"):
+        found = _DATE_RE.findall(path.stem)
+        try:
+            d = date.fromisoformat(found[-1]) if found else None
+        except ValueError:
+            continue
+        if d is not None and d <= today:
+            out.add(d)
+    return sorted(out)
+
+
+def _check_nsdl_lag(newest: date | None, today: date) -> None:
+    """NSDL trails the market: up to NSDL_MAX_LAG_SESSIONS sessions after its newest day is normal; more is a WARNING only."""
+    sessions = _sessions_on_disk(today)
+    if newest is None:
+        logger.warning("step nsdl_fpi: no NSDL day on disk in {}; FII flows have no current data", DATA_DIRS["nsdl_fpi"])
+        return
+    if not sessions:
+        logger.info("step nsdl_fpi: no session files on disk, lag not measured")
+        return
+    lag = sum(1 for d in sessions if d > newest)
+    if lag > NSDL_MAX_LAG_SESSIONS:
+        logger.warning("step nsdl_fpi: newest NSDL day {} trails the latest session {} by {} session(s), more than the {} allowed "
+                       "for NSDL's publication lag (not a failure: the flows block flags the missing days)", newest, sessions[-1],
+                       lag, NSDL_MAX_LAG_SESSIONS)
+
+
 def _currency(step: Step) -> None:
-    newest = newest_on_disk(DATA_DIRS[step.name])
+    newest = _newest(step.name)
     if newest is None:
         logger.info("step {}: no files on disk in {}", step.name, DATA_DIRS[step.name])
     else:
@@ -500,6 +594,10 @@ def _run(args) -> int:
     for step in steps:
         began = time.monotonic()
         step_range_args = range_args
+        check_start = start
+        if step.monthly:                    # month files: ask from the first of the start month; the ingester skips past months
+            check_start = start.replace(day=1)  # on disk but always re-fetches the start month and the current month
+            step_range_args = ["--start", check_start.isoformat(), "--refresh-months", "1", "--refetch-start-month"]
         if step.range_chunks:
             eff_start, newest_end = effective_start(step, start, today)
             if newest_end is not None and eff_start > start:
@@ -521,9 +619,10 @@ def _run(args) -> int:
                 logger.error("step {} FAILED with exit code {}: {}", step.name, rc, " ".join(cmd[1:]))
                 return rc
         if step.has_manifest:
-            failed = failed_records(MANIFEST_DIR / f"{step.name}.jsonl", start, today)
+            failed = failed_records(MANIFEST_DIR / f"{step.name}.jsonl", check_start, today)
             # pending = not yet published: the key STARTS today or later. A range that starts earlier covers days that should exist.
-            pending = [k for k in failed if _first_date(k) is not None and _first_date(k) >= today]
+            # A month key is never pending: a failed month fetch is a failure.
+            pending = [k for k in failed if not step.monthly and _first_date(k) is not None and _first_date(k) >= today]
             if pending:
                 logger.info("step {}: {} not yet published, not checked (today or later, next run retries): {}",
                             step.name, len(pending), pending)
@@ -553,6 +652,8 @@ def _run(args) -> int:
         _currency(step)
         if step.name == "fii_dii":
             _check_fii_dii(today)
+        if step.name == "nsdl_fpi":
+            _check_nsdl_lag(nsdl_newest_day(), today)
         rows.append((step.name, "ok", time.monotonic() - began))
     logger.info("data refresh complete: {} step(s), no failed dates", len(steps))
     for line in excusals:
