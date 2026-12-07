@@ -870,3 +870,391 @@ def test_f_T9_exempt_name_must_be_in_the_index_and_only_that_dataset_is_excused(
 def test_f_nothing_is_exempt_by_default(tmp_path):
     w = _breadth_world(tmp_path)
     assert hg.main(["verify"], sources=w.sources()) == 1
+
+
+# ------------------------------------------------------------------ R21-4: owner-approved re-parse (--expected-reparse)
+RP_FIELDS = ["adjustment_factor", "action_type", "ratio_new", "ratio_old", "face_value_from", "face_value_to", "dividend_amount",
+             "dividend_percent", "parse_confidence"]
+
+
+def _vals(**kw):
+    base = {f: None for f in RP_FIELDS}
+    base.update(kw)
+    return base
+
+
+SPLIT_SUBJ, BONUS_SUBJ = "Face Value Split Rs 10 To Rs 5", "Bonus Debentures 1:1"
+A_SPLIT = {"symbol": "AAA", "ex_date": "2026-05-10", "raw_subject": SPLIT_SUBJ, "kind": "gain",
+           "old": _vals(action_type="split", parse_confidence="low"),
+           "new": _vals(adjustment_factor=0.5, action_type="split", face_value_from=10.0, face_value_to=5.0, parse_confidence="high")}
+B_BONUS = {"symbol": "BBB", "ex_date": "2025-03-01", "raw_subject": BONUS_SUBJ, "kind": "lose",
+           "old": _vals(adjustment_factor=0.5, action_type="bonus", ratio_new=1.0, ratio_old=1.0, parse_confidence="high"),
+           "new": _vals(action_type="bonus", ratio_new=1.0, ratio_old=1.0, parse_confidence="low")}
+
+
+def _rp_column(vals):
+    present = [v for v in vals if v is not None]
+    if not present or isinstance(present[0], str):
+        return pd.Series(vals, dtype=object)                                   # all-None -> null-typed in Arrow, as in the real files
+    return pd.Series([np.nan if v is None else v for v in vals], dtype="float64")
+
+
+def _rp_actions(symbol, rows):
+    """rows: (ex_date, raw_subject, field values)."""
+    data = {"symbol": [symbol] * len(rows), "ex_date": pd.to_datetime([r[0] for r in rows]),
+            "record_date": pd.Series([None] * len(rows), dtype=object), "raw_subject": [r[1] for r in rows]}
+    for f in RP_FIELDS:
+        data[f] = _rp_column([r[2][f] for r in rows])
+    return pd.DataFrame(data)
+
+
+AGM_ROW = ("2020-01-01", "Annual General Meeting", _vals(action_type="no_action", parse_confidence="high"))
+DIV_ROW = ("2026-09-20", "Dividend Rs 2", _vals(action_type="dividend", dividend_amount=2.0, parse_confidence="high"))
+
+
+def _delivery(symbol, dates):
+    n = len(dates)
+    return pd.DataFrame({"symbol": symbol, "date": dates, "delivery_pct": np.linspace(10, 20, n), "delivery_pct_chg_5d": np.linspace(0, 1, n),
+                         "delivery_pct_chg_20d": np.linspace(0, 2, n), "delivery_qty_ratio_20d": np.linspace(0.8, 1.2, n),
+                         "is_missing_delivery": False})
+
+
+def _fno(symbol, dates):
+    n = len(dates)
+    return pd.DataFrame({"symbol": symbol, "date": dates, "fut_oi": np.linspace(1e5, 2e5, n), "fut_oi_chg_1d": np.linspace(0, 0.1, n),
+                         "fut_oi_chg_5d": np.linspace(0, 0.2, n), "fut_oi_ratio_20d": np.linspace(0.9, 1.1, n),
+                         "fut_roll_next_share": 0.3, "opt_pcr_oi": 0.7, "is_missing_fno": False})
+
+
+def _rp_world(tmp_path, pre=None):
+    w = World(tmp_path)
+    (w.features / "fno").mkdir()
+    all_dates = DATES.append(LATER)
+    _prices("CCC", all_dates, 300.0).to_parquet(w.adjusted / "CCC.parquet")
+    for sym in ("AAA", "BBB", "CCC"):
+        _delivery(sym, all_dates).to_parquet(w.features / "delivery" / f"{sym}.parquet")
+        _fno(sym, all_dates).to_parquet(w.features / "fno" / f"{sym}.parquet")
+    _rp_actions("AAA", [AGM_ROW, (A_SPLIT["ex_date"], SPLIT_SUBJ, A_SPLIT["old"]), DIV_ROW]).to_parquet(w.actions / "AAA.parquet")
+    _rp_actions("BBB", [AGM_ROW, (B_BONUS["ex_date"], BONUS_SUBJ, B_BONUS["old"])]).to_parquet(w.actions / "BBB.parquet")
+    _rp_actions("CCC", [AGM_ROW]).to_parquet(w.actions / "CCC.parquet")
+    if pre is not None:
+        pre(w)
+    w.snapshot()
+    return w
+
+
+def _set_fields(path, ex_date, subject, values):
+    """What R21-3's apply does to one stored row (a null-typed column takes the value's type)."""
+    df = pd.read_parquet(path)
+    i = df.index[(df["ex_date"] == pd.Timestamp(ex_date)) & (df["raw_subject"] == subject)]
+    assert len(i) == 1
+    for f, v in values.items():
+        if f not in df.columns:
+            continue
+        if v is None and df[f].dtype.kind == "f":
+            v = np.nan
+        elif v is not None and not isinstance(v, str) and df[f].dtype == object and df[f].isna().all():
+            df[f] = df[f].astype("float64")
+        df.loc[i[0], f] = v
+    df.to_parquet(path)
+
+
+def _apply_rows(w, entries):
+    for e in entries:
+        _set_fields(w.actions / f"{e['symbol']}.parquet", e["ex_date"], e["raw_subject"], e["new"])
+
+
+def _scale(col, k):
+    return lambda d: d.__setitem__(col, d[col] * k)
+
+
+def _apply_derived(w, symbols, universe=True):
+    for sym in symbols:
+        w.edit(w.adjusted / f"{sym}.parquet", _scale("ADJ_CLOSE", 0.5))
+        w.edit(w.adjusted / f"{sym}.parquet", _scale("ADJ_VOLUME", 2))
+        w.edit(w.features / "delivery" / f"{sym}.parquet", _scale("delivery_qty_ratio_20d", 1.1))
+        for col in ("fut_oi", "fut_oi_chg_1d", "fut_oi_ratio_20d"):
+            w.edit(w.features / "fno" / f"{sym}.parquet", _scale(col, 1.1))
+    if universe:
+        w.edit(w.universe / "2026.parquet", _scale("AVG_TURNOVER", 1.5))
+
+
+def _apply_all(w, entries=(A_SPLIT, B_BONUS)):
+    _apply_rows(w, entries)
+    _apply_derived(w, sorted({e["symbol"] for e in entries}))
+
+
+def _reparse_file(w, approved=(A_SPLIT, B_BONUS), cutoff=CUTOFF, name="approved.json"):
+    path = w.root / name
+    path.write_text(json.dumps({"approved_by": "owner, test", "proposal_sha256": "0" * 64, "generated_from_commit": "deadbeef",
+                                "history_cutoff": cutoff, "approved": list(approved), "held": []}))
+    return path
+
+
+def _verify_reparse(w, approved=(A_SPLIT, B_BONUS), **kw):
+    return hg.verify(w.sources(), reparse=hg.load_reparse(_reparse_file(w, approved)), **kw)
+
+
+def _capture_logs(level):
+    from loguru import logger
+    msgs = []
+    return msgs, logger.add(lambda m: msgs.append(str(m)), level=level), logger
+
+
+def test_r21_4_fixture_apply_really_changes_the_history_units(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    text = failing_text(w.verify())
+    for unit in ("corporate_actions:AAA", "corporate_actions:BBB", "adjusted:AAA", "adjusted:BBB", "features_delivery:AAA",
+                 "features_fno:BBB", "universe:2026"):
+        assert unit in text, unit
+
+
+def test_r21_4_applied_list_passes_with_the_right_kinds(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    r = _verify_reparse(w)
+    assert r.failures == [], failing_text(r)
+    assert r.kinds["owner-approved reparse"] == 4                              # corporate_actions x2, adjusted x2
+    assert r.kinds["owner-approved reparse (derived)"] == 5                    # delivery x2, fno x2, universe:2026
+    text = " | ".join(r.allowed)
+    for unit in ("corporate_actions:AAA", "corporate_actions:BBB", "adjusted:AAA", "adjusted:BBB", "features_delivery:AAA",
+                 "features_delivery:BBB", "features_fno:AAA", "features_fno:BBB", "universe:2026"):
+        assert unit in text, unit
+    assert r.notes == []
+
+
+def test_r21_4_not_applied_list_warns_and_is_strict(tmp_path):
+    w = _rp_world(tmp_path)
+    r = _verify_reparse(w)
+    assert r.failures == [] and r.allowed == []
+    assert any("reparse list given but not applied" in n for n in r.notes)
+    _adj_change(w, "AAA")                                                       # strict: still fails exactly as without the flag
+    assert "adjusted:AAA" in failing_text(_verify_reparse(w))
+
+
+def test_r21_4_approved_symbol_with_one_extra_changed_row_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    _set_fields(w.actions / "AAA.parquet", "2026-09-20", "Dividend Rs 2", {"dividend_amount": 3.0})
+    r = _verify_reparse(w)
+    assert "corporate_actions:AAA" in failing_text(r) and "dividend_amount" in failing_text(r)
+    assert not any(a.startswith("corporate_actions:AAA") and "reparse" in a for a in r.allowed)
+
+
+def test_r21_4_approved_row_holding_a_third_value_fails_naming_the_entry(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    _set_fields(w.actions / "AAA.parquet", A_SPLIT["ex_date"], SPLIT_SUBJ, {"adjustment_factor": 0.25})
+    text = failing_text(_verify_reparse(w))
+    assert "corporate_actions:AAA" in text and SPLIT_SUBJ in text and "2026-05-10" in text
+
+
+def test_r21_4_approved_row_not_stored_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    other = dict(A_SPLIT, raw_subject="Not Stored")
+    assert "Not Stored" in failing_text(_verify_reparse(w, approved=(other, B_BONUS)))
+
+
+def test_r21_4_non_approved_symbol_adjusted_change_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    _adj_change(w, "CCC")
+    assert "adjusted:CCC" in failing_text(_verify_reparse(w))
+
+
+def test_r21_4_approved_symbol_unadjusted_close_change_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    w.edit(w.adjusted / "AAA.parquet", _scale("CLOSE", 0.5))
+    text = failing_text(_verify_reparse(w))
+    assert "adjusted:AAA" in text and "'CLOSE'" in text
+
+
+def test_r21_4_delivery_column_outside_the_constant_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    w.edit(w.features / "delivery" / "AAA.parquet", _scale("delivery_pct", 1.1))
+    text = failing_text(_verify_reparse(w))
+    assert "features_delivery:AAA" in text and "delivery_pct" in text
+
+
+def test_r21_4_derived_feature_change_of_a_non_approved_symbol_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    w.edit(w.features / "delivery" / "CCC.parquet", _scale("delivery_qty_ratio_20d", 1.1))
+    w.edit(w.features / "fno" / "CCC.parquet", _scale("fut_oi", 2))
+    text = failing_text(_verify_reparse(w))
+    assert "features_delivery:CCC" in text and "features_fno:CCC" in text
+
+
+def test_r21_4_universe_rank_change_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    w.edit(w.universe / "2026.parquet", lambda d: d.__setitem__("RANK", [2, 1, 3]))
+    text = failing_text(_verify_reparse(w))
+    assert "universe:2026" in text and "RANK" in text
+
+
+def test_r21_4_universe_turnover_change_fails_when_the_list_is_not_applied(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_derived(w, [], universe=True)
+    assert "universe:2026" in failing_text(_verify_reparse(w))
+
+
+def test_r21_4_list_applied_for_half_the_symbols_fails(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w, entries=(A_SPLIT,))
+    text = failing_text(_verify_reparse(w))
+    assert "corporate_actions:BBB" in text and "approved change not applied" in text
+
+
+def test_r21_4_other_strict_datasets_stay_strict(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    w.edit(w.features / "flows" / "fii.parquet", lambda d: d.__setitem__("fii", d["fii"] + 1))
+    assert "features_flows:fii" in failing_text(_verify_reparse(w))
+
+
+BAD_REPARSE = [
+    "{not json",
+    json.dumps({"history_cutoff": CUTOFF}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": "x"}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": []}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": [{"symbol": "AAA"}]}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": [dict(A_SPLIT, new={"adjustment_factor": 0.5})]}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": [dict(A_SPLIT, symbol="../AAA")]}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": [dict(A_SPLIT, ex_date="10-05-2026")]}),
+    json.dumps({"history_cutoff": CUTOFF, "approved": [A_SPLIT, A_SPLIT]}),
+]
+
+
+@pytest.mark.parametrize("payload", BAD_REPARSE)
+def test_r21_4_malformed_files_fail_closed(tmp_path, payload):
+    w = _rp_world(tmp_path)
+    bad = w.root / "bad.json"
+    bad.write_text(payload)
+    with pytest.raises(ValueError):
+        hg.load_reparse(bad)
+    assert hg.main(["verify", "--expected-reparse", str(bad)], sources=w.sources()) == 1
+
+
+def test_r21_4_wrong_cutoff_fails_and_admits_nothing(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    r = hg.verify(w.sources(), reparse=hg.load_reparse(_reparse_file(w, cutoff="2026-09-28")))
+    assert "history_cutoff" in failing_text(r) and r.allowed == []
+
+
+def test_r21_4_cli_passes_and_logs_the_two_new_counts(tmp_path):
+    w = _rp_world(tmp_path)
+    _apply_all(w)
+    msgs, sink, logger = _capture_logs("INFO")
+    try:
+        assert hg.main(["verify", "--expected-reparse", str(_reparse_file(w))], sources=w.sources()) == 0
+        assert hg.main(["verify"], sources=w.sources()) == 1
+    finally:
+        logger.remove(sink)
+    counts = [m for m in msgs if "ALLOWED counts" in m]
+    assert "owner-approved reparse=4" in counts[0] and "reparse (derived)=5" in counts[0]
+
+
+def test_r21_4_cli_not_applied_warning_once(tmp_path):
+    w = _rp_world(tmp_path)
+    msgs, sink, logger = _capture_logs("WARNING")
+    try:
+        assert hg.main(["verify", "--expected-reparse", str(_reparse_file(w))], sources=w.sources()) == 0
+    finally:
+        logger.remove(sink)
+    assert sum("reparse list given but not applied" in m for m in msgs) == 1
+
+
+def _blank_fill_dates(d):
+    m = d["date"].isin(pd.to_datetime(FILL_DATES))
+    d.loc[m, "delivery_pct"] = np.nan
+    d.loc[m, "is_missing_delivery"] = True
+
+
+def _fill_fill_dates(d):
+    m = d["date"].isin(pd.to_datetime(FILL_DATES))
+    d.loc[m, "delivery_pct"] = 15.0
+    d.loc[m, "is_missing_delivery"] = False
+
+
+def test_r21_4_three_files_together_on_symbols_in_two_lists(tmp_path):
+    """AAA is in --expected-changes (a pre-cutoff action added) AND the re-parse list; features_delivery is late-filled
+    (--expected-fills) AND carries the re-parse-derived change of AAA and BBB."""
+    def pre(w):
+        for sym in ("AAA", "BBB", "CCC"):
+            w.edit(w.features / "delivery" / f"{sym}.parquet", _blank_fill_dates)
+
+    w = _rp_world(tmp_path, pre=pre)
+    for sym in ("AAA", "BBB", "CCC"):
+        w.edit(w.features / "delivery" / f"{sym}.parquet", _fill_fill_dates)
+    added = {"symbol": "AAA", "ex_date": "2026-09-28", "action_type": "bonus", "adjustment_factor": 0.5}
+    row = _rp_actions("AAA", [("2026-09-28", "Bonus 1:1", _vals(adjustment_factor=0.5, action_type="bonus", ratio_new=1.0,
+                                                                   ratio_old=1.0, parse_confidence="high"))])
+    pd.concat([pd.read_parquet(w.actions / "AAA.parquet"), row], ignore_index=True).to_parquet(w.actions / "AAA.parquet")
+    _apply_all(w)
+    fills_path = w.root / "fills.json"
+    fills_path.write_text(json.dumps({"history_cutoff": CUTOFF, "fills": [
+        {"dataset": "features_delivery", "dates": FILL_DATES, "missing_values": {"delivery_pct": None, "is_missing_delivery": True}}]}))
+    expected = hg.load_expected(_write_expected(w, [added]))
+    r = hg.verify(w.sources(), expected=expected, fills=hg.load_fills(fills_path), reparse=hg.load_reparse(_reparse_file(w)))
+    assert r.failures == [], failing_text(r)
+    text = " | ".join(r.allowed)
+    aaa = [a for a in r.allowed if a.startswith("corporate_actions:AAA") and "empty column" not in a]
+    assert len(aaa) == 1 and "owner-approved action(s) added" in aaa[0] and "reparse" in aaa[0]
+    assert any(a.startswith("features_delivery:AAA") and "late fill" in a and "reparse" in a for a in r.allowed)
+    assert any(a.startswith("features_delivery:CCC") and "late fill" in a for a in r.allowed)
+    assert "adjusted:AAA" in text and "adjusted:BBB" in text
+    r2 = hg.verify(w.sources(), expected=expected, fills=hg.load_fills(fills_path))
+    assert "corporate_actions:AAA" in failing_text(r2) and "features_delivery:AAA" in failing_text(r2)
+
+
+def test_r21_4_entry_dated_after_the_cutoff(tmp_path):
+    """An approved gain dated after the cutoff needs no rule for corporate_actions (row not compared) and adjusted (existing
+    new-action rule). Its factor-derived FEATURE columns are admitted by no rule: they fail, labelled (reported to LEAD)."""
+    late = {"symbol": "CCC", "ex_date": "2026-10-01", "raw_subject": SPLIT_SUBJ, "kind": "gain",
+            "old": A_SPLIT["old"], "new": A_SPLIT["new"]}
+    w = _rp_world(tmp_path, pre=lambda w: _rp_actions("CCC", [AGM_ROW, ("2026-10-01", SPLIT_SUBJ, late["old"])])
+                  .to_parquet(w.actions / "CCC.parquet"))
+    _apply_rows(w, [late])
+    w.edit(w.adjusted / "CCC.parquet", _scale("ADJ_CLOSE", 0.5))
+    r = _verify_reparse(w, approved=(late,))
+    assert r.failures == [], failing_text(r)
+    assert any(a.startswith("adjusted:CCC") and "new corporate action" in a for a in r.allowed)
+    assert r.notes == []
+    w.edit(w.features / "delivery" / "CCC.parquet", _scale("delivery_qty_ratio_20d", 1.1))
+    text = failing_text(_verify_reparse(w, approved=(late,)))
+    assert "features_delivery:CCC" in text and hg.NEW_ACTION_LABEL in text
+
+
+def _changed_columns(a, b):
+    return sorted(c for c in a.columns if not a[c].equals(b[c]))
+
+
+def test_r21_4_factor_derived_constants_match_the_blocks():
+    """Run each block twice with a different Stage 4 factor on the rows before an ex-date: exactly the constant's columns move."""
+    from features.blocks import delivery, fno
+    n = 45
+    dates = pd.bdate_range("2026-01-01", periods=n)
+    flat = pd.Series(1.0, index=range(n))
+    step = flat.where(np.arange(n) >= 25, 0.5)
+    rng = np.random.default_rng(0)
+    vol = rng.integers(1000, 5000, n).astype(float)
+    qty = np.floor(vol * rng.uniform(0.2, 0.8, n))
+    dobs = pd.DataFrame({"date": dates, "deliv_qty": qty, "deliv_per": np.round(qty / vol * 100, 2), "volume": vol})
+    d1 = delivery.compute_delivery_features(dobs.assign(volume_adj_factor=flat))
+    d2 = delivery.compute_delivery_features(dobs.assign(volume_adj_factor=step))
+    assert _changed_columns(d1, d2) == sorted(hg.FACTOR_DERIVED_COLUMNS["features_delivery"])
+    fobs = pd.DataFrame({"date": dates, "fno_day_available": True, "ban_available": True, "in_ban": False,
+                         "fut_oi_raw": rng.uniform(1e5, 2e5, n), "near_oi": rng.uniform(1e4, 2e4, n), "next_oi": rng.uniform(1e3, 2e3, n),
+                         "days_to_expiry": 10.0, "put_oi": rng.uniform(1e4, 2e4, n), "call_oi": rng.uniform(1e4, 2e4, n)})
+    f1 = fno.compute_fno_features(fobs.assign(volume_adj_factor=flat))
+    f2 = fno.compute_fno_features(fobs.assign(volume_adj_factor=step))
+    assert _changed_columns(f1, f2) == sorted(hg.FACTOR_DERIVED_COLUMNS["features_fno"])
+    assert set(hg.FACTOR_DERIVED_COLUMNS["features_delivery"]) <= set(delivery.FEATURE_COLUMNS)
+    assert set(hg.FACTOR_DERIVED_COLUMNS["features_fno"]) <= set(fno.FEATURE_COLUMNS)
+    assert set(hg.FACTOR_DERIVED_COLUMNS) == {"features_delivery", "features_fno"}

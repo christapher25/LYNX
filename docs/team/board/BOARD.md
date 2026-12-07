@@ -1,7 +1,8 @@
 # BOARD (LEAD edits this file; everyone reads it)
 
-TEAM STOPPED 2026-11-13 on the owner's WRAP-UP AND STOP. Handover: docs\team\HANDOVER.md in the repo (and board\handover\ per role).
-main: 21962b7 + the wrap-up commit (see docs\team\HANDOVER.md for the final hash). Nothing is pushed.
+TEAM STOPPED 2026-11-16 18:05 on the owner's STOP FOR TODAY. All loops stopped. NO JOB RUNNING. Handover: docs\team\HANDOVER.md (top section).
+main: d894e5c + the handover commit. Nothing merged today: R20-12, R21-3, R21-4 lack the verify report; R21-5 lacks test, verify and sec.
+On restart (lean mode): TESTER writes reports\<ID>-verify.md for R20-12 (92526cb), R21-3 (f04da58), R21-4 (483f315), then test + verify for R21-5 (7ebdc52). DEV-A: R20-11, then APP-1.
 
 | ID | Lane | Title | Status | Branch | Head SHA | Merged at |
 |---|---|---|---|---|---|---|
@@ -17,7 +18,11 @@ main: 21962b7 + the wrap-up commit (see docs\team\HANDOVER.md for the final hash
 | R20-10 | DEV-B | data_refresh: announcements range start / overlap refusal | merged | row20/refresh-announcements-range | 398e3c5 | 21962b7 |
 | R21-1 | DEV-B | Parser fix (splits without a factor; non-equity bonus); no stored data changed | merged | row21/parser-fix | 2c9edf7 | 28448dd |
 | R21-2 | DEV-A | Proposed-changes list (read-only); official list run by LEAD | merged | row21/reparse-proposal | 23597ce | ead0771 |
-| R21-3.. | - | Apply step, guard extension, re-adjust, M3 data-corrected re-run, affected-trade count | BLOCKED-OWNER (approval of the 341-line list) | - | - | - |
+| R21-3 | DEV-A | Row 21 apply step: build the approved file (297) and apply only parser-derived fields | review (test APPROVED, sec CLEAR, verify missing) | row21/apply-reparse | f04da58 | - |
+| R20-12 | DEV-A | Corporate-actions refresh retries failed symbols (do right after R21-3 goes to review, before R21-4) | review (test APPROVED, sec CLEAR, verify missing) | row20/refresh-retry-failed | 92526cb | - |
+| R21-4 | DEV-A | History guard --expected-reparse | review (test APPROVED, sec CLEAR, verify missing) | row21/guard-reparse | 483f315 | - |
+| R21-5 | DEV-A | M3 data-corrected re-run tooling + affected M1-M3 trade count | review (dev READY; needs test + verify from TESTER, sec from LEAD) | row21/m3-datafix-rerun | 7ebdc52 | - |
+| R20-11 | DEV-A | NSDL FPI ingest as a data_refresh step (owner decision B) + R20-10 follow-up warnings | assigned (next for DEV-A) | row20/refresh-nsdl-step | - | - |
+| APP-1 | DEV-A | FastAPI read-only signal snapshot (queue row 22a) | assigned (after R20-11) | app/api-snapshot | - | - |
 
-No unreviewed work exists on any branch. Unmerged branches are only four SUPERSEDED tester branches (tester/R20-1, tester/R20-5, tester/R20-6, tester/R21-2), each replaced by its -r2 branch, which is merged. Nothing was deleted.
-No job is running. All loops are stopped.
+Unmerged and kept: four SUPERSEDED tester branches (tester/R20-1, R20-5, R20-6, R21-2).

@@ -44,6 +44,15 @@ NEW_ACTION_LABEL = "(symbol has a new corporate action; derived from adjusted co
 DATE_COLUMNS = ("DATE", "date", "ex_date")
 UNIVERSE_KEY_COLUMNS = ["SYMBOL", "RANK", "AVG_TURNOVER", "FIRST_DATE"]
 UNIVERSE_STATUS_COLUMNS = ["LAST_DATE", "IS_DELISTED", "TERMINAL_VALUE"]
+REPARSE = "owner-approved reparse"
+REPARSE_DERIVED = "owner-approved reparse (derived)"
+# R21-4: per-symbol feature columns computed with the Stage 4 factor (ADJ_VOLUME / VOLUME). Pinned against the blocks by a test.
+FACTOR_DERIVED_COLUMNS = {
+    # features/blocks/delivery.py: adjusted_qty = deliv_qty * volume_adj_factor -> delivery_qty_ratio_20d
+    "features_delivery": frozenset({"delivery_qty_ratio_20d"}),
+    # features/blocks/fno.py: oi = fut_oi_raw * volume_adj_factor -> fut_oi, fut_oi_chg_1d/5d, fut_oi_ratio_20d
+    "features_fno": frozenset({"fut_oi", "fut_oi_chg_1d", "fut_oi_chg_5d", "fut_oi_ratio_20d"}),
+}
 
 
 def adjusted_columns() -> frozenset[str]:
@@ -250,12 +259,18 @@ class Report:
     failures: list[str] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
     kinds: dict[str, int] = field(default_factory=lambda: {"new-action adjusted": 0, "empty-column type": 0, "owner-approved": 0,
-                                                           "owner-approved late fill": 0})
+                                                           "owner-approved late fill": 0, REPARSE: 0, REPARSE_DERIVED: 0})
     exempt: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)          # warnings that are not failures (logged once each)
 
     def allow(self, kind: str, line: str) -> None:
         self.allowed.append(line)
         self.kinds[kind] += 1
+
+    def merge_allowed(self, other: "Report") -> None:
+        self.allowed.extend(other.allowed)
+        for k, v in other.kinds.items():
+            self.kinds[k] += v
 
 
 def new_action_symbols(actions_dir: Path, cutoff: pd.Timestamp) -> set[str]:
@@ -271,13 +286,14 @@ def new_action_symbols(actions_dir: Path, cutoff: pd.Timestamp) -> set[str]:
 
 
 def _compare_units(name: str, key: str, old: dict | None, new: dict | None, allowed_adj: set[str], adj_cols: frozenset[str],
-                   report: Report, approved_adj: frozenset[str] | set[str] = frozenset()) -> None:
+                   report: Report, approved_adj: frozenset[str] | set[str] = frozenset(), reparse: frozenset[str] = frozenset()) -> None:
     """allowed_adj: symbols with a new factor-bearing action. Only `adjusted` ADJ_* differences for them are allowed; for any
-    other failing unit of such a symbol the line is labelled (informational, still a failure)."""
+    other failing unit of such a symbol the line is labelled (informational, still a failure). reparse: the symbols of an
+    applied --expected-reparse list (empty when none is given or it is not applied)."""
     where = f"{name}:{key}"
     before = len(report.failures)
     try:
-        _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj)
+        _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj, reparse)
     finally:
         if key in allowed_adj:
             for i in range(before, len(report.failures)):
@@ -292,7 +308,8 @@ def _empty_column_type_changes(old: dict, new: dict, changed: list[str]) -> list
     return [c for c in changed if old["columns"][c] in shapes and c in now_empty]
 
 
-def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj=frozenset()) -> None:
+def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj=frozenset(),
+                         reparse=frozenset()) -> None:
     if old is None:
         report.failures.append(f"{where}: unit has rows <= cutoff now but did not at snapshot ({new['rows']} rows added)")
         return
@@ -323,6 +340,13 @@ def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, repo
         report.allow("new-action adjusted", f"{where}: adjusted column(s) {changed} changed; symbol has a new corporate action after the cutoff")
     elif name == "adjusted" and key in approved_adj and all(c in adj_cols for c in changed):
         report.allow("owner-approved", f"{where}: adjusted column(s) {changed} changed; owner-approved correction")
+    elif name == "adjusted" and key in reparse and all(c in adj_cols for c in changed):
+        report.allow(REPARSE, f"{where}: adjusted column(s) {changed} changed; owner-approved reparse")
+    elif name in FACTOR_DERIVED_COLUMNS and key in reparse and all(c in FACTOR_DERIVED_COLUMNS[name] for c in changed):
+        report.allow(REPARSE_DERIVED, f"{where}: factor-derived column(s) {changed} changed; owner-approved reparse")
+    elif name == "universe" and reparse and changed == ["AVG_TURNOVER"]:
+        report.allow(REPARSE_DERIVED, f"{where}: AVG_TURNOVER changed (membership, RANK, FIRST_DATE and delisted status "
+                                      "unchanged); owner-approved reparse")
     else:
         report.failures.append(f"{where}: column(s) changed {changed}")
 
@@ -357,10 +381,79 @@ def _describe(e: dict) -> str:
     return f"{e['symbol']} {e['ex_date'].date()} {e['action_type']} factor={e['adjustment_factor']}"
 
 
-def _remove_expected(path: Path, cutoff: pd.Timestamp, entries: list[dict], report: Report) -> dict | None:
-    """The unit of the file's history rows after removing exactly one row per expected entry; None (failure recorded) if an entry
-    matches zero or several rows."""
+def _null(v) -> bool:
+    if v is None or v is pd.NaT or v is pd.NA:
+        return True
+    try:
+        return bool(pd.isna(v)) if not isinstance(v, str) else False
+    except (TypeError, ValueError):
+        return False
+
+
+def _same_value(a, b) -> bool:
+    """null equals null; numbers compared rounded to 12 places; anything else as text."""
+    if _null(a) or _null(b):
+        return _null(a) and _null(b)
+    if isinstance(a, str) or isinstance(b, str):
+        return str(a) == str(b)
+    try:
+        return round(float(a), 12) == round(float(b), 12)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+
+
+def _describe_reparse(e: dict) -> str:
+    return f"{e['symbol']} {e['ex_text']} {e['raw_subject']!r}"
+
+
+def _reparse_rows(frame: pd.DataFrame, e: dict) -> pd.Index:
+    ex = pd.to_datetime(frame["ex_date"]).dt.normalize()
+    return frame.index[(ex == e["ex_date"]) & (frame["raw_subject"] == e["raw_subject"])]
+
+
+def _holds(frame: pd.DataFrame, idx, values: dict) -> bool:
+    return all(f in frame.columns and _same_value(frame.at[idx, f], v) for f, v in values.items())
+
+
+def _restore_reparse(frame: pd.DataFrame, sym: str, entries: list[dict], report: Report) -> pd.DataFrame | None:
+    """A copy of the history rows with the `old` values put back on exactly the approved rows. Each entry must match exactly one
+    row and that row must hold the `new` values in every listed field; otherwise a failure naming the entry, and None."""
+    frame = frame.copy()
+    ok = True
+    for e in entries:
+        rows = _reparse_rows(frame, e)
+        if len(rows) != 1:
+            report.failures.append(f"corporate_actions:{sym}: approved reparse row matches {len(rows)} stored rows (need 1): "
+                                   f"{_describe_reparse(e)}")
+            ok = False
+        elif _holds(frame, rows[0], e["new"]):
+            for f, v in e["old"].items():
+                if v is None and frame[f].dtype.kind == "f":
+                    v = float("nan")
+                elif v is not None and frame[f].dtype.kind not in "fO" :
+                    frame[f] = frame[f].astype(object)
+                frame.at[rows[0], f] = v
+        elif _holds(frame, rows[0], e["old"]):
+            report.failures.append(f"corporate_actions:{sym}: approved change not applied: {_describe_reparse(e)}")
+            ok = False
+        else:
+            bad = [f for f in e["new"] if f not in frame.columns
+                   or not (_same_value(frame.at[rows[0], f], e["new"][f]) or _same_value(frame.at[rows[0], f], e["old"][f]))]
+            report.failures.append(f"corporate_actions:{sym}: approved reparse row holds neither the old nor the new values "
+                                   f"(fields equal to neither: {bad or 'none; a mix of old and new'}): {_describe_reparse(e)}")
+            ok = False
+    return frame if ok else None
+
+
+def _remove_expected(path: Path, cutoff: pd.Timestamp, entries: list[dict], report: Report,
+                     reparse_entries: list[dict] | None = None) -> dict | None:
+    """The unit of the file's history rows after restoring the approved reparse rows to their old values (if any) and removing
+    exactly one row per expected entry; None (failure recorded) if an entry matches zero or several rows."""
     frame, col = _history(pd.read_parquet(path), cutoff)
+    if reparse_entries:
+        frame = _restore_reparse(frame, path.stem, reparse_entries, report)
+        if frame is None:
+            return None
     ex = pd.to_datetime(frame["ex_date"])
     factor = pd.to_numeric(frame["adjustment_factor"], errors="coerce").round(12)
     ok = True
@@ -410,6 +503,75 @@ def load_fills(path: Path | str) -> dict:
     return {"history_cutoff": data["history_cutoff"], "fills": fills}
 
 
+_DATE_RE_TEXT = r"^\d{4}-\d{2}-\d{2}$"
+
+
+def load_reparse(path: Path | str) -> dict:
+    """Parse and validate an --expected-reparse file (written by scripts.apply_corp_action_reparse build-approved). ValueError if
+    malformed. Returns {history_cutoff, entries: [{symbol, ex_date (Timestamp), ex_text, raw_subject, old, new}]}."""
+    import re
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read expected-reparse file {path}: {exc}") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("history_cutoff"), str) or not isinstance(data.get("approved"), list):
+        raise ValueError("expected-reparse file needs a string history_cutoff and a list approved")
+    if not data["approved"]:
+        raise ValueError("expected-reparse file: approved list is empty")
+    entries, seen = [], set()
+    for i, e in enumerate(data["approved"]):
+        if not isinstance(e, dict) or not {"symbol", "ex_date", "raw_subject", "old", "new"} <= set(e):
+            raise ValueError(f"expected-reparse entry #{i} needs symbol, ex_date, raw_subject, old, new")
+        sym = e["symbol"]
+        if not isinstance(sym, str) or not sym or Path(sym).name != sym or sym in (".", "..") or "/" in sym or "\\" in sym:
+            raise ValueError(f"expected-reparse entry #{i}: symbol must be a plain file name, got {sym!r}")
+        if not isinstance(e["raw_subject"], str):
+            raise ValueError(f"expected-reparse entry #{i}: raw_subject must be a string")
+        if not isinstance(e["ex_date"], str) or not re.match(_DATE_RE_TEXT, e["ex_date"]):
+            raise ValueError(f"expected-reparse entry #{i}: ex_date must be YYYY-MM-DD, got {e['ex_date']!r}")
+        old, new = e["old"], e["new"]
+        if not isinstance(old, dict) or not isinstance(new, dict) or not old or set(old) != set(new) or "adjustment_factor" not in old:
+            raise ValueError(f"expected-reparse entry #{i}: old and new must list the same fields, including adjustment_factor")
+        for side in (old, new):
+            for k, v in side.items():
+                if v is not None and not isinstance(v, (str, int, float)):
+                    raise ValueError(f"expected-reparse entry #{i}: value of {k!r} must be null, a string or a number")
+        key = (sym, e["ex_date"], e["raw_subject"])
+        if key in seen:
+            raise ValueError(f"expected-reparse entry #{i}: duplicate {key}")
+        seen.add(key)
+        entries.append({"symbol": sym, "ex_date": pd.Timestamp(e["ex_date"]).normalize(), "ex_text": e["ex_date"],
+                        "raw_subject": e["raw_subject"], "old": dict(old), "new": dict(new)})
+    return {"history_cutoff": data["history_cutoff"], "entries": entries}
+
+
+def _reparse_symbols(actions_dir: Path, reparse: dict, cutoff: pd.Timestamp, report: Report) -> tuple[dict[str, list], frozenset]:
+    """Entries dated <= cutoff grouped by symbol, and the symbols to admit: empty (plus one note) when every such entry still
+    holds its old values, i.e. the list has not been applied yet."""
+    by_sym: dict[str, list] = {}
+    for e in reparse["entries"]:
+        if e["ex_date"] <= cutoff:
+            by_sym.setdefault(e["symbol"], []).append(e)
+    if not by_sym:
+        return by_sym, frozenset()
+    all_old = True
+    for sym, entries in by_sym.items():
+        path = actions_dir / f"{sym}.parquet"
+        frame = pd.read_parquet(path) if path.exists() else None
+        for e in entries:
+            rows = _reparse_rows(frame, e) if frame is not None else []
+            if len(rows) != 1 or not _holds(frame, rows[0], e["old"]):
+                all_old = False
+                break
+        if not all_old:
+            break
+    if all_old:
+        report.notes.append(f"reparse list given but not applied: all {sum(map(len, by_sym.values()))} approved row(s) dated <= "
+                            f"the cutoff still hold their old values; history compared strictly")
+        return by_sym, frozenset()
+    return by_sym, frozenset(by_sym)
+
+
 def _late_fill_unit(path: Path, cutoff: pd.Timestamp, fill: dict) -> tuple[dict, list[str]] | None:
     """The unit of the file's history rows after resetting the admitted columns, on the admitted dates only, to the value they held
     when the row was missing. None if a value cannot be put into a column (the unit then fails as before)."""
@@ -428,12 +590,15 @@ def _late_fill_unit(path: Path, cutoff: pd.Timestamp, fill: dict) -> tuple[dict,
     return _digest_frame(frame, col), present
 
 
-def _compare_late_fill(name: str, key: str, old, new, path: Path, cutoff: str, fill: dict, adj_cols, report: Report) -> None:
+def _compare_late_fill(name: str, key: str, old, new, path: Path, cutoff: str, fill: dict, adj_cols, report: Report,
+                       reparse: frozenset[str] = frozenset()) -> None:
     """A unit of a listed dataset: untouched if it does not differ; ALLOWED only if masking the admitted columns on the admitted
-    dates reproduces the snapshot unit in every respect (rows, keys, column set, every column digest); otherwise it fails as today."""
+    dates reproduces the snapshot unit in every respect (rows, keys, column set, every column digest); otherwise it fails as today.
+    reparse: an applied re-parse list's symbols; their factor-derived columns are admitted in both compares."""
     plain = Report()
-    _compare_units(name, key, old, new, set(), adj_cols, plain)
+    _compare_units(name, key, old, new, set(), adj_cols, plain, reparse=reparse)
     if not plain.failures:
+        report.merge_allowed(plain)
         return
     if old is None or new is None:
         report.failures.extend(plain.failures)
@@ -443,16 +608,20 @@ def _compare_late_fill(name: str, key: str, old, new, path: Path, cutoff: str, f
         report.failures.extend(plain.failures)
         return
     after = Report()
-    _compare_units(name, key, old, masked[0], set(), adj_cols, after)
+    _compare_units(name, key, old, masked[0], set(), adj_cols, after, reparse=reparse)
     if after.failures:
         report.failures.extend(f"{f} (after masking the owner-approved late fill)" for f in after.failures)
         return
     differed = sorted(c for c in old["columns"] if old["columns"][c] != new["columns"].get(c))
-    report.allow("owner-approved late fill", f"{name}:{key}: owner-approved late fill on {masked[1]}; column(s) {differed}")
+    extra = ""
+    if after.kinds[REPARSE_DERIVED]:
+        report.kinds[REPARSE_DERIVED] += after.kinds[REPARSE_DERIVED]
+        extra = f"; plus {REPARSE_DERIVED} column(s) {sorted(FACTOR_DERIVED_COLUMNS.get(name, ()))}"
+    report.allow("owner-approved late fill", f"{name}:{key}: owner-approved late fill on {masked[1]}; column(s) {differed}{extra}")
 
 
 def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, expected: dict | None = None,
-           fills: dict | None = None, exempt: list[str] | None = None) -> Report:
+           fills: dict | None = None, exempt: list[str] | None = None, reparse: dict | None = None) -> Report:
     """Recompute and compare. Fails if the index is missing, if any indexed dataset has no snapshot file or cannot be
     enumerated now, or if a dataset exists now that the index does not list. indicators may only be absent when the index says
     it was skipped AND skip_db is set."""
@@ -512,6 +681,16 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             by_symbol.setdefault(e["symbol"], []).append(e)
             if e["adjustment_factor"] is not None:
                 approved_adj.add(e["symbol"])
+    reparse_by_sym: dict[str, list] = {}
+    rp: frozenset[str] = frozenset()
+    if reparse is not None:
+        if reparse["history_cutoff"] != index["cutoff"]:
+            report.failures.append(f"expected-reparse history_cutoff {reparse['history_cutoff']} differs from the snapshot cutoff {index['cutoff']}")
+            return report
+        if "corporate_actions" not in names:
+            report.failures.append("expected-reparse given but corporate_actions is not being verified")
+            return report
+        reparse_by_sym, rp = _reparse_symbols(src.actions_dir, reparse, pd.Timestamp(index["cutoff"]), report)
     for name in names:
         path = src.out_dir / f"{name}.json"
         if name not in indexed or name not in now_names or not path.exists() or name in exempt_ok:
@@ -526,28 +705,41 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             continue
         skip: set[str] = set()
         if name == "corporate_actions":
-            for sym, entries in by_symbol.items():
+            for sym in sorted(set(by_symbol) | rp):
+                entries, rp_entries = by_symbol.get(sym, []), reparse_by_sym.get(sym, []) if sym in rp else []
                 skip.add(sym)
                 if sym not in now:
-                    report.failures.append(f"corporate_actions:{sym}: expected actions given but the symbol has no corporate-actions unit now")
+                    what = "expected actions" if entries else "an approved reparse"
+                    report.failures.append(f"corporate_actions:{sym}: {what} given but the symbol has no corporate-actions unit now")
                     continue
                 nfail = len(report.failures)
-                remainder = _remove_expected(src.actions_dir / f"{sym}.parquet", pd.Timestamp(cutoff), entries, report)
+                remainder = _remove_expected(src.actions_dir / f"{sym}.parquet", pd.Timestamp(cutoff), entries, report, rp_entries)
                 if len(report.failures) > nfail:
                     continue
                 _compare_units(name, sym, snap["units"].get(sym), remainder, new_actions, adj_cols, report)
-                if len(report.failures) == nfail:
-                    report.allow("owner-approved", f"corporate_actions:{sym}: {len(entries)} owner-approved action(s) added: "
-                                 + "; ".join(_describe(e) for e in entries))
+                if len(report.failures) > nfail:
+                    if rp_entries:
+                        report.failures[nfail:] = [f"{f} (after restoring the owner-approved reparse rows)" for f in report.failures[nfail:]]
+                    continue
+                parts = []
+                if entries:
+                    parts.append(f"{len(entries)} owner-approved action(s) added: " + "; ".join(_describe(e) for e in entries))
+                if rp_entries:
+                    parts.append(f"{len(rp_entries)} owner-approved reparse row(s): "
+                                 + "; ".join(_describe_reparse(e) for e in rp_entries))
+                report.allow("owner-approved" if entries else REPARSE, f"corporate_actions:{sym}: " + " | ".join(parts))
+                if entries and rp_entries:
+                    report.kinds[REPARSE] += 1
         for key in sorted(set(snap["units"]) | set(now)):
             if key in skip:
                 continue
             if name in fills_by_ds:
                 _compare_late_fill(name, key, snap["units"].get(key), now.get(key),
                                    src.features_dir / name[len("features_"):] / f"{key}.parquet", cutoff, fills_by_ds[name],
-                                   adj_cols, report)
+                                   adj_cols, report, reparse=rp)
             else:
-                _compare_units(name, key, snap["units"].get(key), now.get(key), new_actions, adj_cols, report, approved_adj)
+                _compare_units(name, key, snap["units"].get(key), now.get(key), new_actions, adj_cols, report, approved_adj,
+                               reparse=rp)
         logger.info("verified {} against snapshot (cutoff {})", name, cutoff)
     return report
 
@@ -565,6 +757,8 @@ def main(argv=None, sources: Sources | None = None) -> int:
     v.add_argument("--skip-db", action="store_true", help="valid only if the snapshot was also made with --skip-db")
     v.add_argument("--expected-changes", metavar="PATH", help="JSON of owner-approved corporate actions added before the cutoff")
     v.add_argument("--expected-fills", metavar="PATH", help="JSON of owner-approved late fills of per-symbol feature datasets")
+    v.add_argument("--expected-reparse", metavar="PATH",
+                   help="JSON of owner-approved re-parsed corporate-action rows (scripts.apply_corp_action_reparse build-approved)")
     v.add_argument("--exempt-dataset", action="append", default=[], metavar="NAME",
                    help="features_* dataset not verified in this run (one-time owner exemption; repeatable)")
     args = parser.parse_args(argv)
@@ -594,21 +788,32 @@ def main(argv=None, sources: Sources | None = None) -> int:
             logger.error("FAIL {}", exc)
             logger.error("history guard FAILED: expected-fills file rejected, nothing verified")
             return 1
+    reparse = None
+    if args.expected_reparse:
+        try:
+            reparse = load_reparse(args.expected_reparse)
+        except ValueError as exc:
+            logger.error("FAIL {}", exc)
+            logger.error("history guard FAILED: expected-reparse file rejected, nothing verified")
+            return 1
     bad_exempt = [n for n in args.exempt_dataset if not n.startswith("features_")]
     if bad_exempt:
         logger.error("FAIL --exempt-dataset accepts only features_* datasets, got {}", bad_exempt)
         logger.error("history guard FAILED: exemption rejected, nothing verified")
         return 1
-    report = verify(src, args.only, skip_db=args.skip_db, expected=expected, fills=fills, exempt=args.exempt_dataset)
+    report = verify(src, args.only, skip_db=args.skip_db, expected=expected, fills=fills, exempt=args.exempt_dataset, reparse=reparse)
+    for note in report.notes:
+        logger.warning("{}", note)
     for name in report.exempt:
         logger.warning("EXEMPT {}: not verified in this run (owner-approved one-time exemption)", name)
     for line in report.allowed:
         logger.warning("ALLOWED {}", line)
     for line in report.failures:
         logger.error("FAIL {}", line)
-    logger.info("ALLOWED counts: new-action adjusted={} empty-column type={} owner-approved={} late fill={}",
+    logger.info("ALLOWED counts: new-action adjusted={} empty-column type={} owner-approved={} late fill={} "
+                "owner-approved reparse={} reparse (derived)={}",
                 report.kinds["new-action adjusted"], report.kinds["empty-column type"], report.kinds["owner-approved"],
-                report.kinds["owner-approved late fill"])
+                report.kinds["owner-approved late fill"], report.kinds[REPARSE], report.kinds[REPARSE_DERIVED])
     logger.info("exempt datasets={}", len(report.exempt))
     if report.failures:
         logger.error("history guard FAILED: {} difference(s), {} allowed", len(report.failures), len(report.allowed))

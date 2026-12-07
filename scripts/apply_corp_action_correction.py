@@ -96,10 +96,13 @@ def _typed_table(stored: pa.Schema, merged: pd.DataFrame) -> pa.Table:
     return pa.Table.from_arrays(cols, names=stored.names).replace_schema_metadata(stored.metadata)
 
 
-def _write_table_atomic(table: pa.Table, path: Path) -> None:
+def _write_table_atomic(table: pa.Table, path: Path, verify=None) -> None:
+    """verify (optional): called with the written temp path before the replace; raising keeps the original file."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
         pq.write_table(table, tmp, compression="snappy")
+        if verify is not None:
+            verify(tmp)
         os.replace(tmp, path)
     except Exception:
         tmp.unlink(missing_ok=True)

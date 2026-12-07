@@ -32,6 +32,9 @@ Modes:
     an existing row dated >= refresh_from that is missing from the fetch is warned. Symbols without a file are ignored.
     Expected requests = (symbols with a file) x (today.year - refresh_from.year + 1), at REQUEST_DELAY per request across
     MAX_WORKERS workers. --symbols SYM [SYM ...] restricts the refresh to the named symbols (each must have a file).
+    Symbols that fail the pass are retried, only they, after RETRY_WAIT_SECONDS, up to RETRY_ROUNDS rounds (same rate limit and
+    merge rules); a recovered symbol is recorded and counted as a normal success. Exit 1 only if a symbol still fails after
+    the last round (recorded `failed` in the manifest and named in the summary).
 """
 
 from __future__ import annotations
@@ -80,6 +83,14 @@ BASE_HEADERS = {
 # keep well under that even for the most dividend-active names.
 CHUNK_YEARS = 1
 REQUEST_DELAY = 0.6   # gentler than the archive fetches — this is NSE's
+# refresh mode: symbols that failed the pass are retried (only they) after RETRY_WAIT_SECONDS, up to RETRY_ROUNDS more times
+RETRY_ROUNDS = 2
+RETRY_WAIT_SECONDS = 60
+
+
+def _retry_wait(seconds: float) -> None:
+    """The wait before a retry round (tests replace it so they never sleep)."""
+    time.sleep(seconds)
                        # more fragile dynamic API, not the static archive
 
 
@@ -483,37 +494,59 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
     manifest = Manifest(MANIFEST_PATH)
     lock = threading.Lock()
     gained: dict[str, list] = {}
-    failed: list[str] = []
     skipped_by_type: Counter = Counter()
     skipped_with_factor: list[tuple] = []
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(refresh_symbol, sym, refresh_from, today.year): sym for sym in symbols}
-        for done, future in enumerate(as_completed(futures), 1):
-            result = future.result()
-            with lock:
-                if result["status"] == "failed":
-                    failed.append(result["symbol"])
-                    manifest.add(DayRecord(result["symbol"], "failed", format_era="refresh", error=result["error"]))
-                    log.warning("{}: refresh FAILED, file untouched: {}", result["symbol"], result["error"])
-                elif result["status"] == "ok":
-                    manifest.add(DayRecord(result["symbol"], "ok", rows=len(result["added"]), format_era="refresh"))
-                    for ex_date, action_type, factor in result.get("skipped", []):
-                        skipped_by_type[action_type] += 1
-                        if factor is not None:
-                            skipped_with_factor.append((result["symbol"], ex_date, action_type, factor))
-                    if result["added"]:
-                        gained[result["symbol"]] = result["added"]
-                        for ex_date, action_type in result["added"]:
-                            log.info("{}: NEW action ex_date {} type {}", result["symbol"], ex_date, action_type)
-                if done % 100 == 0:
-                    manifest.flush()
-    manifest.flush()
-    log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)), {} failed (files untouched)",
-             len(gained), sum(len(v) for v in gained.values()), len(failed))
+
+    def handle(result: dict, last: bool, round_failed: list[str]) -> None:
+        """One symbol's result, the same in every round. A failure is recorded `failed` in the manifest only in the last round."""
+        if result["status"] == "failed":
+            round_failed.append(result["symbol"])
+            if last:
+                manifest.add(DayRecord(result["symbol"], "failed", format_era="refresh", error=result["error"]))
+                log.warning("{}: refresh FAILED, file untouched: {}", result["symbol"], result["error"])
+            else:
+                log.warning("{}: refresh failed, file untouched, will retry: {}", result["symbol"], result["error"])
+        elif result["status"] == "ok":
+            manifest.add(DayRecord(result["symbol"], "ok", rows=len(result["added"]), format_era="refresh"))
+            for ex_date, action_type, factor in result.get("skipped", []):
+                skipped_by_type[action_type] += 1
+                if factor is not None:
+                    skipped_with_factor.append((result["symbol"], ex_date, action_type, factor))
+            if result["added"]:
+                gained[result["symbol"]] = result["added"]
+                for ex_date, action_type in result["added"]:
+                    log.info("{}: NEW action ex_date {} type {}", result["symbol"], ex_date, action_type)
+
+    def one_pass(batch: list[str], last: bool) -> list[str]:
+        """Refresh `batch` (same pool, rate limiter and merge rules every round); returns the symbols that failed."""
+        round_failed: list[str] = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(refresh_symbol, sym, refresh_from, today.year): sym for sym in batch}
+            for done, future in enumerate(as_completed(futures), 1):
+                with lock:
+                    handle(future.result(), last, round_failed)
+                    if done % 100 == 0:
+                        manifest.flush()
+        manifest.flush()
+        return sorted(round_failed)
+
+    failed = one_pass(symbols, last=RETRY_ROUNDS == 0)
+    first_pass_failed = list(failed)
+    for n in range(1, RETRY_ROUNDS + 1):
+        if not failed:
+            break
+        log.info("retry round {}/{}: {} failed symbol(s) after {} s: {}", n, RETRY_ROUNDS, len(failed), RETRY_WAIT_SECONDS, failed)
+        _retry_wait(RETRY_WAIT_SECONDS)
+        failed = one_pass(failed, last=n == RETRY_ROUNDS)
+    recovered = sorted(set(first_pass_failed) - set(failed))
+    log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)); first pass failed {}, recovered {}, still failing {} "
+             "(files untouched): {}", len(gained), sum(len(v) for v in gained.values()), len(first_pass_failed), len(recovered),
+             len(failed), failed)
     skipped_with_factor.sort()
     log.info("pre-refresh_from actions NOT added: {} total, by action_type {}; with an adjustment factor: {}",
              sum(skipped_by_type.values()), dict(sorted(skipped_by_type.items())), skipped_with_factor)
     return {"requests": requests_planned, "gained": dict(sorted(gained.items())), "failed": sorted(failed),
+            "first_pass_failed": first_pass_failed, "recovered": recovered,
             "skipped_by_type": dict(sorted(skipped_by_type.items())), "skipped_with_factor": skipped_with_factor}
 
 
