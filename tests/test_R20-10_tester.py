@@ -1,15 +1,32 @@
 """TESTER edge cases for R20-10 (announcements range-chunk handling). Fake children, tmp dirs; no network."""
 from datetime import date
 
+from loguru import logger
+
 from scripts import run_data_refresh as rdr
 from tests.test_run_data_refresh import (ANN, OVERLAP, ann_calls, capture, chunk, fake, run_ann, sandbox,  # noqa: F401
                                          today12, write_manifest)
 
 
-def test_chunk_ending_today_means_already_current(fake, sandbox, today12):
-    chunk(sandbox, "2026-11-01", "2026-11-12")
+def test_chunk_ending_yesterday_means_already_current(fake, sandbox, today12):
+    chunk(sandbox, "2026-11-01", "2026-11-11")
     rc, text = run_ann()
     assert rc == 0 and ann_calls(fake) == [] and "already current" in text
+
+
+def test_chunk_ending_today_is_ignored_with_a_warning_and_the_step_runs_from_start(fake, sandbox, today12):
+    """R20-11 follow-up A (updated by TESTER in R20-14): a chunk whose end is today or later never makes the step current. The ingester's
+    default end is yesterday, so such a chunk is a stray file."""
+    chunk(sandbox, "2026-11-01", "2026-11-12")
+    msgs, sink = capture("WARNING")
+    try:
+        rc, _ = run_ann()
+    finally:
+        logger.remove(sink)
+    assert rc == 0
+    calls = ann_calls(fake)
+    assert len(calls) == 1 and calls[0][calls[0].index("--start") + 1] == "2026-11-09"
+    assert any("ignoring" in m and "announcements_2026-11-01_2026-11-12" in m for m in msgs), msgs
 
 
 def test_reversed_chunk_name_is_ignored_with_a_warning_and_does_not_set_E(fake, sandbox, today12):
