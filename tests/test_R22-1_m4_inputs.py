@@ -396,18 +396,25 @@ def test_the_new_path_does_not_call_select_as_of():
 def test_real_data_delivery_and_fno_are_filled_and_lagged():
     from data.trading_calendar import trading_sessions
     sessions = pd.DatetimeIndex(pd.to_datetime(trading_sessions()))
-    syms = sorted(p.stem for p in config.FNO_FEATURES_DIR.glob("*.parquet")
-                  if (config.DELIVERY_FEATURES_DIR / p.name).exists())[:5]
-    if not syms:
-        pytest.skip("no symbol with both delivery and F&O features")
+    # Fixed names (R22-1 review): three F&O stocks with pledging and band data, and a banded small cap outside F&O. The first names
+    # alphabetically have no F&O, so a panel of them is rightly refused by check_inputs.
+    syms = ["INFY", "RELIANCE", "TECHM", "20MICRONS"]
+    need = [config.DELIVERY_FEATURES_DIR, config.FNO_FEATURES_DIR, config.CIRCUIT_FEATURES_DIR, config.PLEDGING_FEATURES_DIR]
+    missing = [f"{d.name}/{s}" for s in syms for d in need if not (d / f"{s}.parquet").exists()]
+    if missing:
+        pytest.skip(f"feature files missing: {missing}")
     dates = sessions[(sessions >= "2024-01-01") & (sessions <= "2024-06-30")][::5]
     cands = pd.DataFrame([(d, s) for d in dates for s in syms], columns=["decision_date", "symbol"]).assign(mom=0.1, liquidity_rank=1.0,
                                                                                                            univ_rank=1.0)
     panel, cols = m4_inputs.build_m4_inputs(cands, sessions)
     for c in ("delivery_pct", "delivery_qty_ratio_20d", "fut_oi_chg_1d", "opt_pcr_oi"):
         assert panel[c].notna().any(), c
-    have = panel["delivery_age_sessions"].dropna()
-    assert len(have) and (have >= 1).all()
+    for block in ("delivery", "fno_oi"):                                    # published after 19:00: never the decision date's own row
+        have = panel[f"{block}_age_sessions"].dropna()
+        assert len(have) and (have >= 1).all(), block
+    fno = panel[panel["symbol"].isin(["INFY", "RELIANCE", "TECHM"])]
+    assert fno["fut_oi_chg_1d"].notna().any() and fno["opt_pcr_oi"].notna().any()
+    assert panel["price_band_pct"].notna().any() or panel["is_no_band"].notna().any()
 
 
 def test_builder_age_cap_at_5_and_6_sessions_matches_the_plain_loop():
