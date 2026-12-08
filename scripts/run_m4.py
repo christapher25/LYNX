@@ -115,6 +115,10 @@ def fold_report_path(h: int, r: int, mechanics: bool = False) -> Path:
     return out_dir(mechanics) / f"fold_report_{score_stem(h, r, mechanics)}.json"
 
 
+def stamp_path(h: int, r: int, mechanics: bool = False) -> Path:
+    return out_dir(mechanics) / f"stamp_{score_stem(h, r, mechanics)}.json"
+
+
 def coverage_path(h: int, mechanics: bool = False) -> Path:
     return out_dir(mechanics) / f"{_p(mechanics)}inputs_coverage_h{h}.json"
 
@@ -231,11 +235,16 @@ def run_tune(h: int, force: bool = False) -> None:
     with routed(False):
         cands = _candidates(sessions)
         f0 = _folds(sessions, h, cands, False)[0]
-        d0 = cands[cands["decision_date"] < f0.test_start].reset_index(drop=True)          # fold 0's test year and later: never read
+        d0 = cands[cands["decision_date"] < f0.test_start].reset_index(drop=True)
         logger.info(f"tune h={h}: fold 0 fit [{f0.train_start.date()}, {f0.val_start.date()}), evaluate [{f0.val_start.date()}, "
                     f"{f0.test_start.date()}), embargo {f0.embargo}; {len(d0):,} candidates before the test year")
+        # Round 1 item 1: the input panel is built (or read) for ALL candidates, where check_inputs applies ("empty over the whole panel":
+        # delivery, pledging and bands are empty before 2015). Labels are built for fold 0's rows only, and the tuner sees only rows before
+        # fold 0's test start, and only the 37 inputs (not the <block>_age_sessions columns).
         lab = run_m3._apply_impact(_labels(d0, h, sessions), "floor")
-        panel, _ = _features(d0, sessions, mechanics=False)
+        panel_all, cols = _features(cands, sessions, mechanics=False)
+        dd = pd.to_datetime(panel_all["decision_date"])
+        panel = panel_all.loc[dd < f0.test_start, ["decision_date", "symbol", *cols]].reset_index(drop=True)
     best = bl.choose_hyperparameters(m4.B1_M4_GRID, lambda p, seed: bl.b1_model_factory(**p)(seed), panel, lab, f0, sessions, seed=0)
     f.write_text(json.dumps({**bl.B1_PARAMS, **best}, indent=1))
     logger.info(f"B1 (M4 inputs, hold labels) tuned on fold {f0.fold_id} inner split: {best}; copy {f.name} into "
@@ -299,10 +308,6 @@ def run_score(h: int, force: bool = False, mechanics: bool = False) -> None:
     except ValueError as e:
         raise SystemExit(str(e)) from e
     _STATE["mechanics"] = mechanics
-    todo = [r for r in m4.RUNS if force or not scored_path(h, r, mechanics).exists()]
-    if not todo:
-        logger.info(f"h={h}: all {len(m4.RUNS)} runs are scored; skipping (--force to redo)")
-        return
     out_dir(mechanics).mkdir(parents=True, exist_ok=True)
     sessions = _sessions()
     with routed(mechanics):
@@ -310,21 +315,124 @@ def run_score(h: int, force: bool = False, mechanics: bool = False) -> None:
         df = run_m3._apply_impact(_labels(cands, h, sessions), "floor")
         folds = _folds(sessions, h, df, mechanics)
         panel, cols = _features(df, sessions, mechanics=mechanics)
+    expected = {r: expected_stamp(h, r, panel, cols, df, folds, mechanics) for r in m4.RUNS}
+    if force:
+        todo = list(m4.RUNS)
+    else:                       # Round 1 item 2: a finished run is skipped only if its stamp matches; otherwise STOP, overwrite nothing
+        todo, bad = [], []
+        for r in m4.RUNS:
+            if not scored_path(h, r, mechanics).exists():
+                todo.append(r)
+            elif not stamp_path(h, r, mechanics).exists():
+                bad.append(f"run {r}: scored file without a stamp")
+            else:
+                diff = _diff_keys(json.loads(stamp_path(h, r, mechanics).read_text()), expected[r])
+                if diff:
+                    bad.append(f"run {r}: stamp differs in {diff}")
+        if bad:
+            raise SystemExit(f"h={h}: " + "; ".join(bad) + ". Nothing was overwritten; rescore every run with --force if this is meant.")
+    if not todo:
+        logger.info(f"h={h}: all {len(m4.RUNS)} runs are scored with matching stamps; skipping (--force to redo)")
+        return
     write_coverage(panel, cols, folds, h, mechanics)
     logger.info(f"score h={h}: {len(df):,} candidates, {len(folds)} folds, first test {folds[0].test_start.date()}; runs to do {todo}")
     for r in todo:
         t0 = time.time()
         scored = score_one_run(h, r, df, panel, cols, folds, sessions, mechanics)
-        run_m1b._atomic_to_parquet(scored, scored_path(h, r, mechanics))           # its presence marks a finished run
+        stamp_path(h, r, mechanics).unlink(missing_ok=True)         # a crash before the new stamp leaves "scored without a stamp": STOP
+        run_m1b._atomic_to_parquet(scored, scored_path(h, r, mechanics))
+        _atomic_text(stamp_path(h, r, mechanics), json.dumps(expected[r], indent=1))   # with the scored file: a finished run
         logger.info(f"h={h} run {r} (seeds {list(m4.run_seeds(r))}): scored in {(time.time() - t0) / 60:.1f} min")
+
+
+# ---------------------------------------------------------------------------------------------------------------- stamps
+ROOT = Path(__file__).resolve().parents[1]
+STAMP_CODE = ("vanta/m4.py", "scripts/m4_inputs.py", "vanta/baselines.py")
+STAMP_PER_RUN = ("run", "seeds")             # the only stamp fields that differ between the runs of one horizon
+
+
+def file_sha(path: Path) -> str:
+    return hashlib.sha1(Path(path).read_bytes()).hexdigest()
+
+
+def _content_key(df: pd.DataFrame, cols: list) -> str:
+    """A key over the CONTENT (not file times) of the given columns, row order fixed by (decision_date, symbol)."""
+    d = df[cols].sort_values(["decision_date", "symbol"], kind="mergesort")
+    return hashlib.sha1(pd.util.hash_pandas_object(d, index=False).to_numpy().tobytes()).hexdigest()
+
+
+def _norm(x):
+    return json.loads(json.dumps(run_m2._json(x)))
+
+
+def expected_stamp(h: int, r: int, panel: pd.DataFrame, cols: list, df: pd.DataFrame, folds: list, mechanics: bool) -> dict:
+    """Everything that makes run r's scores (Round 1 item 2): parameters, model seeds, the input panel's content key, the label key and
+    the labels' content, the fold schedule, and the code of vanta/m4.py, scripts/m4_inputs.py and vanta/baselines.py."""
+    return _norm(dict(
+        run=r, seeds=list(m4.run_seeds(r)), params="LightGBM stand-in (mechanics)" if mechanics else m4.m4_params(h),
+        panel_key=_content_key(panel, ["decision_date", "symbol", *cols]), label_key=label_dir(h, mechanics).name,
+        label_data_fp=_content_key(df, ["decision_date", "symbol", "label_end_date", "y_net", "fill_status"]),
+        folds=[[str(f.train_start.date()), str(f.val_start.date()), str(f.test_start.date()), str(f.test_end.date()), int(f.embargo)]
+               for f in folds],
+        code={k: file_sha(ROOT / k) for k in STAMP_CODE}))
+
+
+def _diff_keys(a: dict, b: dict) -> list:
+    return sorted(k for k in set(a) | set(b) if k not in STAMP_PER_RUN and a.get(k) != b.get(k))
+
+
+def stamp_problems(h: int, mechanics: bool = False) -> tuple[list, dict]:
+    """Why the 5 scored runs of horizon h may NOT be used together (empty list: they may): a run not scored or without a stamp, stamps that
+    differ apart from run number and seeds, wrong seeds, or parameters other than the committed vanta.m4 ones."""
+    problems, stamps = [], {}
+    for r in m4.RUNS:
+        if not scored_path(h, r, mechanics).exists():
+            problems.append(f"run {r}: not scored")
+        elif not stamp_path(h, r, mechanics).exists():
+            problems.append(f"run {r}: scored file without a stamp")
+        else:
+            stamps[r] = json.loads(stamp_path(h, r, mechanics).read_text())
+    if problems:
+        return problems, stamps
+    for r in m4.RUNS:
+        st = stamps[r]
+        if st.get("run") != r or st.get("seeds") != list(m4.run_seeds(r)):
+            problems.append(f"run {r}: stamp has run {st.get('run')} seeds {st.get('seeds')}")
+        diff = _diff_keys(stamps[0], st)
+        if diff:
+            problems.append(f"run {r}: stamp differs from run 0 in {diff}")
+        if not mechanics and st.get("params") != _norm(m4.m4_params(h)):
+            problems.append(f"run {r}: parameters {st.get('params')} are not the committed vanta.m4 parameters {_norm(m4.m4_params(h))}")
+    return problems, stamps
+
+
+def verified_stamps(h: int, mechanics: bool = False) -> dict:
+    problems, stamps = stamp_problems(h, mechanics)
+    if problems:
+        raise SystemExit(f"h={h}: the scored runs may not be used together: " + "; ".join(problems)
+                         + f". Run `python -m scripts.run_m4 --score --horizon {h}` (with --force to rescore every run).")
+    return stamps
+
+
+def cell_meta_base(h: int, r: int, mechanics: bool = False) -> dict:
+    """What a cell's meta records about the scored run it came from: the run's own stamp (its parameters, never the current file's) and
+    the content hash of the scored file, so the report can tell whether the logs belong to the scored file now on disk."""
+    st = json.loads(stamp_path(h, r, mechanics).read_text())
+    return dict(stamp=st, b1_params=st["params"], scored_sha=file_sha(scored_path(h, r, mechanics)))
+
+
+def _atomic_text(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 # ---------------------------------------------------------------------------------------------------------------- cells
 def _fingerprint(files, extra) -> str:
+    """Content of the scored files (not their times), the code, and the cell's own arguments."""
     hsh = hashlib.sha1()
     for f in files:
-        st = Path(f).stat()
-        hsh.update(f"{Path(f).name}|{st.st_size}|{st.st_mtime_ns}".encode())
+        hsh.update(f"{Path(f).name}|{file_sha(Path(f))}".encode())
     for mod in (m2, m3, m4):
         hsh.update(Path(mod.__file__).read_bytes())
     hsh.update(Path(__file__).read_bytes())
@@ -344,13 +452,11 @@ def run_cell(h: int, impact: str, force: bool = False, mechanics: bool = False) 
     """All 5 runs of one horizon x impact through arms a, b, c and each run's own ungated top 10. Refused unless every run is scored."""
     if impact not in m4.IMPACTS:
         raise SystemExit(f"impact must be one of {m4.IMPACTS}")
-    missing = [r for r in m4.RUNS if not scored_path(h, r, mechanics).exists()]
-    if missing:
-        raise SystemExit(f"h={h}: run {', run '.join(map(str, missing))} not scored; run `python -m scripts.run_m4 --score --horizon {h}` first")
+    stamps = verified_stamps(h, mechanics)                  # all 5 scored, same stamp apart from run and seeds, committed parameters
     _STATE["mechanics"] = mechanics
     sessions = _sessions()
     end = _decision_window(mechanics, sessions)[1]
-    fps = {r: _fingerprint([scored_path(h, r, mechanics)], (h, impact, r, str(end.date()), mechanics, m3.hold_label_source_fp()))
+    fps = {r: _fingerprint([scored_path(h, r, mechanics)], (h, impact, r, str(end.date()), mechanics, m3.hold_label_source_fp(), stamps[r]))
            for r in m4.RUNS}
     todo = [r for r in m4.RUNS if force or not run_m2.cell_is_current(meta_path(h, impact, r, mechanics),
                                                                         [log_path(h, impact, r, a, mechanics) for a in LOG_ARMS], fps[r])]
@@ -376,7 +482,7 @@ def run_cell(h: int, impact: str, force: bool = False, mechanics: bool = False) 
                     n_scored_weeks=len(weeks), scored_weeks=[d.date().isoformat() for d in weeks], first_scored_week=win["first_scored_week"],
                     first_judged_week=win["first_judged_week"], fingerprint=fps[r], judged=m4.is_judged(impact, h),
                     n_unscored_candidates=n_unscored, n_nan_score_candidates=n_nan, fill_status=df["fill_status"].value_counts().to_dict(),
-                    b1_params=m4.m4_params(h), counts={}, judged_counts={})
+                    counts={}, judged_counts={}, **cell_meta_base(h, r, mechanics))
         for arm in LOG_ARMS:
             lg = logs[arm].merge(extra, on=["decision_date", "symbol"], how="left")
             lg.assign(arm=arm).to_parquet(log_path(h, impact, r, arm, mechanics))
@@ -404,11 +510,20 @@ def _load_run(h: int, impact: str, r: int, mechanics: bool):
     return meta, logs
 
 
-def cell_state(runs: dict) -> tuple[str, str]:
-    """('ok', '') when all 5 runs are present and judge the same weeks; ('INCOMPLETE', why) or ('REFUSED', why) otherwise."""
+def cell_state(runs: dict, h: int | None = None, mechanics: bool = False) -> tuple[str, str]:
+    """('ok', '') when all 5 runs are present, carry the same stamp apart from run and seeds with the committed parameters, their logs
+    belong to the scored files now on disk, and they judge the same weeks; ('INCOMPLETE', why) or ('REFUSED', why) otherwise."""
     have = [r for r in m4.RUNS if runs.get(r) is not None]
     if len(have) < len(m4.RUNS):
         return "INCOMPLETE", f"{len(have)} of {len(m4.RUNS)} runs"
+    if h is not None:
+        problems, _ = stamp_problems(h, mechanics)
+        for r in m4.RUNS:
+            sha = runs[r][0].get("scored_sha")
+            if scored_path(h, r, mechanics).exists() and sha != file_sha(scored_path(h, r, mechanics)):
+                problems.append(f"run {r}: the cell logs belong to another scored file (re-run --impact)")
+        if problems:
+            return "REFUSED", "; ".join(problems)
     firsts = {runs[r][0].get("first_judged_week") for r in have}
     weeks = {tuple(runs[r][0]["scored_weeks"]) for r in have}
     if len(firsts) > 1 or len(weeks) > 1:
@@ -418,9 +533,9 @@ def cell_state(runs: dict) -> tuple[str, str]:
     return "ok", ""
 
 
-def evaluate_cell(runs: dict, h: int, impact: str, invariants_passed: bool, n_boot: int) -> dict:
+def evaluate_cell(runs: dict, h: int, impact: str, invariants_passed: bool, n_boot: int, mechanics: bool = False) -> dict:
     """Per arm: run summaries, seed_mean_go, and the same-weeks bootstrap of criterion 5's mean difference."""
-    state, why = cell_state(runs)
+    state, why = cell_state(runs, h, mechanics)
     out = {"state": state, "why": why, "arms": {}}
     if state == "REFUSED":
         return out
@@ -568,7 +683,7 @@ def report(n_boot: int = m4.N_BOOT, invariants: tuple[bool, str] | None = None, 
             if all(v is None for v in runs.values()):
                 continue
             cells[(h, imp)] = runs
-            evals[(h, imp)] = evaluate_cell(runs, h, imp, inv_ok, n_boot)
+            evals[(h, imp)] = evaluate_cell(runs, h, imp, inv_ok, n_boot, mechanics)
     L = ["# M4 report (Stage 13M repeated with working inputs): the VANTA gate on the 37 scale-free inputs, 5 runs per cell", ""]
     if mechanics:
         L += ["**MECHANICS CHECK ONLY (LightGBM stand-in, decision dates 2020-2022): NOT a result.**", ""]
@@ -619,9 +734,10 @@ def report(n_boot: int = m4.N_BOOT, invariants: tuple[bool, str] | None = None, 
             if b:
                 L.append(f"| {imp} | {arm} | {h} | {_fmt(a['go']['c5_value'], 4)} | ({_fmt(b['ci95'][0], 4)}, {_fmt(b['ci95'][1], 4)}) | "
                          f"{b['n_boot']} | {b['n_dropped']} |")
-    L += [""] + coverage_lines(mechanics)
+    L += [""] + comparator_lines(cells, evals) + coverage_lines(mechanics)
     L += per_run_lines(cells, evals, mechanics)
     L += m3_comparison_lines(evals)
+    L += gates_lines()
     L += [m4.report_footer()]
     rows = []
     for (h, imp), ev in evals.items():
@@ -660,6 +776,31 @@ def per_run_lines(cells: dict, evals: dict, mechanics: bool) -> list[str]:
                 parts.append(f"{y} FDR {_fmt(np.mean(fd))} net {_fmt(np.mean(nt), 4)} ({len(fd)} runs)")
             L.append(f"- {arm}: " + ("; ".join(parts) if parts else "no filled trade"))
         L.append("")
+    L += ["## Per-year realised FDR and net return per published signal, per run (floor run, judged weeks; NOT JUDGED)", ""]
+    for (h, imp), runs in sorted(cells.items()):
+        if imp != "floor" or evals[(h, imp)]["state"] != "ok":
+            continue
+        f = pd.Timestamp(runs[0][0]["first_judged_week"])
+        L += [f"### h = {h}", "", "| arm | run | " + " | ".join(["year: FDR / net / n"]) + " |", "|---|---|---|"]
+        for arm in LOG_ARMS:
+            for r in m4.RUNS:
+                yt = m3.year_table(runs[r][1][arm][runs[r][1][arm]["decision_date"] >= f])
+                cells_ = "; ".join(f"{int(y.year)}: {_fmt(y.fdr)} / {_fmt(y.net_per_signal, 4)} / {int(y.n_filled)}" for y in yt.itertuples())
+                L.append(f"| {arm} | {r} | {cells_ or 'no filled trade'} |")
+        L.append("")
+    L += ["## Publication rate by year (share of judged weeks with at least one published signal; floor run): seed mean, then runs 0-4", ""]
+    for (h, imp), runs in sorted(cells.items()):
+        if imp != "floor" or evals[(h, imp)]["state"] != "ok":
+            continue
+        f = pd.Timestamp(runs[0][0]["first_judged_week"])
+        wk = pd.to_datetime(runs[0][0]["scored_weeks"])
+        wk = wk[wk >= f]
+        for arm in LOG_ARMS:
+            per = [m3.publication_rate_by_year(runs[r][1][arm][runs[r][1][arm]["decision_date"] >= f], wk) for r in m4.RUNS]
+            years = sorted(set().union(*[set(p) for p in per]))
+            L.append(f"- h={h} {arm}: " + "; ".join(f"{y} {np.mean([p.get(y, np.nan) for p in per]):.2f} ("
+                                                   + ", ".join(f"{p.get(y, float('nan')):.2f}" for p in per) + ")" for y in years))
+    L.append("")
     L += ["## Counts per run (judged weeks): age-only fallback, abstention, NO_FILL / NO_DATA, unscored", ""]
     for (h, imp), runs in sorted(cells.items()):
         for r in m4.RUNS:
@@ -692,12 +833,63 @@ def per_run_lines(cells: dict, evals: dict, mechanics: bool) -> list[str]:
         dd = dd[dd >= f]
         for arm in LOG_ARMS:
             vals = [m2.diagnostics_13b(runs[r][1][arm][runs[r][1][arm]["decision_date"] >= f], nifty, dd) for r in m4.RUNS]
+
+            def sm(xs):
+                xs = np.asarray(xs, float)
+                return _fmt(float(np.nanmean(xs)) if np.isfinite(xs).any() else float("nan"))
+
+            def runs_(xs):
+                return ", ".join(_fmt(x) for x in xs)
             fdr = [v["fdr_vs_index"]["fdr"] for v in vals]
             corr = [v["fdp_vs_market"]["corr"] for v in vals]
-            L.append(f"- h={h} {arm}: FDR vs Nifty 50, seed mean {_fmt(np.nanmean(fdr) if np.isfinite(fdr).any() else float('nan'))} "
-                     f"(runs {', '.join(_fmt(x) for x in fdr)}); corr(weekly FDP, market), seed mean "
-                     f"{_fmt(np.nanmean(corr) if np.isfinite(corr).any() else float('nan'))}")
+            up = [v["fdp_vs_market"]["fdr_up"] for v in vals]
+            down = [v["fdp_vs_market"]["fdr_down"] for v in vals]
+            L.append(f"- h={h} {arm}: FDR vs Nifty 50, seed mean {sm(fdr)} (runs {runs_(fdr)}); corr(weekly FDP, market return), seed mean "
+                     f"{sm(corr)} (runs {runs_(corr)}); FDP in up weeks, seed mean {sm(up)} (runs {runs_(up)}); FDP in down weeks, seed mean "
+                     f"{sm(down)} (runs {runs_(down)}); up / down weeks per run "
+                     + ", ".join(f"{v['fdp_vs_market']['n_up']}/{v['fdp_vs_market']['n_down']}" for v in vals))
     return L + [""]
+
+
+def comparator_lines(cells: dict, evals: dict) -> list[str]:
+    """M3's comparator table, per cell and arm as the seed mean with the runs' range: net per published signal, the ungated top 10's net
+    and FDR, and filled / NO_FILL / NO_DATA counts summed over the runs (judged weeks)."""
+    L = ["## Net return per published signal and the ungated comparator, seed mean (judged weeks)", "",
+         "| impact | arm | h | net/signal mean (min..max) | ungated net/signal mean | ungated FDR mean | filled (5 runs) | NO_FILL | NO_DATA |",
+         "|---|---|---|---|---|---|---|---|---|"]
+    for (h, imp), runs in sorted(cells.items(), key=lambda kv: (kv[0][1] != "floor", kv[0][0])):
+        if evals[(h, imp)]["state"] != "ok":
+            continue
+        f = pd.Timestamp(runs[0][0]["first_judged_week"])
+        for arm in m4.ARMS:
+            net, unet, ufdr, nf, nnf, nnd = [], [], [], 0, 0, 0
+            for r in m4.RUNS:
+                lg, ug = runs[r][1][arm], runs[r][1]["ungated"]
+                lg, ug = lg[lg["decision_date"] >= f], ug[ug["decision_date"] >= f]
+                a, b = m2._pub_filled(lg), m2._pub_filled(ug)
+                net.append(float(a["y_net"].mean()) if len(a) else float("nan"))
+                unet.append(float(b["y_net"].mean()) if len(b) else float("nan"))
+                ufdr.append(m1.realised_fdr(ug)["fdr"])
+                s_ = m1.realised_fdr(lg)
+                nf, nnf, nnd = nf + s_["n_filled"], nnf + s_["n_no_fill"], nnd + s_["n_no_data"]
+            n = np.asarray(net, float)
+            rng_ = f"({_fmt(np.nanmin(n), 4)}..{_fmt(np.nanmax(n), 4)})" if np.isfinite(n).any() else ""
+            L.append(f"| {imp} | {arm} | {h} | {_fmt(float(np.nanmean(n)) if np.isfinite(n).any() else float('nan'), 4)} {rng_} | "
+                     f"{_fmt(float(np.nanmean(unet)), 4)} | {_fmt(float(np.nanmean(ufdr)))} | {nf} | {nnf} | {nnd} |")
+    return L + [""]
+
+
+def gates_lines() -> list[str]:
+    """M3_PREREG section 9: the gates applied and not applied, the candidates and the arms (unchanged in M4)."""
+    from gates.override_gates import BUY_SIGNAL_GATES, NOT_APPLIED_GATES
+    return ["## Gates applied and not applied", "", "- gates applied (as in M1b and M3): " + ", ".join(BUY_SIGNAL_GATES),
+            "- gates NOT APPLIED: " + "; ".join(f"{k} ({v})" for k, v in NOT_APPLIED_GATES.items()),
+            "- candidates: every point-in-time universe name passing the ban, upper/lower circuit and liquidity-cliff (top 200 by trailing "
+            "turnover) gates that week; a missing ban or circuit flag excludes the name. Gate score = weekly cross-sectional percentile of "
+            "the run's B1 score (average ranks). Ungated comparator = the run's 10 highest B1 percentile each week.", "",
+            "Arms: (a) age x regime = vanta.gate.run_gate; (b) regime-conditional calibration (same argmax filtered state, age-only weights, "
+            "abstain if Kish ESS < 200; missing posterior at T -> (a)'s age-only calibration, flagged); (c) arm (a) plus abstain when the "
+            "filtered (forward-algorithm) P(state 2) at T >= 0.5 (missing -> as (a), flagged). k_s and k_t are not used (no levels).", ""]
 
 
 # ---------------------------------------------------------------------------------------------------------------- main

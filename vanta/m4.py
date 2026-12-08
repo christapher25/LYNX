@@ -161,9 +161,10 @@ def seed_mean_go(runs: Sequence[RunSummary], invariants_passed: bool) -> dict:
 
 
 def seed_mean_diff_bootstrap(pairs: Sequence[tuple], n_boot: int = N_BOOT, seed: int = BOOT_SEED, block_len: int = 1):
-    """pairs = [(gated_log, ungated_log)] per run, judged weeks only. One draw = one set of moving-block picks over the sorted union of all
-    runs' gated and ungated weeks, applied to EVERY run; draw value = mean over the runs of (mean gated y_net - mean ungated y_net) on the
-    picked weeks, filled published trades with a known outcome only. A draw in which any run has no gated or no ungated trade is NaN.
+    """pairs = [(gated_log, ungated_log)] per run, judged weeks only. One draw = one set of moving-block picks over the union of all runs'
+    gated and ungated weeks, applied to EVERY run; draw value = mean over the runs of (mean gated y_net - mean ungated y_net) on the
+    picked weeks, filled published trades with a known outcome only. The week union is built as m1 builds it (first appearance, run by
+    run, gated then ungated; sorted only when block_len > 1). A draw in which any run has no gated or no ungated trade is NaN.
     Returns (draws, n_dropped). With one run (or identical runs) this is m1.weekly_block_bootstrap_diff exactly."""
     rng = np.random.default_rng(seed)
     groups, weeks = [], []
@@ -173,7 +174,9 @@ def seed_mean_diff_bootstrap(pairs: Sequence[tuple], n_boot: int = N_BOOT, seed:
         kb, gb = m1._week_groups(b["y_net"], m1.weekly_ids(b))
         groups.append((ga, gb))
         weeks += ka + kb
-    union = sorted(dict.fromkeys(weeks))
+    union = list(dict.fromkeys(weeks))               # as m1: order of first appearance, sorted only for moving blocks (TESTER, round 1)
+    if block_len > 1:
+        union = sorted(union)
     empty = np.array([])
     out = np.empty(n_boot)
     for i in range(n_boot):
