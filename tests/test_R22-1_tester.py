@@ -146,3 +146,16 @@ def test_check_inputs_treats_none_and_pd_na_as_missing():
     panel["price_band_pct"] = pd.array([pd.NA, pd.NA], dtype="Float64")
     with pytest.raises(ValueError, match=r"price_band_pct.*opt_pcr_oi|opt_pcr_oi.*price_band_pct"):
         m4_inputs.check_inputs(panel, cols)
+
+
+def test_a_source_stamp_on_the_last_calendar_session_is_never_released():
+    """A pledging row whose filing period ends on the calendar's last session (03-29) has no next session: never used, the older
+    row is. A NaT stamp falls back to the row date."""
+    frames, d = dev._frames(), SESSIONS[-1]
+    p = frames["pledging"]
+    p["source_period_end"] = p["date"] - pd.Timedelta(days=40)
+    p.loc[(p["symbol"] == "AAA") & (p["date"] == d), "source_period_end"] = d
+    p.loc[(p["symbol"] == "BBB") & (p["date"] == d), "source_period_end"] = pd.NaT
+    sel = _sel(frames, d)
+    assert _row(sel, "AAA")["pledging_row_date"] == SESSIONS[-2] and _row(sel, "BBB")["pledging_row_date"] == d
+    assert dev.released_only_violations(lambda f, x: _sel(f, x), frames, [d]) == []
