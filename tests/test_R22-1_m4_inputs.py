@@ -408,3 +408,16 @@ def test_real_data_delivery_and_fno_are_filled_and_lagged():
         assert panel[c].notna().any(), c
     have = panel["delivery_age_sessions"].dropna()
     assert len(have) and (have >= 1).all()
+
+
+def test_builder_age_cap_at_5_and_6_sessions_matches_the_plain_loop():
+    """The builder drops rows too old to be selected before selecting; the result must still match the plain loop at the cap."""
+    last = pd.Timestamp("2024-03-12")
+    i = SESSIONS.get_loc(last)
+    frames = _sparse_delivery(last)
+    panel, _ = _build(frames, _cands([str(SESSIONS[i + 1].date()), str(SESSIONS[i + 5].date()), str(SESSIONS[i + 6].date())]))
+    for _, r in panel.iterrows():
+        e = expected_value(frames, "delivery", r["symbol"], r["decision_date"], "delivery_pct_chg_5d")
+        assert (pd.isna(e) and pd.isna(r["delivery_pct_chg_5d"])) or float(e) == float(r["delivery_pct_chg_5d"])
+    by_date = panel.groupby("decision_date")["delivery_age_sessions"].first()
+    assert by_date[SESSIONS[i + 5]] == 5 and pd.isna(by_date[SESSIONS[i + 6]])
