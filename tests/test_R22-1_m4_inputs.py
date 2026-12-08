@@ -266,9 +266,11 @@ def test_truncating_data_and_calendar_after_d_changes_nothing():
 def test_m4_feature_list_is_the_m3_list_without_fut_oi():
     m3 = [*run_baselines.CAND_FEATURES, *[c for b in run_baselines.FEATURE_BLOCKS for c in BLOCK_SPECS[b].value_columns],
           *run_baselines.INDICATOR_FEATURES]
-    # R22-2 (owner, 2026-12-08): macd_delta and obv_trend left too (price / volume units): 37 inputs
+    # R22-2 (owner, 2026-12-08): macd_delta and obv_trend left too (price / volume units); round 1: adx_14 and bb_position replaced by
+    # their tie-safe forms in the same place: 37 inputs
+    swap = {"adx_14": "adx_14_tiesafe", "bb_position": "bb_position_tiesafe"}
     assert len(m4_inputs.M4_FEATURES) == 37 and "fut_oi" not in m4_inputs.M4_FEATURES
-    assert m4_inputs.M4_FEATURES == [c for c in m3 if c not in ("fut_oi", "macd_delta", "obv_trend")]
+    assert m4_inputs.M4_FEATURES == [swap.get(c, c) for c in m3 if c not in ("fut_oi", "macd_delta", "obv_trend")]
     for c in ("fut_oi_chg_1d", "fut_oi_chg_5d", "fut_oi_ratio_20d", "fut_roll_next_share", "fut_days_to_expiry", "opt_pcr_oi"):
         assert c in m4_inputs.M4_FEATURES
 
@@ -296,8 +298,8 @@ def _loader_for(frames):
     return load
 
 
-def _indicators(df):
-    return df[["decision_date", "symbol"]].assign(**{c: 0.5 for c in run_baselines.INDICATOR_FEATURES})
+def _indicators(df):          # R22-2 round 1: the M4 indicator columns (tie-safe forms included)
+    return df[["decision_date", "symbol"]].assign(**{c: 0.5 for c in m4_inputs.INDICATOR_COLUMNS})
 
 
 def _build(frames, cands=None):
@@ -348,7 +350,8 @@ def test_1_the_m3_path_output_fails_the_same_check(monkeypatch):
     """build_features (select_as_of, lookback 1) on the same data: every delivery and fno_oi column is empty, and the check says so."""
     frames = _frames()
     monkeypatch.setattr(run_baselines, "default_loader", _loader_for(frames))
-    monkeypatch.setattr(run_baselines, "indicator_panel", _indicators)
+    monkeypatch.setattr(run_baselines, "indicator_panel",                    # the M3 path: its own (M3) indicator columns
+                        lambda df: df[["decision_date", "symbol"]].assign(**{c: 0.5 for c in run_baselines.INDICATOR_FEATURES}))
     panel, cols = run_baselines.build_features(_cands(), SESSIONS)
     with pytest.raises(ValueError) as e:
         m4_inputs.check_inputs(panel, [c for c in cols if c not in m4_inputs.DROPPED])
