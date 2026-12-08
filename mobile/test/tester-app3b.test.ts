@@ -71,18 +71,38 @@ test("a late REJECTION after sign-out is discarded too", async () => {
   assert.equal(h.loader.state.model, null);
 });
 
-test("re-opening the same tab while busy supersedes: only the newest answer is shown, whatever order they arrive in", async () => {
+test("pressing the current tab while it loads sends nothing, and its one answer is still shown (LEAD decision, round 1)", async () => {
   const h = loaderHarness();
   h.loader.show("signals");
   h.loader.show("signals");
-  assert.equal(h.pending.length, 2);
-  h.pending[1]!.resolve({ kind: "unavailable", detail: "x" });
-  await tick();
-  const shown = h.loader.state.model;
+  assert.equal(h.pending.length, 1);
   h.pending[0]!.resolve(OK_SIGNALS);
   await tick();
+  assert.equal(h.loader.state.model?.kind, "signals");
+});
+
+test("another tab while busy, then back to the first: only the newest answer is shown, whatever order they arrive in", async () => {
+  const h = loaderHarness();
+  h.loader.show("summary");
+  h.loader.show("signals");
+  h.loader.show("summary");                                       // not the current tab any more (signals is): a third request
+  assert.deepEqual(h.pending.map((p) => p.page), ["summary", "signals", "summary"]);
+  h.pending[2]!.resolve({ kind: "unavailable", detail: "x" });
+  await tick();
+  const shown = h.loader.state.model;
+  h.pending[1]!.resolve(OK_SIGNALS);
+  h.pending[0]!.resolve(OK_SUMMARY);
+  await tick();
   assert.equal(h.loader.state.model, shown);
-  assert.equal(h.loader.state.model?.kind, "message");
+  assert.deepEqual([h.loader.state.page, h.loader.state.model?.kind], ["summary", "message"]);
+});
+
+test("after a drop the current tab is no longer busy: pressing it loads again", async () => {
+  const h = loaderHarness();
+  h.loader.show("watchlist");
+  h.loader.drop();
+  h.loader.show("watchlist");
+  assert.equal(h.pending.length, 2);
 });
 
 test("after sign-out nothing is sent and nothing changes: show, refresh, reload and drop are all inert", async () => {
@@ -208,6 +228,13 @@ test("guard + loader: back within 5 minutes keeps the numbers and sends nothing"
 });
 
 // ------------------------------------------------------------------------------------------------------------------ App.tsx
+test("launch: after the listener is attached the current AppState is applied once more (no stuck cover)", () => {
+  const src = readFileSync(join(APP, "App.tsx"), "utf8");
+  const listen = src.indexOf('AppState.addEventListener("change"');
+  const reapply = src.indexOf("guard.onAppState(AppState.currentState)");
+  assert.ok(listen > 0 && reapply > listen, "the current state must be re-applied after addEventListener");
+});
+
 test("sign-out disposes the loader BEFORE the token is deleted", () => {
   const src = readFileSync(join(APP, "App.tsx"), "utf8");
   const fn = src.slice(src.indexOf("async function doSignOut"));
