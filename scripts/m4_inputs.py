@@ -69,8 +69,8 @@ def tiesafe_indicators(ohlcv: pd.DataFrame) -> pd.DataFrame:
 
     The formulas, windows and warm-ups of signals.indicators.compute_indicators (unchanged there: M3, Postgres and the paper log use it),
     with two tie rules so that a value never depends on floating-point rounding, and so never on the scale of the adjusted price:
-    - ADX: a day with |up_move - down_move| <= TIE_REL x |previous close| is a tie, and both directional movements are 0 (what the
-      formula already gives for an exact tie).
+    - ADX: a day with |up_move - down_move| <= TIE_REL x max(|high|, |previous high|) is a tie, and both directional movements are 0
+      (what the formula already gives for an exact tie). The two highs exist whenever up_move does; the previous close may not.
     - Bollinger: a window whose 20-day max minus min of the close is <= TIE_REL x close is flat, and the position is NaN (what the
       formula intends for a zero band width). Found from the closes, never from the band width, whose rounding noise can exceed the rule.
     Causal: row t reads rows <= t."""
@@ -95,7 +95,7 @@ def tiesafe_indicators(ohlcv: pd.DataFrame) -> pd.DataFrame:
     true_range = pd.concat([high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1).max(axis=1)
     up_move = high.diff()
     down_move = -low.diff()
-    tie = ((up_move - down_move).abs() <= TIE_REL * prev_close.abs()).to_numpy()
+    tie = ((up_move - down_move).abs() <= TIE_REL * np.fmax(high.abs(), high.shift(1).abs())).to_numpy()
     plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0) & ~tie, up_move, 0.0), index=df.index)
     minus_dm = pd.Series(np.where((down_move > up_move) & (down_move > 0) & ~tie, down_move, 0.0), index=df.index)
     atr_for_di = true_range.ewm(alpha=1 / 14, min_periods=14, adjust=False).mean().replace(0, np.nan)
