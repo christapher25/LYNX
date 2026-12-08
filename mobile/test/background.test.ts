@@ -64,12 +64,24 @@ test("the timer drops the data at 5 minutes; return reloads once", () => {
   assert.deepEqual(h.log, ["cover", "drop", "uncover", "reload"]);
 });
 
-test("the platform never ran the timer: the drop still happens on return, before the reload", () => {
+test("the platform never ran the timer: the drop still happens on return, before the cover is lifted and before the reload", () => {
   const h = harness();
   h.guard.onAppState("background");
   h.advance(DROP_AFTER_MS + 60_000, false);
   h.guard.onAppState("active");
-  assert.deepEqual(h.log, ["cover", "uncover", "drop", "reload"]);
+  assert.deepEqual(h.log, ["cover", "drop", "uncover", "reload"]);
+});
+
+test("Round 1: on return after 5 minutes the old data is never uncovered (drop comes before uncover)", () => {
+  for (const runTimers of [true, false]) {
+    const h = harness();
+    h.guard.onAppState("inactive");
+    h.advance(DROP_AFTER_MS, runTimers);
+    h.guard.onAppState("active");
+    const drop = h.log.indexOf("drop");
+    const uncover = h.log.indexOf("uncover");
+    assert.ok(drop >= 0 && uncover > drop, `${runTimers}: ${h.log.join(",")}`);
+  }
 });
 
 test("time is counted from leaving active, through inactive and background", () => {

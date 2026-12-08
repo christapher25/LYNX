@@ -142,6 +142,10 @@ test("App covers the content when not active and drops the data after 5 minutes 
   const src = read(join(APP, "App.tsx"));
   assert.match(src, /AppState\.addEventListener\("change"/);
   assert.match(src, /new BackgroundGuard\(/);
+  // Round 1: a change to "active" before the listener is attached sends no event, so the state is read again right after attaching.
+  const attach = src.indexOf('AppState.addEventListener("change"');
+  const recheck = src.indexOf("guard.onAppState(AppState.currentState)");
+  assert.ok(attach >= 0 && recheck > attach, "AppState.currentState is applied again after the listener is attached");
   assert.match(src, /accessibilityLabel="LYNX is hidden while the app is in the background"/);
   assert.match(src, /\{covered \?/);
 });
