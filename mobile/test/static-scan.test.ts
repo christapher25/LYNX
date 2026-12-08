@@ -123,3 +123,69 @@ test(".gitignore keeps build output, native folders and .env files out", () => {
   const lines = read(join(APP, ".gitignore")).split(/\r?\n/);
   for (const l of ["node_modules/", ".expo/", "dist/", "android/", "ios/", ".env*"]) assert.ok(lines.includes(l), l);
 });
+
+// ---------------------------------------------------------------------------------------------------------------- APP-3b
+test("no polling: no interval timer anywhere in the app source", () => {
+  assert.doesNotMatch(sourceFiles().map(read).join("\n"), /setInterval/);
+});
+
+test("every data screen has pull to refresh and a labelled Refresh button, wired to the one-at-a-time loader", () => {
+  const src = read(join(APP, "components", "DataScreen.tsx"));
+  assert.match(src, /<RefreshControl/);
+  assert.match(src, /label="Refresh"/);
+  assert.match(src, /new PageLoader\(/);
+  assert.match(src, /loader\.dispose\(\)/);
+  assert.doesNotMatch(src, /callApi\(/);                       // requests go through the loader only
+});
+
+test("App covers the content when not active and drops the data after 5 minutes away", () => {
+  const src = read(join(APP, "App.tsx"));
+  assert.match(src, /AppState\.addEventListener\("change"/);
+  assert.match(src, /new BackgroundGuard\(/);
+  assert.match(src, /accessibilityLabel="LYNX is hidden while the app is in the background"/);
+  assert.match(src, /\{covered \?/);
+});
+
+test("touch targets are at least 48 dp", () => {
+  const styles = read(join(APP, "components", "styles.ts"));
+  for (const name of ["button", "input", "tab"]) {
+    const m = styles.match(new RegExp(`\b${name}: \{([^}]*)\}`));
+    assert.ok(m, name);
+    assert.match(m![1]!, /minHeight: 48\b/, name);
+    if (name !== "input") assert.match(m![1]!, /minWidth: 48\b/, name);
+  }
+  assert.doesNotMatch(styles, /minHeight: 44/);
+});
+
+test("text is never cut off or kept from scaling at large sizes", () => {
+  const all = sourceFiles().filter((f) => /\.(tsx|ts)$/.test(f)).map(read).join("\n");
+  assert.doesNotMatch(all, /numberOfLines|ellipsizeMode|allowFontScaling=\{false\}|maxFontSizeMultiplier|adjustsFontSizeToFit/);
+  const styles = read(join(APP, "components", "styles.ts"));
+  assert.doesNotMatch(styles, /\b(height|maxHeight|width|maxWidth): \d/);   // min sizes only, never a fixed box
+});
+
+test("errors and state changes are announced; busy and selected states are exposed", () => {
+  const parts = read(join(APP, "components", "Parts.tsx"));
+  assert.match(parts, /accessibilityLiveRegion="assertive"/);
+  assert.match(parts, /announceForAccessibility/);
+  const screen = read(join(APP, "components", "DataScreen.tsx"));
+  assert.match(screen, /accessibilityState=\{\{ busy: state\.busy \}\}/);
+  assert.match(screen, /accessibilityState=\{\{ selected: state\.page === name \}\}/);
+  const signIn = read(join(APP, "components", "SignInScreen.tsx"));
+  assert.match(signIn, /accessibilityLiveRegion="assertive"/);
+});
+
+test("package.json has the iOS bundle script through the telemetry-off wrapper", () => {
+  const pkg = JSON.parse(read(join(APP, "package.json")));
+  assert.match(pkg.scripts["export:ios"], /run-expo\.mjs export --platform ios/);
+});
+
+test("DEVICE_CHECK.md covers every item with invented values only", () => {
+  const doc = read(join(APP, "DEVICE_CHECK.md"));
+  for (const must of ["Install", "Sign in", "Lite", "Pro", "Max", "401", "403", "503", "network", "Paste", "Large text", "screen reader",
+    "Sign out", "background", "Refresh"]) {
+    assert.ok(doc.toLowerCase().includes(must.toLowerCase()), must);
+  }
+  assert.match(doc, /example\.org/);
+  assert.doesNotMatch(doc, /https?:\/\/(?!lynx\.example\.org)/);
+});
