@@ -266,8 +266,9 @@ def test_truncating_data_and_calendar_after_d_changes_nothing():
 def test_m4_feature_list_is_the_m3_list_without_fut_oi():
     m3 = [*run_baselines.CAND_FEATURES, *[c for b in run_baselines.FEATURE_BLOCKS for c in BLOCK_SPECS[b].value_columns],
           *run_baselines.INDICATOR_FEATURES]
-    assert len(m4_inputs.M4_FEATURES) == 39 and "fut_oi" not in m4_inputs.M4_FEATURES
-    assert m4_inputs.M4_FEATURES == [c for c in m3 if c != "fut_oi"]
+    # R22-2 (owner, 2026-12-08): macd_delta and obv_trend left too (price / volume units): 37 inputs
+    assert len(m4_inputs.M4_FEATURES) == 37 and "fut_oi" not in m4_inputs.M4_FEATURES
+    assert m4_inputs.M4_FEATURES == [c for c in m3 if c not in ("fut_oi", "macd_delta", "obv_trend")]
     for c in ("fut_oi_chg_1d", "fut_oi_chg_5d", "fut_oi_ratio_20d", "fut_roll_next_share", "fut_days_to_expiry", "opt_pcr_oi"):
         assert c in m4_inputs.M4_FEATURES
 
