@@ -142,6 +142,10 @@ test("App covers the content when not active and drops the data after 5 minutes 
   const src = read(join(APP, "App.tsx"));
   assert.match(src, /AppState\.addEventListener\("change"/);
   assert.match(src, /new BackgroundGuard\(/);
+  // Round 1: a change to "active" before the listener is attached sends no event, so the state is read again right after attaching.
+  const attach = src.indexOf('AppState.addEventListener("change"');
+  const recheck = src.indexOf("guard.onAppState(AppState.currentState)");
+  assert.ok(attach >= 0 && recheck > attach, "AppState.currentState is applied again after the listener is attached");
   assert.match(src, /accessibilityLabel="LYNX is hidden while the app is in the background"/);
   assert.match(src, /\{covered \?/);
 });
@@ -182,6 +186,7 @@ test("package.json has the iOS bundle script through the telemetry-off wrapper",
 
 test("DEVICE_CHECK.md covers every item with invented values only", () => {
   const doc = read(join(APP, "DEVICE_CHECK.md"));
+  assert.match(doc, /First launch: content is visible without switching apps\./);
   for (const must of ["Install", "Sign in", "Lite", "Pro", "Max", "401", "403", "503", "network", "Paste", "Large text", "screen reader",
     "Sign out", "background", "Refresh"]) {
     assert.ok(doc.toLowerCase().includes(must.toLowerCase()), must);

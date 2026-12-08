@@ -1,5 +1,7 @@
-// The data screen's request state, without React. One request at a time: a refresh while one is running is refused. A tab change
-// starts a new request that supersedes the running one. An answer is shown only if it belongs to the newest request and the loader is
+// The data screen's request state, without React. One request at a time: a refresh while one is running is refused, and pressing
+// the current tab while it is loading does nothing (no second request). Another tab may still be opened while a request runs: it
+// starts a new request that supersedes the running one, whose answer is then discarded (not aborted: the request still completes on
+// the network, its answer is never shown). An answer is shown only if it belongs to the newest request and the loader is
 // still live: answers that arrive after sign-out (dispose), a tab change, a background drop or a newer request are discarded. Every
 // request first clears the old numbers, and every answer (a failure included) replaces them, so old numbers never look current.
 import { type ApiState, ENDPOINTS, callApi } from "./client.ts";
@@ -52,9 +54,10 @@ export class PageLoader {
       });
   }
 
-  /** Opens a tab (or the same tab again): always a new request; a running one is superseded. */
+  /** Opens a tab. The current tab while it is loading: nothing. Any other case: a new request; a running one is superseded. */
   show(page: PageName): void {
-    if (this.#live) this.#start(page);
+    if (!this.#live || (page === this.#state.page && this.#state.busy)) return;
+    this.#start(page);
   }
 
   /** Refresh the current tab. False (nothing sent) while a request is running or after sign-out. */

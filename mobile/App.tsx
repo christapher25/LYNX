@@ -43,6 +43,8 @@ export default function App() {
       { cover: setCovered, drop: () => loaderRef.current?.drop(), reload: () => void loaderRef.current?.reload() },
     );
     const sub = AppState.addEventListener("change", (next) => guard.onAppState(next));
+    // A change between the first render and this line sent no event: apply the state as it is now (APP-3b round 1).
+    if (typeof AppState.currentState === "string" && AppState.currentState !== "unknown") guard.onAppState(AppState.currentState);
     return () => {
       sub.remove();
       guard.dispose();

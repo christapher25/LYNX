@@ -50,8 +50,8 @@ export class BackgroundGuard {
       return;
     }
     this.#clearTimer();
+    if (this.#since !== null && this.now() - this.#since >= DROP_AFTER_MS) this.#drop();   // before the cover is lifted
     this.actions.cover(false);
-    if (this.#since !== null && this.now() - this.#since >= DROP_AFTER_MS) this.#drop();
     if (this.#dropped) this.actions.reload();
     this.#since = null;
     this.#dropped = false;

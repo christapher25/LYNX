@@ -9,6 +9,7 @@ Example address: `https://lynx.example.org` · example tokens: `lite-EXAMPLE-000
 - [ ] Install the development or release build on Android and on iOS.
 - [ ] Android: Settings > Apps > LYNX > Permissions lists no permission (INTERNET is not shown there).
 - [ ] The app opens on the sign-in screen, which says LYNX is informational only, not investment advice, and never places trades.
+- [ ] First launch: content is visible without switching apps.
 
 ## 2. Sign in
 - [ ] Release build: an address beginning with plain http (not https) is refused; `https://lynx.example.org`-style addresses are accepted.
@@ -35,6 +36,7 @@ Example address: `https://lynx.example.org` · example tokens: `lite-EXAMPLE-000
 ## 5. Refresh
 - [ ] Pull down on each tab: the spinner shows and the numbers are loaded again.
 - [ ] The Refresh button does the same, and is greyed out while a request runs (one request at a time).
+- [ ] Pressing the tab that is already loading does nothing; pressing another tab opens it, and the first tab's answer is not shown.
 - [ ] Refresh in flight mode: the network message replaces the old numbers.
 - [ ] Nothing reloads on its own while the app is open (no polling).
 
