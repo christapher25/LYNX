@@ -841,8 +841,8 @@ class DerivedChecker:
             if bad:
                 what = "snapshot" if side == "d" else "current"
                 return False, f"({side}) column(s) {bad} rebuilt from raw inputs do not equal the {what} digest"
-        return True, (f"factor-derived column(s) {changed} reproduced exactly from raw inputs without and with the post-cutoff "
-                      f"action(s) removed: {desc}")
+        return True, (f"factor-derived column(s) {changed} reproduced exactly from raw inputs, both without and with "
+                      f"the post-cutoff action(s): {desc}")
 
 
 def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, expected: dict | None = None,
