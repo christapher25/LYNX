@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "LYNX",
+    "slug": "lynx-mobile",
+    "version": "0.1.0",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "platforms": ["android", "ios"],
+    "android": {
+      "package": "org.lynx.mobile",
+      "allowBackup": false,
+      "permissions": ["android.permission.INTERNET"],
+      "blockedPermissions": [
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "org.lynx.mobile",
+      "supportsTablet": true
+    },
+    "plugins": [["expo-secure-store", { "configureAndroidBackup": false, "faceIDPermission": false }]],
+    "updates": { "enabled": false },
+    "extra": {}
+  }
+}
