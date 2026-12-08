@@ -5,7 +5,7 @@ import { ScrollView, Text, TextInput, View } from "react-native";
 
 import { type Session, signIn } from "../lib/session.ts";
 import { deviceStore } from "../lib/secureStore.ts";
-import { Button } from "./Parts.tsx";
+import { Button, useAnnounce } from "./Parts.tsx";
 import { type Palette, s } from "./styles.ts";
 
 export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palette; dev: boolean; notice: string | null; onSignedIn: (x: Session) => void }) {
@@ -24,6 +24,7 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
     else setError(r.text);
   }
 
+  useAnnounce(error);
   const inputStyle = [s.input, { borderColor: c.border, color: c.fg, backgroundColor: c.card }];
   return (
     <ScrollView style={[s.screen, { backgroundColor: c.bg }]} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
@@ -38,8 +39,8 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
       <Text style={[s.body, { color: c.fg }]}>
         This app only shows what the LYNX API returns: a summary, the published signals and a watchlist, depending on your plan.
       </Text>
-      {notice ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert">{notice}</Text> : null}
-      {error ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert">{error}</Text> : null}
+      {notice ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert" accessibilityLiveRegion="polite">{notice}</Text> : null}
+      {error ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text> : null}
       <View style={{ gap: 6 }}>
         <Text style={[s.body, { color: c.fg }]} nativeID="addressLabel">LYNX API address</Text>
         <TextInput

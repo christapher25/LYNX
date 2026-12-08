@@ -7,6 +7,7 @@
   "scripts": {
     "start": "node scripts/run-expo.mjs start --localhost",
     "export:android": "node scripts/run-expo.mjs export --platform android --output-dir dist",
+    "export:ios": "node scripts/run-expo.mjs export --platform ios --output-dir dist-ios",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test --test-reporter=spec \"test/**/*.test.ts\""
   },

@@ -1,7 +1,7 @@
 // Building blocks for the three data screens. Everything is shown exactly as the API sent it, in the API's sequence; every card, row
 // and the summary carry their disclaimer in full.
-import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { type ReactNode, useEffect } from "react";
+import { AccessibilityInfo, Pressable, Text, View } from "react-native";
 
 import type { FullMeta, Meta, PageModel, SignalView, SummaryView, WatchRowView } from "../lib/views.ts";
 import { type Palette, s } from "./styles.ts";
@@ -37,9 +37,17 @@ export function Disclaimer({ text, c }: P & { text: string }) {
   return <Text style={[s.disclaimer, { color: c.muted }]} accessibilityLabel={`Disclaimer: ${text}`}>{text}</Text>;
 }
 
+/** Says the text aloud on a screen reader when it appears (iOS has no live regions; Android also gets accessibilityLiveRegion). */
+export function useAnnounce(text: string | null): void {
+  useEffect(() => {
+    if (text) AccessibilityInfo.announceForAccessibility(text);
+  }, [text]);
+}
+
 export function MessageBlock({ model, c, onSignInAgain }: P & { model: Extract<PageModel, { kind: "message" }>; onSignInAgain: () => void }) {
+  useAnnounce(`${model.title}. ${model.text}`);
   return (
-    <View style={[s.card, { borderColor: c.border, backgroundColor: c.card }]} accessibilityRole="alert">
+    <View style={[s.card, { borderColor: c.border, backgroundColor: c.card }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">
       <Text style={[s.h2, { color: c.fg }]} accessibilityRole="header">{model.title}</Text>
       <Text style={[s.body, { color: c.fg }]}>{model.text}</Text>
       {model.signInAgain ? <Button c={c} label="Sign in again" hint="Signs out and opens the sign-in screen" onPress={onSignInAgain} /> : null}
@@ -50,7 +58,7 @@ export function MessageBlock({ model, c, onSignInAgain }: P & { model: Extract<P
 export function StaleBanner({ stale, decisionDate, c }: P & { stale: boolean; decisionDate: string }) {
   if (!stale) return null;
   return (
-    <View style={[s.banner, { backgroundColor: c.warn }]} accessibilityRole="alert">
+    <View style={[s.banner, { backgroundColor: c.warn }]} accessibilityRole="alert" accessibilityLiveRegion="polite">
       <Text style={[s.body, { color: c.fg }]}>
         These signals are stale: they are from the decision date {decisionDate} and have not been updated since.
       </Text>

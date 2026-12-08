@@ -149,7 +149,7 @@ test("App covers the content when not active and drops the data after 5 minutes 
 test("touch targets are at least 48 dp", () => {
   const styles = read(join(APP, "components", "styles.ts"));
   for (const name of ["button", "input", "tab"]) {
-    const m = styles.match(new RegExp(`\b${name}: \{([^}]*)\}`));
+    const m = styles.match(new RegExp(String.raw`\b${name}: \{([^}]*)\}`));
     assert.ok(m, name);
     assert.match(m![1]!, /minHeight: 48\b/, name);
     if (name !== "input") assert.match(m![1]!, /minWidth: 48\b/, name);

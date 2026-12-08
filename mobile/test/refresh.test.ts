@@ -94,7 +94,7 @@ test("a tab change supersedes the running request: the old page's answer is disc
   assert.equal(h.loader.state.busy, true);
   h.pending[1]!.resolve(OK_SIGNALS);
   await tick();
-  assert.equal(h.loader.state.model?.kind, "signals");
+  assert.equal((h.loader.state as ScreenState).model?.kind, "signals");
 });
 
 test("an older answer arriving after a newer one is discarded", async () => {
