@@ -1,0 +1,24 @@
+{
+  "name": "lynx-mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LYNX mobile app, first slice: shows what the LYNX API returns. No decision logic, no trading.",
+  "main": "index.ts",
+  "scripts": {
+    "start": "node scripts/run-expo.mjs start --localhost",
+    "export:android": "node scripts/run-expo.mjs export --platform android --output-dir dist",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-reporter=spec \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "expo": "58.1.1",
+    "expo-secure-store": "58.0.3",
+    "react": "19.3.0",
+    "react-native": "0.88.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "typescript": "7.0.2"
+  }
+}
