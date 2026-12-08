@@ -119,15 +119,15 @@ def test_c2_is_the_mean_of_the_runs_not_the_pooled_fdr():
 
 
 def test_c3_is_the_mean_over_runs_of_each_year_and_the_worst_year_mean_is_only_reported():
-    # run r's bad year is 2016 + r at 0.6; every other year 0.3. Each year's mean (0.6 + 4 x 0.3) / 5 = 0.36 passes; the mean of the runs'
-    # own worst years is 0.6, which would fail if judged.
+    # run r's bad year is 2016 + r at 0.6; every other year 0.2. Each year's mean (0.6 + 4 x 0.2) / 5 = 0.28 passes; the mean of the runs'
+    # own worst years is 0.6, which would fail if judged. Each run's own FDR is 14 / 50 = 0.28.
     runs = []
     for r in range(5):
-        years = {y: (6 if y == 2016 + r else 3, 10) for y in range(2016, 2021)}
+        years = {y: (6 if y == 2016 + r else 2, 10) for y in range(2016, 2021)}
         runs.append(run_(years=years, n=50))
     g = m4.seed_mean_go(runs, invariants_passed=True)
     assert g["c3"] is True
-    assert g["c3_year_means"] == {y: pytest.approx(0.36) for y in range(2016, 2021)}
+    assert g["c3_year_means"] == {y: pytest.approx(0.28) for y in range(2016, 2021)}
     assert g["worst_year_mean_reported"] == pytest.approx(0.6)
     assert g["spread"]["c3"]["passes"] == 0                          # no run passes on its own worst year
     assert g["status"] == "GO"
@@ -190,7 +190,7 @@ def test_c2_c3_c4_mean_rounding_tolerance_but_none_on_c5():
     assert np.mean(years) > 0.5
     runs = [m4.RunSummary(**{**r._asdict(), "fdr_by_year": {2017: v}}) for r, v in zip(five(), years)]
     assert m4.seed_mean_go(runs, invariants_passed=True)["c3"] is True
-    pubs = [0.3, 0.55, 0.05, 0.05, 0.05]
+    pubs = [0.132, 0.173, 0.157, 0.41, 0.128]
     assert np.mean(pubs) < 0.2
     runs = [m4.RunSummary(**{**r._asdict(), "publication_rate": v}) for r, v in zip(five(), pubs)]
     assert m4.seed_mean_go(runs, invariants_passed=True)["c4"] is True
@@ -227,9 +227,9 @@ def test_spread_values_min_max_std_and_passes():
 
 # ---------------------------------------------------------------------------------------------------------------- run summary from logs
 def _log(weeks, y, published=True, status="FILLED"):
-    rows = [dict(decision_date=w, symbol=f"S{i}", published=published, fill_status=status, y_net=v)
-            for w, vals in zip(weeks, y) for i, v in enumerate(vals)]
-    return pd.DataFrame(rows, columns=["decision_date", "symbol", "published", "fill_status", "y_net"])
+    rows = [dict(decision_date=w, symbol=f"S{i}", published=published, fill_status=status, y_net=v, entry_date=w + pd.Timedelta(days=3),
+                 label_end_date=w + pd.Timedelta(days=28)) for w, vals in zip(weeks, y) for i, v in enumerate(vals)]
+    return pd.DataFrame(rows, columns=["decision_date", "symbol", "published", "fill_status", "y_net", "entry_date", "label_end_date"])
 
 
 WEEKS = pd.date_range("2016-01-08", periods=120, freq="W-FRI")
@@ -292,6 +292,8 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PROCESSED_DATA_DIR", root)
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
     saved = (run_m1b.M1B_DIR, run_m1b.M1_DIR, run_m1.M1_DIR)
+    days = pd.bdate_range("2015-12-01", "2018-12-31")                  # a synthetic Nifty 50: no real data is read by a unit test
+    monkeypatch.setattr(run_m4, "_nifty", lambda mechanics: pd.Series(10000 + np.arange(len(days)) * 1.5, index=days, name="close"))
     yield root
     run_m1b.M1B_DIR, run_m1b.M1_DIR, run_m1.M1_DIR = saved
 
@@ -365,7 +367,7 @@ def test_tuning_reads_nothing_outside_fold_0s_inner_split(tree, monkeypatch):
 
     def labels(cands, h, s):
         seen["labels"] = cands["decision_date"].max()
-        return cands.assign(y_net=0.01, label_end_date=cands["decision_date"], fill_status="FILLED")
+        return cands.assign(y_net=0.01, label_end_date=cands["decision_date"], fill_status="FILLED", cost_impact=0.0)
 
     def features(df, s, mechanics=False):
         seen["features"] = df["decision_date"].max()
@@ -403,7 +405,7 @@ def _score_world(tree, monkeypatch):
     monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, {**bl.B1_PARAMS, "depth": 4, "learning_rate": 0.08, "l2_leaf_reg": 3.0})
     monkeypatch.setattr(run_m4, "_sessions", lambda: sessions)
     monkeypatch.setattr(run_m4, "_candidates", lambda s, mechanics=False: _toy_cands(s))
-    monkeypatch.setattr(run_m4, "_labels", lambda c, h, s: c.assign(y_net=0.01, label_end_date=c["decision_date"], fill_status="FILLED"))
+    monkeypatch.setattr(run_m4, "_labels", lambda c, h, s: c.assign(y_net=0.01, label_end_date=c["decision_date"], fill_status="FILLED", cost_impact=0.0))
     monkeypatch.setattr(run_m4, "_features", lambda df, s, mechanics=False: (df[["decision_date", "symbol"]].assign(x=1.0), ["x"]))
     monkeypatch.setattr(run_m4, "write_coverage", lambda *a, **k: None)
 
@@ -448,6 +450,7 @@ def _write_cell(h, impact, r, first_judged, rng, weeks=WEEKS, shift=0.0):
         lg.assign(arm=arm).to_parquet(run_m4.log_path(h, impact, r, arm))
     run_m4.meta_path(h, impact, r).write_text(json.dumps(dict(
         horizon=h, impact=impact, run=r, seeds=list(m4.run_seeds(r)), scored_weeks=[d.date().isoformat() for d in weeks],
+        n_scored_weeks=len(weeks),
         first_scored_week=weeks[0].date().isoformat(), first_judged_week=first_judged.date().isoformat(), counts={}, judged_counts={},
         fill_status={}, n_unscored_candidates=0, n_nan_score_candidates=0)))
 
