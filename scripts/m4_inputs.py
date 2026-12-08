@@ -5,7 +5,8 @@ the M3 cache keys depend on them).
 
 Each block feature is the block's latest row released by the decision time (pitstore.latest.select_latest: availability from the block's
 own spec, no blanket shift, a NaN inside the row stays NaN, a row more than MAX_AGE_SESSIONS sessions old is absent). The candidate
-features and the Stage 9 indicators are as in M3. The raw fut_oi level is left out: 39 inputs. The builder refuses a panel in which any
+features and the Stage 9 indicators are as in M3. Left out (DROPPED, each with its reason): the raw fut_oi level, macd_delta and
+obv_trend, whose values are in price or volume units: 37 inputs. The builder refuses a panel in which any
 input is missing or has no non-missing value at all; constant columns and columns empty inside a fold's training window are reported by
 coverage_report, not refused.
 """
@@ -22,9 +23,15 @@ from pitstore.store import BLOCK_SPECS, default_loader
 from scripts import run_baselines
 
 M4_BLOCKS = run_baselines.FEATURE_BLOCKS
-DROPPED = ("fut_oi",)            # owner order J: the raw level carries later corporate actions into past rows
+# Inputs in price or volume units: a later split or bonus rescales every past value through the backward adjustment, a trace of the future.
+DROPPED = {
+    "fut_oi": "raw open interest x ADJ_VOLUME/VOLUME (owner order J, R22-1)",
+    "macd_delta": "EMA12 - EMA26 - signal of the adjusted close: price units (owner, 2026-12-08, R22-2)",
+    "obv_trend": "5-day slope of cumulative adjusted volume: volume units (owner, 2026-12-08, R22-2)",
+}
 BLOCK_COLUMNS = [c for b in M4_BLOCKS for c in BLOCK_SPECS[b].value_columns if c not in DROPPED]
-M4_FEATURES = [*run_baselines.CAND_FEATURES, *BLOCK_COLUMNS, *run_baselines.INDICATOR_FEATURES]
+INDICATOR_COLUMNS = [c for c in run_baselines.INDICATOR_FEATURES if c not in DROPPED]
+M4_FEATURES = [*run_baselines.CAND_FEATURES, *BLOCK_COLUMNS, *INDICATOR_COLUMNS]     # 37; tests/test_R22-2_m4_scale.py proves each scale-free
 BEFORE_NIGHTLY_RUN = False       # the decision follows the decision date's 19:00 IST run, as in M3
 
 
@@ -52,7 +59,7 @@ def check_inputs(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES) -> None
     """Refuse, naming the columns: a raw fut_oi in the list, a missing column, or a column with no non-missing value over the panel."""
     bad_list = [c for c in cols if c in DROPPED]
     if bad_list:
-        raise ValueError(f"M4 inputs must not contain {bad_list} (owner order J)")
+        raise ValueError(f"M4 inputs must not contain {bad_list}: {[DROPPED[c] for c in bad_list]}")
     missing = [c for c in cols if c not in panel.columns]
     if missing:
         raise ValueError(f"M4 inputs missing from the panel: {missing}")
@@ -83,7 +90,7 @@ def coverage_report(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES, wind
 
 def build_m4_inputs(df: pd.DataFrame, sessions: Sequence, *, loader: Callable | None = None,
                     indicators: Callable | None = None) -> tuple[pd.DataFrame, list]:
-    """(decision_date, symbol, <39 inputs>, <block>_age_sessions) for every candidate row of `df` (decision_date, symbol and the
+    """(decision_date, symbol, <37 inputs>, <block>_age_sessions) for every candidate row of `df` (decision_date, symbol and the
     candidate features). Refuses an all-empty or missing input (check_inputs)."""
     load = loader or full_loader()
     ind_fn = indicators or run_baselines.indicator_panel
@@ -119,7 +126,7 @@ def build_m4_inputs(df: pd.DataFrame, sessions: Sequence, *, loader: Callable | 
     panel["decision_date"] = pd.to_datetime(panel["decision_date"])
     panel = panel.merge(blocks, on=["decision_date", "symbol"], how="left", validate="one_to_one")
     ind = ind_fn(df[["decision_date", "symbol"]])
-    panel = panel.merge(ind[["decision_date", "symbol", *run_baselines.INDICATOR_FEATURES]], on=["decision_date", "symbol"], how="left",
+    panel = panel.merge(ind[["decision_date", "symbol", *INDICATOR_COLUMNS]], on=["decision_date", "symbol"], how="left",
                         validate="one_to_one")
     cols = list(M4_FEATURES)
     check_inputs(panel, cols)

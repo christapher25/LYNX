@@ -351,7 +351,7 @@ def test_1_the_m3_path_output_fails_the_same_check(monkeypatch):
     monkeypatch.setattr(run_baselines, "indicator_panel", _indicators)
     panel, cols = run_baselines.build_features(_cands(), SESSIONS)
     with pytest.raises(ValueError) as e:
-        m4_inputs.check_inputs(panel, [c for c in cols if c != "fut_oi"])
+        m4_inputs.check_inputs(panel, [c for c in cols if c not in m4_inputs.DROPPED])
     for c in ("delivery_pct", "delivery_qty_ratio_20d", "fut_oi_chg_1d", "opt_pcr_oi"):
         assert c in str(e.value)
     assert "price_band_pct" not in str(e.value)
