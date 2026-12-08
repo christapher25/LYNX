@@ -26,6 +26,8 @@ Usage
 -----
     python data/ingest_nsdl_fpi.py                    # resumable full backfill 1999-01 -> now
     python data/ingest_nsdl_fpi.py --refresh-months 3 # also re-fetch the last 3 months (revisions)
+    python -m data.ingest_nsdl_fpi --start 2026-10-01 --refresh-months 1 --refetch-start-month
+                                                      # data_refresh: start month + current month re-fetched, others skipped
 """
 
 from __future__ import annotations
@@ -320,8 +322,10 @@ def _months(start: date, end: date):
         month, year = (1, year + 1) if month == 12 else (month + 1, year)
 
 
-def run(start: date = FIRST_DAILY, end: date | None = None, refresh_months: int = 2, delay: float = 0.6) -> dict:
-    """Resumable monthly backfill. A month's file is skipped once written, except the newest `refresh_months`."""
+def run(start: date = FIRST_DAILY, end: date | None = None, refresh_months: int = 2, delay: float = 0.6,
+        refetch_start_month: bool = False) -> dict:
+    """Resumable monthly backfill. A month's file is skipped once written, except the newest `refresh_months` and, with
+    `refetch_start_month` (used by scripts/run_data_refresh.py, R20-11), the first month of the range."""
     today = end or date.today()
     logger = get_logger("nsdl_fpi", LOG_DIR)
     manifest = Manifest(MANIFEST_PATH)
@@ -335,7 +339,7 @@ def run(start: date = FIRST_DAILY, end: date | None = None, refresh_months: int 
     logger.info(f"nsdl_fpi: {len(months)} months {months[0]:%Y-%m} .. {months[-1]:%Y-%m}; refreshing from {refresh_from:%Y-%m}")
     for i, month in enumerate(months, 1):
         out = NSDL_FPI_DIR / f"{month:%Y-%m}.parquet"
-        if out.exists() and month < refresh_from:
+        if out.exists() and month < refresh_from and not (refetch_start_month and month == months[0]):
             counts["skipped"] += 1
             continue
         label = month.isoformat()
@@ -384,8 +388,11 @@ def main() -> None:
     ap.add_argument("--start", type=str, help="first month YYYY-MM-DD (default 1999-01-01)")
     ap.add_argument("--refresh-months", type=int, default=2, help="re-fetch this many newest months (revisions)")
     ap.add_argument("--delay", type=float, default=0.6)
+    ap.add_argument("--refetch-start-month", action="store_true",
+                    help="also re-fetch the --start month even when it is on disk (data_refresh uses this)")
     args = ap.parse_args()
-    run(start=date.fromisoformat(args.start) if args.start else FIRST_DAILY, refresh_months=args.refresh_months, delay=args.delay)
+    run(start=date.fromisoformat(args.start) if args.start else FIRST_DAILY, refresh_months=args.refresh_months, delay=args.delay,
+        refetch_start_month=args.refetch_start_month)
 
 
 if __name__ == "__main__":

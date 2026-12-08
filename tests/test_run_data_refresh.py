@@ -20,7 +20,7 @@ REPO_ROOT = Path(rdr.__file__).resolve().parent.parent
 
 STEP_ORDER = [
     "bhavcopy", "bhavdata", "fno_bhavcopy", "fno_ban", "sec_list",
-    "price_band_hits", "indices", "fii_dii", "announcements",
+    "price_band_hits", "indices", "fii_dii", "nsdl_fpi", "announcements",
 ]
 TODAY = date(2026, 11, 10)
 
@@ -100,7 +100,7 @@ def test_order_and_weekend_passes(fake):
     expected = []
     for name in STEP_ORDER:
         mod = "data.ingest_" + name
-        expected += [mod] if name in ("fii_dii", "announcements") else [mod, mod]
+        expected += [mod] if name in ("fii_dii", "nsdl_fpi", "announcements") else [mod, mod]
     assert modules(fake.calls) == expected
 
 
@@ -1115,3 +1115,221 @@ def test_r2010_the_manifest_and_chunks_are_never_edited(fake, sandbox, today12):
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files}
     run_ann()
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in files} == before
+
+
+# ================================================================================================ R20-11: NSDL FPI step
+NSDL = "nsdl_fpi"
+NSDL_FLAGS = ["--refresh-months", "1", "--refetch-start-month"]
+
+
+def nsdl_calls(f):
+    return [c for c in f.calls if c[2] == "data.ingest_nsdl_fpi"]
+
+
+def nsdl_month(sandbox, month, days):
+    """A monthly NSDL file whose DATE column holds `days` (the newest-on-disk value is read from inside the file)."""
+    import pandas as pd
+    pd.DataFrame({"DATE": pd.to_datetime(days), "ASSET": "Equity"}).to_parquet(sandbox / "data" / NSDL / f"{month}.parquet")
+
+
+def sessions(sandbox, *days):
+    for d in days:
+        (sandbox / "data" / "bhavcopy" / f"{d}.parquet").write_bytes(b"")
+
+
+def run_nsdl(*argv, level="WARNING"):
+    msgs, sink = capture(level)
+    try:
+        rc = rdr.main(["--only", NSDL, *argv])
+    finally:
+        logger.remove(sink)
+    return rc, "\n".join(msgs)
+
+
+def test_r2011_step_sits_after_fii_dii_and_before_announcements():
+    names = [s.name for s in rdr.STEPS]
+    assert names.index("fii_dii") + 1 == names.index(NSDL) == names.index("announcements") - 1
+
+
+def test_r2011_step_runs_before_the_downstream_chain(chain):
+    assert rdr.main(["--downstream", "--start", "2026-10-15"]) == 0
+    seq = chain.seq
+    nsdl_at = seq.index(("ingest", "data.ingest_nsdl_fpi"))
+    first_down = next(i for i, (k, _) in enumerate(seq) if k == "down")
+    assert nsdl_at < first_down
+
+
+def test_r2011_start_in_an_earlier_month_asks_from_the_first_of_that_month(fake):
+    assert rdr.main(["--only", NSDL, "--start", "2026-10-15"]) == 0
+    assert [c[3:] for c in nsdl_calls(fake)] == [["--start", "2026-10-01", *NSDL_FLAGS]]
+
+
+def test_r2011_start_in_the_current_month(fake):
+    assert rdr.main(["--only", NSDL, "--start", "2026-11-03"]) == 0
+    assert [c[3:] for c in nsdl_calls(fake)] == [["--start", "2026-11-01", *NSDL_FLAGS]]
+
+
+def test_r2011_start_across_a_year_end(fake, monkeypatch):
+    monkeypatch.setattr(rdr, "_today", lambda: date(2027, 1, 5))
+    assert rdr.main(["--only", NSDL, "--start", "2026-12-20"]) == 0
+    assert [c[3:] for c in nsdl_calls(fake)] == [["--start", "2026-12-01", *NSDL_FLAGS]]
+
+
+def test_r2011_days_range_is_turned_into_a_start_month(fake):
+    assert rdr.main(["--only", NSDL, "--days", "21"]) == 0           # 2026-11-10 minus 21 days = 2026-10-20
+    assert [c[3:] for c in nsdl_calls(fake)] == [["--start", "2026-10-01", *NSDL_FLAGS]]
+
+
+def test_r2011_no_weekend_pass_and_same_timeout(fake):
+    rdr.main(["--only", NSDL, "--start", "2026-11-03", "--step-timeout-hours", "0.5"])
+    assert len(nsdl_calls(fake)) == 1 and "--weekends" not in nsdl_calls(fake)[0]
+    assert fake.kwargs[0]["timeout"] == 1800
+
+
+def test_r2011_only_runs_just_the_nsdl_step(fake):
+    assert rdr.main(["--only", NSDL]) == 0
+    assert modules(fake.calls) == ["data.ingest_nsdl_fpi"]
+
+
+def test_r2011_child_failure_stops_the_chain_with_its_exit_code(monkeypatch, sandbox):
+    f = FakeRun(fail_on="data.ingest_nsdl_fpi", code=5)
+    monkeypatch.setattr(rdr.subprocess, "run", f)
+    nsdl_month(sandbox, "2026-11", ["2026-11-05"])
+    before = (sandbox / "data" / NSDL / "2026-11.parquet").read_bytes()
+    assert rdr.main([]) == 5
+    assert "data.ingest_announcements" not in modules(f.calls)
+    assert (sandbox / "data" / NSDL / "2026-11.parquet").read_bytes() == before
+
+
+def test_r2011_failed_month_in_the_manifest_fails_the_step_and_stops_the_chain(fake, sandbox):
+    write_manifest(sandbox, NSDL, [("2026-10-01", "failed")])
+    assert rdr.main(["--start", "2026-10-15"]) != 0                  # month key 10-01 precedes --start but is in range
+    assert "data.ingest_announcements" not in modules(fake.calls)
+
+
+def test_r2011_failed_current_month_is_not_excused_as_pending(fake, sandbox, monkeypatch):
+    monkeypatch.setattr(rdr, "_today", lambda: date(2026, 11, 1))
+    write_manifest(sandbox, NSDL, [("2026-11-01", "failed")])
+    assert rdr.main(["--only", NSDL, "--start", "2026-10-20"]) != 0
+
+
+def test_r2011_failed_month_before_the_start_month_is_ignored(fake, sandbox):
+    write_manifest(sandbox, NSDL, [("2026-09-01", "failed")])
+    assert rdr.main(["--only", NSDL, "--start", "2026-10-15"]) == 0
+
+
+def test_r2011_failed_then_ok_passes(fake, sandbox):
+    write_manifest(sandbox, NSDL, [("2026-11-01", "failed"), ("2026-11-01", "ok")])
+    assert rdr.main(["--only", NSDL, "--start", "2026-11-03"]) == 0
+
+
+WEEK = ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-09", "2026-11-10"]
+
+
+def test_r2011_newest_on_disk_is_the_newest_day_inside_the_newest_month(fake, sandbox):
+    nsdl_month(sandbox, "2026-10", ["2026-10-30"])
+    nsdl_month(sandbox, "2026-11", ["2026-11-02", "2026-11-05", "2026-11-03"])
+    assert rdr.nsdl_newest_day() == date(2026, 11, 5)
+    rc, text = run_nsdl("--start", "2026-11-03", level="INFO")
+    assert rc == 0 and "step nsdl_fpi: newest on disk 2026-11-05" in text
+
+
+def test_r2011_summary_newest_on_disk_carries_the_nsdl_day(sandbox):
+    nsdl_month(sandbox, "2026-11", ["2026-11-05"])
+    msgs, sink = capture("INFO")
+    try:
+        rdr._log_wrapup([], [], "", 0.0)
+    finally:
+        logger.remove(sink)
+    assert "'nsdl_fpi': '2026-11-05'" in "\n".join(msgs)
+
+
+def test_r2011_lag_of_three_sessions_passes_quietly(fake, sandbox):
+    sessions(sandbox, *WEEK)
+    nsdl_month(sandbox, "2026-11", ["2026-11-05"])                    # sessions after: 06, 09, 10 = 3
+    rc, text = run_nsdl("--start", "2026-11-03")
+    assert rc == 0 and "nsdl_fpi" not in text
+
+
+def test_r2011_lag_of_four_sessions_warns_but_passes(fake, sandbox):
+    sessions(sandbox, *WEEK)
+    nsdl_month(sandbox, "2026-11", ["2026-11-04"])                    # 05, 06, 09, 10 = 4
+    rc, text = run_nsdl("--start", "2026-11-03")
+    assert rc == 0
+    assert "step nsdl_fpi" in text and "4 session(s)" in text and "2026-11-04" in text
+
+
+def test_r2011_the_lag_limit_is_one_named_constant():
+    assert rdr.NSDL_MAX_LAG_SESSIONS == 3
+
+
+def test_r2011_no_nsdl_file_warns_but_passes(fake, sandbox):
+    sessions(sandbox, *WEEK)
+    rc, text = run_nsdl("--start", "2026-11-03")
+    assert rc == 0 and "step nsdl_fpi" in text
+
+
+def test_r2011_unreadable_newest_month_warns_but_passes(fake, sandbox):
+    (sandbox / "data" / NSDL / "2026-11.parquet").write_bytes(b"not parquet")
+    rc, text = run_nsdl("--start", "2026-11-03")
+    assert rc == 0 and "2026-11.parquet" in text
+
+
+# ---- R20-10 follow-up A: a range chunk whose END is today or later is ignored with a WARNING --------------------
+def test_r2011_followup_a_future_dated_chunk_is_ignored(fake, sandbox, today12):
+    chunk(sandbox, "2026-11-01", "2026-11-09")
+    chunk(sandbox, "2026-11-10", "2026-12-31")                        # stray future-dated file
+    msgs, sink = capture("WARNING")
+    try:
+        rc = rdr.main(["--only", ANN, "--start", "2026-11-09"])
+    finally:
+        logger.remove(sink)
+    assert rc == 0
+    assert [c[3:] for c in ann_calls(fake)] == [["--start", "2026-11-10"]]
+    assert any("announcements_2026-11-10_2026-12-31.parquet" in m for m in msgs)
+
+
+def test_r2011_followup_a_chunk_ending_today_is_ignored_too(fake, sandbox, today12):
+    chunk(sandbox, "2026-11-01", "2026-11-12")
+    rc, text = run_ann()
+    assert rc == 0 and [c[3:] for c in ann_calls(fake)] == [["--start", "2026-11-09"]]
+
+
+def test_r2011_followup_a_chunk_ending_yesterday_still_counts(fake, sandbox, today12):
+    chunk(sandbox, "2026-11-01", "2026-11-11")
+    rc, text = run_ann()
+    assert rc == 0 and ann_calls(fake) == []
+
+
+# ---- R20-10 follow-up B: --start in a hole before the newest chunk -------------------------------------------------
+def test_r2011_followup_b_hole_between_start_and_newest_chunk_is_named(fake, sandbox, today12):
+    chunk(sandbox, "2026-10-01", "2026-10-10")
+    chunk(sandbox, "2026-10-20", "2026-11-09")
+    msgs, sink = capture("WARNING")
+    try:
+        rc = rdr.main(["--only", ANN, "--start", "2026-10-05"])
+    finally:
+        logger.remove(sink)
+    assert rc == 0
+    assert [c[3:] for c in ann_calls(fake)] == [["--start", "2026-11-10"]]     # behaviour otherwise unchanged
+    text = "\n".join(msgs)
+    assert "2026-10-11..2026-10-19" in text and "not covered" in text
+
+
+def test_r2011_followup_b_start_before_every_chunk_names_each_hole(fake, sandbox, today12):
+    chunk(sandbox, "2026-10-01", "2026-10-10")
+    chunk(sandbox, "2026-10-20", "2026-11-09")
+    rc, text = run_ann(start="2026-09-25")
+    assert rc == 0
+    assert "2026-09-25..2026-09-30" in text and "2026-10-11..2026-10-19" in text
+
+
+def test_r2011_followup_b_no_hole_no_warning(fake, sandbox, today12):
+    chunk(sandbox, "2026-10-01", "2026-10-31")
+    chunk(sandbox, "2026-11-01", "2026-11-09")
+    msgs, sink = capture("WARNING")
+    try:
+        rc = rdr.main(["--only", ANN, "--start", "2026-10-05"])
+    finally:
+        logger.remove(sink)
+    assert rc == 0 and not any("not covered" in m for m in msgs)
