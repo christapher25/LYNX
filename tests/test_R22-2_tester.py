@@ -2,7 +2,6 @@
 bars, ties, flat stretches and odd scales. Synthetic bars only."""
 import numpy as np
 import pandas as pd
-import pytest
 
 from scripts import m4_inputs, run_baselines
 from signals.indicators import compute_indicators
@@ -100,9 +99,9 @@ def test_tiesafe_panel_takes_the_decision_dates_own_bar_like_indicator_panel():
     assert got.loc[("AAA", d.loc[299, "date"])].notna().all() and got.loc[("AAA", d.loc[302, "date"])].notna().all()
 
 
-@pytest.mark.xfail(strict=True, reason="R22-2 round 1 TESTER finding: the ADX tie rule is scaled by the PREVIOUS CLOSE; when that close is "
-                                       "missing, a tie falls back to the rounding-decided comparison and adx_14_tiesafe moves with k")
 def test_a_tie_on_a_day_whose_previous_close_is_missing_is_still_a_tie():
+    """R22-2 round 1 TESTER finding, fixed in round 2: the tie threshold is scaled by max(|high|, |previous high|), which exist whenever
+    up_move does, not by the previous close, which may be missing."""
     rng = np.random.default_rng(5)
     n = 200
     c = np.round((50 + np.cumsum(rng.normal(0, 0.5, n))) / TICK) * TICK
