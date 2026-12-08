@@ -186,6 +186,7 @@ test("package.json has the iOS bundle script through the telemetry-off wrapper",
 
 test("DEVICE_CHECK.md covers every item with invented values only", () => {
   const doc = read(join(APP, "DEVICE_CHECK.md"));
+  assert.match(doc, /First launch: content is visible without switching apps\./);
   for (const must of ["Install", "Sign in", "Lite", "Pro", "Max", "401", "403", "503", "network", "Paste", "Large text", "screen reader",
     "Sign out", "background", "Refresh"]) {
     assert.ok(doc.toLowerCase().includes(must.toLowerCase()), must);

@@ -100,12 +100,36 @@ test("a tab change supersedes the running request: the old page's answer is disc
 test("an older answer arriving after a newer one is discarded", async () => {
   const h = harness();
   h.loader.show("summary");
-  h.loader.show("summary");                                 // the same tab pressed again: a newer request
-  h.pending[1]!.resolve({ kind: "network" });
+  h.loader.show("signals");
+  h.loader.show("summary");                                 // back to summary: a newer summary request
+  h.pending[2]!.resolve({ kind: "network" });
   await tick();
-  h.pending[0]!.resolve(OK_SUMMARY);
+  h.pending[0]!.resolve(OK_SUMMARY);                        // the first summary answer arrives last
   await tick();
   assert.equal(h.loader.state.model?.kind, "message");
+});
+
+test("Round 1 (LEAD): pressing the current tab while it is loading sends nothing", async () => {
+  const h = harness();
+  h.loader.show("summary");
+  h.loader.show("summary");
+  assert.equal(h.pending.length, 1);
+  h.pending[0]!.resolve(OK_SUMMARY);
+  await tick();
+  assert.equal(h.loader.state.model?.kind, "summary");     // the one request's answer is shown
+  h.loader.show("summary");                                 // not busy any more: a new request
+  assert.equal(h.pending.length, 2);
+});
+
+test("Round 1 (LEAD): another tab may be opened while busy; the old answer is discarded", async () => {
+  const h = harness();
+  h.loader.show("summary");
+  h.loader.show("signals");
+  assert.equal(h.pending.length, 2);
+  h.pending[0]!.resolve(OK_SUMMARY);
+  await tick();
+  assert.equal(h.loader.state.model, null);
+  assert.equal(h.loader.state.page, "signals");
 });
 
 test("drop forgets the data and any running request; reload asks again", async () => {
