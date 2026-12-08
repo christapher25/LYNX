@@ -645,8 +645,7 @@ import os  # noqa: E402
 
 DOWNSTREAM_ORDER = ["corporate_actions", "adjust_prices", "universe", "delivery", "pledging", "circuits", "fno", "flows",
                     "breadth", "history_guard"]
-GUARD_ARGS = ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json",
-              "--expected-fills", "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json"]
+GUARD_ARGS = ["verify", "--skip-db", "--expected-fills", "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"]   # R20-14
 EXPECTED_CMDS = {                                          # step -> (module, args), exactly as the brief lists them
     "corporate_actions": ("data.ingest_corporate_actions", ["--refresh-from", "2026-10-01"]),
     "adjust_prices": ("data.adjust_prices", []),
