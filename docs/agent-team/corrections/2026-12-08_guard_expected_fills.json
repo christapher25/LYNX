@@ -1,0 +1,4 @@
+{"history_cutoff": "2026-09-29",
+ "fills": [{"dataset": "features_flows",
+            "dates": ["2026-09-28", "2026-09-29"],
+            "missing_values": {"fpi_equity_net_cr": null, "fpi_equity_net_5d_cr": null, "fpi_equity_net_20d_cr": null, "source_date": null, "is_missing_fii_flows": true}}]}
