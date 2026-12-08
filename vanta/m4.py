@@ -49,7 +49,13 @@ B1_M4_GRID = bl.B1_PARAM_GRID                   # the object itself: M3's grid, 
 # Tuned once per horizon by `python -m scripts.run_m4 --tune --horizon H` (fold 0's inner split only, M3 grid and rule, tuning seed 0, M4
 # inputs). PLACEHOLDERS (= the CatBoost template, which no grid entry equals) until LEAD copies data/processed/m4/b1m4_tuned_h{H}.json here
 # and commits it BEFORE the first --score. Never changed after an out-of-sample result has been seen.
-B1_M4_PARAMS_BY_HORIZON: dict = {5: dict(bl.B1_PARAMS), 20: dict(bl.B1_PARAMS), 60: dict(bl.B1_PARAMS)}
+# TUNED 2026-12-09 (jobs m4_tune_h20 run 20261209_011759, m4_tune_h60 run 20261209_015415, m4_tune_h5 run 20261209_015601; fit
+# [2010-01-04, 2014-01-01), evaluate [2014-01-01, 2015-01-01); no out-of-sample year seen by the tuner). Frozen.
+B1_M4_PARAMS_BY_HORIZON: dict = {
+    5: {**bl.B1_PARAMS, "depth": 6, "learning_rate": 0.08, "l2_leaf_reg": 10.0},
+    20: {**bl.B1_PARAMS, "depth": 4, "learning_rate": 0.08, "l2_leaf_reg": 10.0},
+    60: {**bl.B1_PARAMS, "depth": 6, "learning_rate": 0.08, "l2_leaf_reg": 3.0},
+}
 
 
 def run_seeds(r: int) -> tuple:

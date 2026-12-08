@@ -60,8 +60,16 @@ def test_judged_cells_are_the_floor_run_at_20_and_60():
 
 
 # ---------------------------------------------------------------------------------------------------------------- placeholders
-def test_parameters_are_placeholders_until_lead_commits_them():
+def test_the_committed_parameters_are_the_tuned_ones_of_2026_12_09():
+    want = {5: (6, 0.08, 10.0), 20: (4, 0.08, 10.0), 60: (6, 0.08, 3.0)}
     for h in m4.ALL_HORIZONS:
+        assert m4.m4_params(h) == {**bl.B1_PARAMS, **dict(zip(("depth", "learning_rate", "l2_leaf_reg"), want[h]))}
+        m4.require_tuned(h)
+
+
+def test_a_placeholder_is_refused_except_in_a_mechanics_check(monkeypatch):
+    for h in m4.ALL_HORIZONS:
+        monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, h, dict(bl.B1_PARAMS))
         assert m4.is_placeholder(h)
         with pytest.raises(ValueError, match="placeholder"):
             m4.require_tuned(h)
@@ -70,6 +78,7 @@ def test_parameters_are_placeholders_until_lead_commits_them():
 
 def test_score_is_refused_while_placeholders_before_any_data_is_read(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "PROCESSED_DATA_DIR", tmp_path)
+    monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, dict(bl.B1_PARAMS))
     monkeypatch.setattr(run_m4, "_sessions", lambda: pytest.fail("data read before the placeholder check"))
     with pytest.raises(SystemExit, match="placeholder"):
         run_m4.main(["--score", "--horizon", "20"])
