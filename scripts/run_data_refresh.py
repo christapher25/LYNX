@@ -125,8 +125,8 @@ def _commands(step: Step, range_args: list[str]) -> list[list[str]]:
 
 # ------------------------------------------------------------------------------------------ downstream chain (R20-9)
 GUARD_STEP = "history_guard"
-GUARD_CORRECTIONS = "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json"
-GUARD_FILLS = "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json"
+# R20-14: the 2026-12-08 baseline already holds the pre-cutoff corrections, so no --expected-changes and no exemption.
+GUARD_FILLS = "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"
 CHECKPOINT_PATH = PROCESSED_DATA_DIR / "data_refresh_checkpoint.json"
 ORPHAN_RE = re.compile(r"orphan symbol file\(s\).*NOT deleted")
 
@@ -150,7 +150,7 @@ def downstream_commands(start: date) -> list[tuple[str, list[str]]]:
         ("flows", py + ["features.blocks.flows"]),
         ("breadth", py + ["features.blocks.breadth"]),
         (GUARD_STEP, py + ["scripts.history_guard", "verify", "--skip-db",
-                           "--expected-changes", GUARD_CORRECTIONS, "--expected-fills", GUARD_FILLS]),
+                           "--expected-fills", GUARD_FILLS]),
     ]
 
 
