@@ -71,7 +71,6 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
           autoComplete="off"
           importantForAutofill="no"
           textContentType="none"
-          contextMenuHidden
         />
       </View>
       <Button c={c} label={busy ? "Checking..." : "Sign in"} hint="Checks the access token with the LYNX API" onPress={submit} disabled={busy} />

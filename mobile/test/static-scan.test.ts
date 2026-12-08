@@ -86,6 +86,16 @@ test("the sign-in screen says LYNX is informational, not investment advice, and 
   assert.match(src, /secureTextEntry/);
 });
 
+test("the token field can be pasted into: secure entry, no autofill or autocorrect, context menu not hidden", () => {
+  const src = read(join(APP, "components", "SignInScreen.tsx"));
+  const field = src.slice(src.indexOf('accessibilityLabel="Access token"'));
+  const tokenInput = field.slice(0, field.indexOf("/>"));
+  for (const must of ["secureTextEntry", 'autoCorrect={false}', 'autoComplete="off"', 'importantForAutofill="no"', 'autoCapitalize="none"']) {
+    assert.ok(tokenInput.includes(must), must);
+  }
+  assert.doesNotMatch(src, /contextMenuHidden/);
+});
+
 test("the address check gets the build type from __DEV__", () => {
   assert.match(read(join(APP, "App.tsx")), /const DEV: boolean = __DEV__;/);
 });
