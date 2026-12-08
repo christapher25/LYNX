@@ -46,7 +46,8 @@ def test_the_real_path_is_unchanged(h):
 
 @pytest.mark.parametrize("h", m4.ALL_HORIZONS)
 def test_the_mechanics_window_has_judged_weeks(h):
-    """The judged-window rule needs 52 weeks of scored history: scores start with the 2021 test year, so 2022 is judged."""
+    """The judged-window rule needs 52 weeks of scored history: scores start with the 2021 test year (2021-01-01), so the first judged week
+    is 52 weeks later (2021-12-31) and the 2022 test year is judged."""
     cands = _mech_cands()
     folds = run_m4._folds(SESSIONS, h, cands, mechanics=True)
     d = cands["decision_date"]
@@ -54,4 +55,6 @@ def test_the_mechanics_window_has_judged_weeks(h):
     win = bl.first_scored_and_judged_week(scored, m1.OOS_START)
     assert pd.notna(win["first_judged_week"])
     judged = scored["decision_date"][scored["decision_date"] >= win["first_judged_week"]].nunique()
-    assert win["first_judged_week"].year == 2022 and judged >= 40, (win, judged)
+    assert win["first_scored_week"] == pd.Timestamp("2021-01-01")
+    assert win["first_judged_week"] == win["first_scored_week"] + pd.Timedelta(weeks=52)
+    assert judged >= 52, (win, judged)

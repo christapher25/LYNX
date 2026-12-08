@@ -215,6 +215,9 @@ def _folds(sessions, h: int, df: pd.DataFrame, mechanics: bool) -> list:
     if mechanics:
         folds = wf.make_folds(sessions, h, train_years=MECH_TRAIN_YEARS, val_years=MECH_VAL_YEARS, first_year=MECH_FIRST_YEAR,
                               include_val_in_fit=False)
+        # R22-4: the calendar runs to the data end but the mechanics candidates stop at MECH_END; keep only folds whose whole test year
+        # lies inside the mechanics window (test years 2021 and 2022), so every fold has training rows.
+        folds = [f for f in folds if f.test_start >= MECH_START and f.test_end <= MECH_END]
     else:
         folds = wf.make_folds(sessions, h, train_years=TRAIN_YEARS, val_years=VAL_YEARS, first_year=int(df["decision_date"].min().year),
                               include_val_in_fit=False)
