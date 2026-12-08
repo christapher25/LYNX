@@ -16,7 +16,9 @@ import pytest
 import config
 from scripts import run_m1, run_m1b
 from vanta import baselines as bl
+from scripts import m4_inputs
 from vanta import m1, m2, m3
+from vanta import walkforward as wf
 
 from scripts import run_m4
 from vanta import m4
@@ -269,6 +271,19 @@ def test_bootstrap_with_five_identical_runs_is_m1s_paired_bootstrap():
     assert n_drop == int((~np.isfinite(ref)).sum())
 
 
+def test_bootstrap_at_block_len_1_with_non_prefix_gated_weeks_is_m1s():
+    """TESTER 2: m1 keeps the union in order of first appearance (gated weeks, then ungated) and sorts only when block_len > 1."""
+    rng = np.random.default_rng(4)
+    w = WEEKS[:60]
+    g = _log(w[30:], [rng.normal(0.01, 0.05, 2) for _ in w[30:]])
+    u = _log(w, [rng.normal(0.0, 0.05, 10) for _ in w])
+    draws, _ = m4.seed_mean_diff_bootstrap([(g, u)], n_boot=300, seed=11, block_len=1)
+    ref = m1.weekly_block_bootstrap_diff(g["y_net"], m1.weekly_ids(g), u["y_net"], m1.weekly_ids(u), 300, 11, 1)
+    np.testing.assert_allclose(draws, ref)
+    draws5, _ = m4.seed_mean_diff_bootstrap([(g, u)] * 5, n_boot=300, seed=11, block_len=1)
+    np.testing.assert_allclose(draws5, ref)
+
+
 def test_bootstrap_uses_the_same_weeks_for_every_run():
     g, u = _pair(np.random.default_rng(2))
     shifted = [(g.assign(y_net=g["y_net"] + 0.01 * r), u) for r in range(5)]           # run r = run 0 + 0.01 r on every gated trade
@@ -383,11 +398,70 @@ def test_tuning_reads_nothing_outside_fold_0s_inner_split(tree, monkeypatch):
     run_m4.run_tune(20, force=False)
     f0 = seen["fold"]
     assert f0.fold_id == 0 and seen["grid"] is bl.B1_PARAM_GRID and seen["seed"] == 0
-    for k in ("labels", "features", "panel", "lab"):
+    assert seen["features"] >= f0.test_start              # Round 1 item 1: the panel is built for ALL candidates (check_inputs applies there)
+    for k in ("labels", "panel", "lab"):                    # ... but labels and the tuner's rows stop before fold 0's test year
         assert seen[k] < f0.test_start, k
     got = json.loads(run_m4.tuned_path(20).read_text())
     assert got == {**bl.B1_PARAMS, "depth": 4, "learning_rate": 0.08, "l2_leaf_reg": 3.0}
     assert all(tree / "m4" in p.parents for p in tree.rglob("*") if p.is_file())
+
+
+def _tune_world(monkeypatch, poison: bool):
+    """12 names a week, 2010-2016. Input x is EMPTY before 2015 for one column (as delivery is before 2019) and filled later; the real
+    check_inputs runs on whatever panel is built. poison: every input and label from fold 0's test start on is replaced by garbage."""
+    sessions = _toy_sessions()
+    rng = np.random.default_rng(9)
+    weeks = sessions[::5]
+    cands = pd.DataFrame([dict(decision_date=w, symbol=f"S{i:02d}", liquidity_rank=float(i + 1)) for w in weeks for i in range(12)])
+    cands["x"] = rng.normal(0, 1, len(cands))
+    test_start = wf.make_folds(sessions, 20, train_years=4, val_years=1, first_year=2010, include_val_in_fit=False)[0].test_start
+    late = cands["decision_date"] >= test_start
+    if poison:
+        cands.loc[late, "x"] = rng.normal(0, 1e9, int(late.sum()))
+    monkeypatch.setattr(run_m4, "_sessions", lambda: sessions)
+    monkeypatch.setattr(run_m4, "_candidates", lambda s, mechanics=False: cands[["decision_date", "symbol", "liquidity_rank"]].copy())
+
+    def labels(c, h, s):
+        out = c.merge(cands[["decision_date", "symbol", "x"]], on=["decision_date", "symbol"])
+        y = out["x"] + rng.normal(0, 0.1, len(out))
+        y[out["decision_date"] >= test_start] = -out["x"] if poison else y
+        return out.drop(columns="x").assign(y_net=y, label_end_date=out["decision_date"], fill_status="FILLED", cost_impact=0.0)
+
+    def features(df, s, mechanics=False):
+        panel = df[["decision_date", "symbol"]].merge(cands[["decision_date", "symbol", "x"]], on=["decision_date", "symbol"])
+        panel["late_only"] = np.where(panel["decision_date"] >= pd.Timestamp("2015-01-01"), 1.0, np.nan)
+        m4_inputs.check_inputs(panel, ["x", "late_only"])
+        return panel, ["x", "late_only"]
+
+    class Model:                                                        # sign of the fitted slope, flipped for depth 6
+        def __init__(self, p):
+            self.p = p
+
+        def fit(self, X, y):
+            self.b = float(np.polyfit(X[:, 0], y, 1)[0])
+            return self
+
+        def predict(self, X):
+            return X[:, 0] * self.b * (1 if self.p["depth"] == 4 else -1)
+
+    monkeypatch.setattr(run_m4, "_labels", labels)
+    monkeypatch.setattr(run_m4, "_features", features)
+    monkeypatch.setattr(bl, "b1_model_factory", lambda **p: (lambda seed: Model(p)))
+
+
+def test_tuning_runs_when_an_input_is_empty_before_2015_and_filled_later(tree, monkeypatch):
+    _tune_world(monkeypatch, poison=False)
+    run_m4.run_tune(20, force=False)
+    assert json.loads(run_m4.tuned_path(20).read_text())["depth"] == 4
+
+
+def test_poisoning_every_input_and_label_from_the_test_start_on_changes_nothing(tree, monkeypatch):
+    _tune_world(monkeypatch, poison=False)
+    run_m4.run_tune(20, force=False)
+    clean = run_m4.tuned_path(20).read_text()
+    _tune_world(monkeypatch, poison=True)
+    run_m4.run_tune(20, force=True)
+    assert run_m4.tuned_path(20).read_text() == clean
 
 
 # ---------------------------------------------------------------------------------------------------------------- score: per run, resumable
@@ -431,6 +505,102 @@ def test_score_runs_all_five_and_resumes_per_run_with_the_same_result(tree, monk
         pd.testing.assert_frame_equal(pd.read_parquet(run_m4.scored_path(20, r)), first[r])
 
 
+TUNED_A = {**bl.B1_PARAMS, "depth": 4, "learning_rate": 0.08, "l2_leaf_reg": 3.0}
+TUNED_B = {**bl.B1_PARAMS, "depth": 6, "learning_rate": 0.03, "l2_leaf_reg": 10.0}
+
+
+def _bytes(h=20):
+    return {r: run_m4.scored_path(h, r).read_bytes() for r in m4.RUNS}
+
+
+def test_each_scored_run_has_a_stamp_with_everything_that_makes_it(tree, monkeypatch):
+    _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    st = [json.loads(run_m4.stamp_path(20, r).read_text()) for r in m4.RUNS]
+    for r, x in zip(m4.RUNS, st):
+        assert x["run"] == r and x["seeds"] == list(m4.run_seeds(r)) and x["params"] == TUNED_A
+        for k in ("panel_key", "label_key", "label_data_fp", "folds", "code"):
+            assert x[k], k
+        assert set(x["code"]) == {"vanta/m4.py", "scripts/m4_inputs.py", "vanta/baselines.py"}
+    strip = [{k: v for k, v in x.items() if k not in ("run", "seeds")} for x in st]
+    assert all(x == strip[0] for x in strip)
+
+
+@pytest.mark.parametrize("change", ["params", "labels", "panel"])
+def test_score_stops_on_a_different_stamp_and_overwrites_nothing(tree, monkeypatch, change):
+    calls = _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    before = _bytes()
+    if change == "params":
+        monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, TUNED_B)
+    elif change == "labels":
+        monkeypatch.setattr(run_m4, "_labels", lambda c, h, s: c.assign(y_net=0.02, label_end_date=c["decision_date"], fill_status="FILLED",
+                                                                       cost_impact=0.0))
+    else:
+        monkeypatch.setattr(run_m4, "_features", lambda df, s, mechanics=False: (df[["decision_date", "symbol"]].assign(x=2.0), ["x"]))
+    with pytest.raises(SystemExit, match="stamp"):
+        run_m4.run_score(20, force=False)
+    assert calls == [0, 1, 2, 3, 4] and _bytes() == before
+
+
+def test_score_stops_on_a_missing_stamp(tree, monkeypatch):
+    calls = _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    run_m4.stamp_path(20, 2).unlink()
+    with pytest.raises(SystemExit, match="stamp"):
+        run_m4.run_score(20, force=False)
+    assert calls == [0, 1, 2, 3, 4]
+
+
+def test_force_rescores_every_run_and_restamps(tree, monkeypatch):
+    calls = _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, TUNED_B)
+    run_m4.run_score(20, force=True)
+    assert calls == [0, 1, 2, 3, 4] * 2
+    assert all(json.loads(run_m4.stamp_path(20, r).read_text())["params"] == TUNED_B for r in m4.RUNS)
+
+
+def _restamp(h, r, **change):
+    p = run_m4.stamp_path(h, r)
+    p.write_text(json.dumps({**json.loads(p.read_text()), **change}))
+
+
+def test_a_cell_is_refused_when_runs_were_scored_under_different_parameters(tree, monkeypatch):
+    """TESTER 1(i): run 3 stamped with other parameters; nothing about the current vanta/m4.py would show it."""
+    _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    _restamp(20, 3, params=TUNED_B)
+    with pytest.raises(SystemExit, match="run 3"):
+        run_m4.run_cell(20, "floor", force=False)
+
+
+def test_a_cell_is_refused_when_the_committed_parameters_changed(tree, monkeypatch):
+    _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, TUNED_B)
+    with pytest.raises(SystemExit, match="committed"):
+        run_m4.run_cell(20, "floor", force=False)
+
+
+def test_a_cell_is_refused_when_one_run_has_another_panel(tree, monkeypatch):
+    _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    _restamp(20, 1, panel_key="other")
+    with pytest.raises(SystemExit, match="run 1"):
+        run_m4.run_cell(20, "floor", force=False)
+
+
+def test_cell_meta_takes_the_parameters_and_the_scored_file_from_the_run_itself(tree, monkeypatch):
+    _score_world(tree, monkeypatch)
+    run_m4.run_score(20, force=False)
+    base = run_m4.cell_meta_base(20, 2)
+    assert base["b1_params"] == TUNED_A == base["stamp"]["params"]
+    assert base["scored_sha"] == run_m4.file_sha(run_m4.scored_path(20, 2))
+    monkeypatch.setitem(m4.B1_M4_PARAMS_BY_HORIZON, 20, TUNED_B)             # the current file says something else
+    assert run_m4.cell_meta_base(20, 2)["b1_params"] == TUNED_A
+
+
 def test_a_cell_is_refused_while_any_run_has_no_scores(tree, monkeypatch):
     _score_world(tree, monkeypatch)
     run_m4.run_score(20, force=False)
@@ -440,9 +610,19 @@ def test_a_cell_is_refused_while_any_run_has_no_scores(tree, monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------------------------- report
+def _write_scored(h, r, rng, params=None):
+    out = run_m4.out_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"decision_date": WEEKS, "symbol": "S0", "score": rng.normal(0, 1, len(WEEKS))}).to_parquet(run_m4.scored_path(h, r))
+    run_m4.stamp_path(h, r).write_text(json.dumps(dict(run=r, seeds=list(m4.run_seeds(r)), params=params or m4.m4_params(h),
+                                                       panel_key="p", label_key="l", label_data_fp="d", folds=["f"], code={"x": "y"})))
+
+
 def _write_cell(h, impact, r, first_judged, rng, weeks=WEEKS, shift=0.0):
     out = run_m4.out_dir()
     out.mkdir(parents=True, exist_ok=True)
+    if not run_m4.scored_path(h, r).exists():
+        _write_scored(h, r, rng)
     for arm in (*m4.ARMS, "ungated"):
         n = 10 if arm == "ungated" else 2
         wk = weeks if arm == "ungated" else weeks[::2]
@@ -452,7 +632,7 @@ def _write_cell(h, impact, r, first_judged, rng, weeks=WEEKS, shift=0.0):
         horizon=h, impact=impact, run=r, seeds=list(m4.run_seeds(r)), scored_weeks=[d.date().isoformat() for d in weeks],
         n_scored_weeks=len(weeks),
         first_scored_week=weeks[0].date().isoformat(), first_judged_week=first_judged.date().isoformat(), counts={}, judged_counts={},
-        fill_status={}, n_unscored_candidates=0, n_nan_score_candidates=0)))
+        fill_status={}, n_unscored_candidates=0, n_nan_score_candidates=0, **run_m4.cell_meta_base(h, r))))
 
 
 def _all_cells(rng, skip=()):
@@ -469,7 +649,9 @@ def test_report_has_the_seed_mean_go_table_spread_and_unjudged_worst_year(tree):
     assert text.startswith("# M4 report")
     assert "re-test on the same window" in text                       # opens with section 1
     for s in ("GO table", "mean over the 5 runs", "worst year", "NOT JUDGED", "passes alone", "std", "dropped draws",
-              "Input coverage", "row ages", "M3 original", "M3 data-corrected", "within the M4 seed spread are not evidence"):
+              "Input coverage", "row ages", "M3 original", "M3 data-corrected", "within the M4 seed spread are not evidence",
+              "Publication rate by year", "FDP in up weeks", "down weeks", "Gates applied and not applied", "gates NOT APPLIED",
+              "Per-year realised FDR and net return per published signal, per run"):
         assert s in text, s
     assert "INCOMPLETE" not in text
     assert run_m4.report_path().exists() is False                     # report() returns text; main writes it
@@ -480,6 +662,31 @@ def test_report_with_four_runs_of_a_judged_cell_says_incomplete(tree):
     text = run_m4.report(n_boot=50, invariants=(True, "stub"))
     line = [l for l in text.splitlines() if l.startswith("| floor | a | 20 |")]
     assert line and "INCOMPLETE" in line[0] and "| GO |" not in line[0] and "NO-GO" not in line[0]
+
+
+def _row(text, h, imp="floor", arm="a"):
+    line = [l for l in text.splitlines() if l.startswith(f"| {imp} | {arm} | {h} |")]
+    assert line, (h, imp, arm)
+    return line[0]
+
+
+def test_report_refuses_stale_logs_after_score_force_without_impact(tree):
+    """TESTER 1(ii): --score --force rewrote run 1's scores; the cell logs still belong to the old file."""
+    rng = np.random.default_rng(5)
+    _all_cells(rng)
+    _write_scored(20, 1, rng)
+    text = run_m4.report(n_boot=50, invariants=(True, "stub"))
+    assert "REFUSED" in _row(text, 20) and "run 1" in _row(text, 20)
+    assert "REFUSED" in _row(text, 20, "zero")
+    assert "REFUSED" not in _row(text, 60)
+
+
+def test_report_refuses_runs_stamped_with_different_parameters(tree):
+    rng = np.random.default_rng(5)
+    _all_cells(rng)
+    _restamp(60, 4, params=TUNED_B)
+    text = run_m4.report(n_boot=50, invariants=(True, "stub"))
+    assert "REFUSED" in _row(text, 60) and "run 4" in _row(text, 60)
 
 
 def test_report_refuses_a_cell_whose_runs_judge_different_weeks(tree):
