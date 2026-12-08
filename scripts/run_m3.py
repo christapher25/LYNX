@@ -61,6 +61,9 @@ CLIFF = m1.LIQUIDITY_CLIFF_RANK                      # fixed by the pre-registra
 LOG_ARMS = (*m3.ARMS, "ungated")
 NO_LEVEL = math.inf                                  # hold-to-horizon has no stop and no target: k_s = k_t = infinity in the chunk key
 DATAFIX_TAG = "datafix"                              # R21-5: the data-corrected re-run (row 21); fixed by LEAD
+NOFUTOI_TAG = "nofutoi"                              # R21-7: NOT PRE-REGISTERED diagnostic: datafix without the raw fut_oi level
+RERUN_TAGS = (DATAFIX_TAG, NOFUTOI_TAG)              # data-corrected re-runs: --data-end required, no re-tuning
+DROPPED_FEATURES = {NOFUTOI_TAG: ("fut_oi",)}        # the ONLY difference of a tag's model from datafix (owner order H)
 SHARED_DIRS = ("m3", "m1b", "m1", "m2", "baselines")  # a tagged (non-mechanics) run neither reads nor writes these
 
 
@@ -87,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--force", action="store_true", help="rebuild this stage's outputs (overwrites its own files; nothing is deleted)")
     ap.add_argument("--mechanics-check", action="store_true", help="LightGBM stand-in, MECHANICS_ prefix: NOT a result")
     ap.add_argument("--tag", default="", help="suffix for the output directory; small checks never touch the full-run files")
-    ap.add_argument("--data-end", default=None, help="tagged runs only (required with tag datafix): cap the session calendar and every "
+    ap.add_argument("--data-end", default=None, help="tagged runs only (required with tags datafix and nofutoi): cap the session calendar and every "
                                                      "price bar at this date, so the run sees exactly the sessions the original run saw")
     ap.add_argument("--approved", default=None, help="--report with tag datafix: the owner-approved corrections file (named with its sha256)")
     return ap
@@ -98,10 +101,10 @@ def check_args(a) -> None:
     --data-end required for the datafix tag, --end allowed only up to --data-end."""
     if a.data_end and not a.tag:
         raise SystemExit("--data-end is valid only with a --tag (a data-corrected re-run never writes the original outputs)")
-    if a.tag == DATAFIX_TAG and not a.data_end:
-        raise SystemExit(f"tag {DATAFIX_TAG} requires --data-end (the last session the original run had on disk)")
-    if a.tag == DATAFIX_TAG and a.tune:
-        raise SystemExit(f"tag {DATAFIX_TAG}: no re-tuning; the committed vanta.m3.B1_HOLD_PARAMS_BY_HORIZON are used as they are")
+    if a.tag in RERUN_TAGS and not a.data_end:
+        raise SystemExit(f"tag {a.tag} requires --data-end (the last session the original run had on disk)")
+    if a.tag in RERUN_TAGS and a.tune:
+        raise SystemExit(f"tag {a.tag}: no re-tuning; the committed vanta.m3.B1_HOLD_PARAMS_BY_HORIZON are used as they are")
     if a.data_end and a.end and pd.Timestamp(a.end) > pd.Timestamp(a.data_end):
         raise SystemExit(f"--end {a.end} is after --data-end {a.data_end}")
     if a.end and not a.mechanics_check and not (a.tag and a.data_end):
@@ -275,6 +278,38 @@ def feature_panel(df: pd.DataFrame, sessions, cand_name: str, out_dir: Path, for
     return panel, cols
 
 
+def model_columns(cols: list, tag: str) -> list:
+    """The feature columns the model is fitted and scored on. Every column of the panel, except for the nofutoi diagnostic (R21-7), which
+    leaves out exactly the raw fut_oi level (fut_oi_chg_1d, fut_oi_chg_5d and fut_oi_ratio_20d stay). The panel and its cache are the same."""
+    drop = DROPPED_FEATURES.get(tag, ())
+    missing = [c for c in drop if c not in cols]
+    if missing:
+        raise SystemExit(f"tag {tag}: the feature panel has no column {missing}; refusing to run a diagnostic that drops nothing")
+    return [c for c in cols if c not in drop]
+
+
+def fut_oi_scaling(panel: pd.DataFrame, actions_dir: Path) -> dict:
+    """R21-7: how many candidate rows carry a fut_oi value scaled by a corporate action dated AFTER the decision date. fut_oi = raw OI x
+    (ADJ_VOLUME / VOLUME), and backward adjustment scales every row before an action's ex-date, so a row is scaled by a later action iff
+    its symbol has a factor-bearing action (factor present and not 1) with ex_date > decision_date. Read-only."""
+    rows = panel[["decision_date", "symbol", "fut_oi"]]
+    has = rows["fut_oi"].notna()
+    scaled = pd.Series(False, index=rows.index)
+    for sym, idx in rows[has].groupby("symbol").groups.items():
+        path = Path(actions_dir) / f"{sym}.parquet"
+        if not path.exists():
+            continue
+        acts = pd.read_parquet(path, columns=["ex_date", "adjustment_factor"])
+        f = pd.to_numeric(acts["adjustment_factor"], errors="coerce")
+        ex = pd.to_datetime(acts.loc[f.notna() & (f != 1.0), "ex_date"], errors="coerce").dropna()
+        if len(ex):
+            scaled.loc[idx] = pd.to_datetime(rows.loc[idx, "decision_date"]) < ex.max()
+    n, n_fut = len(rows), int(has.sum())
+    k = int(scaled.sum())
+    return {"n_rows": n, "n_with_fut_oi": n_fut, "n_scaled": k, "share_of_rows_with_fut_oi": k / n_fut if n_fut else float("nan"),
+            "share_of_all_rows": k / n if n else float("nan")}
+
+
 def _cand_cache_name(sessions) -> str:
     dates = run_m1.weekly_dates(sessions, WINDOW_START, sessions[-1])
     return f"candidates_cliff{CLIFF}_{dates.min().date()}_{dates.max().date()}_{run_m1b._candidate_key(dates, CLIFF)}.parquet"
@@ -357,6 +392,13 @@ def run_score(h: int, a) -> None:
     logger.info(f"score h={h}: {len(df):,} candidates {df['decision_date'].min().date()}..{df['decision_date'].max().date()}; {len(folds)} folds, "
                 f"first test {folds[0].test_start.date()}, embargo {folds[0].embargo} sessions; hold labels, impact floor")
     panel, cols = feature_panel(df, sessions, _cand_cache_name(sessions), out_dir, a.force)
+    dropped = DROPPED_FEATURES.get(a.tag, ())
+    cols = model_columns(cols, a.tag)
+    if dropped:
+        share = fut_oi_scaling(panel, config.CORPORATE_ACTIONS_DIR)
+        (out_dir / f"fut_oi_scaling_{stem_}.json").write_text(json.dumps(share, indent=1))
+        logger.info(f"NOT PRE-REGISTERED diagnostic {a.tag}: {dropped} left out of the model; fut_oi scaled by a later action in "
+                    f"{share['n_scaled']:,} of {share['n_with_fut_oi']:,} candidate rows with a value")
     factory = run_baselines.mechanics_factory("b1") if mech else bl.b1_model_factory(**m3.hold_params(h))
     fit_fn = bl.make_fit_fn(panel, cols, factory, seeds=bl.B1_SEEDS, target="net")
     score_fn = bl.make_score_fn(panel, cols)
@@ -372,6 +414,8 @@ def run_score(h: int, a) -> None:
              f"fill_status {df['fill_status'].value_counts().to_dict()}",
              f"- first scored week {win['first_scored_week']:%Y-%m-%d}; first judged week "
              + (f"{win['first_judged_week']:%Y-%m-%d}" if pd.notna(win["first_judged_week"]) else "NONE in this window")]
+    if dropped:
+        extra.append(f"- NOT PRE-REGISTERED diagnostic (tag {a.tag}): left out of the model: {', '.join(dropped)}")
     prefix = run_baselines.leak_prefix(leak)
     banner = ("MECHANICS CHECK ONLY (LightGBM stand-in): NOT a result and not usable by the M3 cells." if mech else "M3 B1 (hold labels) run.")
     run_baselines.write_outputs(out_dir, f"{prefix}{stem_}", banner, result, rep, leak, labels, df, h, extra)
@@ -545,6 +589,87 @@ def datafix_lines(data_end, approved) -> list[str]:
             "snapshot and can move only symbols delisted between 2026-09-30 and the refresh.", ""]
 
 
+NOFUTOI_HEADING = "# NOT PRE-REGISTERED: diagnostic only, changes no verdict"
+
+
+def nofutoi_lines(data_end) -> list[str]:
+    """The block that opens the nofutoi diagnostic report (R21-7, owner order H)."""
+    return ["**M3 without the raw fut_oi level (owner order H, 2026-12-08).** This run is NOT pre-registered. It is a diagnostic only and "
+            "changes no verdict: the pre-registered result is logs/m3_report.md, and the data-corrected re-run is logs/m3_report_datafix.md. "
+            "docs/vanta/M3_PREREG.md is unchanged.", "",
+            "Why: the feature fut_oi (the level) is raw open interest x (ADJ_VOLUME / VOLUME). Backward adjustment scales every row before a "
+            "split or bonus, so a past row's value depends on actions dated after it: a trace of the future in a model input.", "",
+            "What differs: this run is the datafix re-run (same data on disk, same --data-end "
+            f"{data_end}, same code, same committed tuned parameters, not re-tuned) with ONE change: the column fut_oi is left out of the "
+            "model's feature list. fut_oi_chg_1d, fut_oi_chg_5d and fut_oi_ratio_20d stay (ratios of the same series, unaffected by the "
+            "scale).", ""]
+
+
+def _read_go(path: Path):
+    if not path.exists():
+        return None
+    return pd.read_csv(path)
+
+
+def three_way_lines(tbl: pd.DataFrame, original_csv: Path, datafix_csv: Path) -> list[str]:
+    """original / datafix / nofutoi for every cell of the original table. The other tables are only read."""
+    L = ["## Original, datafix and nofutoi (NOT PRE-REGISTERED)", "",
+         "- datafix against nofutoi is the clean comparison (same data, one column removed).",
+         "- original against nofutoi also contains the data corrections of the datafix re-run, so that difference is not the leak alone.",
+         "- Dropping the column removes its legitimate information together with the leak, so the difference bounds the leak's effect "
+         "only loosely.", ""]
+    orig, fix = _read_go(original_csv), _read_go(datafix_csv)
+    if orig is None:
+        return L + [f"- original table {original_csv} not found; no comparison", ""]
+    if fix is None:
+        L += [f"- datafix table {datafix_csv} not found: its column shows not run", ""]
+    L += ["| arm | h | impact | judged | c2 FDR original / datafix / nofutoi | c3 worst yr | c4 pub rate | c5 diff | c1 | GO |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+
+    def find(t, o):
+        if t is None or not len(t):
+            return None
+        m = t[(t["impact"] == o["impact"]) & (t["arm"] == o["arm"]) & (t["horizon"] == o["horizon"])]
+        return m.iloc[0] if len(m) else None
+
+    for _, o in orig.sort_values(["impact", "horizon", "arm"], ascending=[False, True, True]).iterrows():
+        f, n = find(fix, o), find(tbl, o)
+
+        def three(col, p=3, fn=None):
+            fn = fn or (lambda x: _fmt(x, p))
+            return " / ".join(fn(r[col]) if r is not None else "not run" for r in (o, f, n))
+        L.append(f"| {o['arm']} | {o['horizon']} | {o['impact']} | {'judged' if bool(o['judged']) else 'NOT JUDGED'} | {three('c2_fdr')} | "
+                 f"{three('c3_worst_year_fdr')} | {three('c4_publication_rate')} | {three('c5_diff', 4)} | {three('c1', fn=_tf)} | "
+                 f"{three('go_all', fn=_tf)} |")
+    return L + [""]
+
+
+def nofutoi_extra_lines(out_dir: Path, data_end, fold_dirs: list) -> list[str]:
+    """Feature importance (only if a stored fold report holds it) and the share of candidate rows scaled by a later action."""
+    L = ["## fut_oi feature importance per fold", ""]
+    found = []
+    for d in fold_dirs:
+        for f in sorted(Path(d).glob("fold_report_*.json")):
+            for r in json.loads(f.read_text()):
+                keys = [k for k in r if "importance" in k.lower()]
+                if keys:
+                    found.append(f"- {f.parent.name}/{f.name} fold {r.get('fold_id')}: " + "; ".join(f"{k} {r[k]}" for k in keys))
+    L += found or ["- Not available: the M3 runs keep no fitted model and their fold reports hold no feature importance (fields: fold, "
+                   "dates, seeds, n_train, rank IC, net per signal and counts), so fut_oi's importance is not stored and is not reported.", ""]
+    L += ["", "## Candidate rows whose fut_oi was scaled by an action dated after the decision date", "",
+          "A row counts when its symbol has a factor-bearing corporate action (factor present and not 1) with ex-date after the decision "
+          "date, as the adjusted prices on disk apply every such action. Shares are of the candidate rows of the scored panel.", ""]
+    for h in m3.ALL_HORIZONS:
+        f = out_dir / f"fut_oi_scaling_{score_stem(h, False, NOFUTOI_TAG, data_end)}.json"
+        if not f.exists():
+            L.append(f"- h={h}: {f.name} not found (score not run)")
+            continue
+        s = json.loads(f.read_text())
+        L.append(f"- h={h}: {s['n_scaled']:,} of {s['n_with_fut_oi']:,} candidate rows with a fut_oi value "
+                 f"({_fmt(s['share_of_rows_with_fut_oi'])}); {_fmt(s['share_of_all_rows'])} of all {s['n_rows']:,} candidate rows")
+    return L + [""]
+
+
 def comparison_lines(tbl: pd.DataFrame, original_csv: Path) -> list[str]:
     """Original vs re-run for every judged cell (floor, h = 20 and 60, arm), the five criteria. The original table is only read."""
     L = ["## Original vs data-corrected (judged cells)", ""]
@@ -574,6 +699,8 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None, da
     inv_ok, inv_line = invariants if invariants is not None else run_m2.run_invariants()
     cells = {(h, i): _load_cell(out_dir, h, i) for h in m3.ALL_HORIZONS for i in m3.IMPACTS}
     L = ["# M3 report (Stage 13M): the VANTA gate with B1 trained on hold-to-horizon net labels", ""]
+    if tag == NOFUTOI_TAG:
+        L = [NOFUTOI_HEADING, "", "## M3 without the raw fut_oi level, on the datafix data", ""] + nofutoi_lines(data_end)
     if tag == DATAFIX_TAG:
         L += datafix_lines(data_end, approved)
     L += [m3.report_header(), "",
@@ -737,6 +864,9 @@ def report(tag: str, n_boot: int, invariants: tuple[bool, str] | None = None, da
           m3.report_footer()]
     if tag == DATAFIX_TAG:
         L += ["", *comparison_lines(tbl, M3_DIR / "m3_go_table.csv")]
+    if tag == NOFUTOI_TAG:
+        L += ["", *three_way_lines(tbl, M3_DIR / "m3_go_table.csv", out_dir_for(DATAFIX_TAG) / "m3_go_table.csv"),
+              *nofutoi_extra_lines(out_dir, data_end, [M3_DIR, out_dir_for(DATAFIX_TAG), out_dir])]
     text = "\n".join(L) + "\n"
     tbl.to_csv(out_dir / "m3_go_table.csv", index=False)
     return text
