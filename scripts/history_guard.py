@@ -16,6 +16,12 @@ data/adjust_prices.py) of a symbol that has a corporate action with ex_date afte
 (only those change adjusted prices). Such differences are reported as ALLOWED. Anything else fails: unadjusted columns of
 that symbol, any other symbol, added or removed rows, universe, features, indicators.
 
+R20-13 (owner order G): in features_delivery and features_fno, the FACTOR_DERIVED_COLUMNS of a symbol with a new split or bonus
+that has been reached (ex_date after the cutoff and on or before the last price date) may differ, and only if they are REPRODUCED
+from raw inputs with the production feature code: without the post-cutoff actions they give exactly the snapshot digest, with
+every reached action exactly the current digest, and the adjusted history is rebuilt exactly on both sides (see DerivedChecker).
+Reported as ALLOWED "new-action derived (reproduced)". No flag: always on.
+
 Universe status columns (LAST_DATE, IS_DELISTED, TERMINAL_VALUE) are compared only for symbols already delisted at
 snapshot time (LAST_DATE before the cutoff); for still-active symbols they legitimately move with the data end.
 
@@ -46,6 +52,8 @@ UNIVERSE_KEY_COLUMNS = ["SYMBOL", "RANK", "AVG_TURNOVER", "FIRST_DATE"]
 UNIVERSE_STATUS_COLUMNS = ["LAST_DATE", "IS_DELISTED", "TERMINAL_VALUE"]
 REPARSE = "owner-approved reparse"
 REPARSE_DERIVED = "owner-approved reparse (derived)"
+NEW_DERIVED = "new-action derived (reproduced)"
+QUALIFYING_TYPES = frozenset({"split", "bonus"})
 # R21-4: per-symbol feature columns computed with the Stage 4 factor (ADJ_VOLUME / VOLUME). Pinned against the blocks by a test.
 FACTOR_DERIVED_COLUMNS = {
     # features/blocks/delivery.py: adjusted_qty = deliv_qty * volume_adj_factor -> delivery_qty_ratio_20d
@@ -70,6 +78,11 @@ class Sources:
     out_dir: Path
     # cutoff -> iterable of (symbol, DataFrame[date, <indicator columns>]) with rows dated <= cutoff. None: no indicators dataset.
     indicator_reader: Callable[[str], Iterable[tuple[str, pd.DataFrame]]] | None = None
+    # R20-13: raw inputs for the new-action derived rule (read only when a unit needs it). None: the rule fails such units.
+    bhavcopy_dir: Path | None = None
+    delivery_dir: Path | None = None
+    fno_bhavcopy_dir: Path | None = None
+    fno_ban_dir: Path | None = None
 
 
 def default_sources(skip_db: bool = False) -> Sources:
@@ -81,6 +94,10 @@ def default_sources(skip_db: bool = False) -> Sources:
         features_dir=config.FEATURE_BLOCKS_DIR,
         out_dir=config.LOG_DIR / "history_guard",
         indicator_reader=None if skip_db else postgres_indicator_reader,
+        bhavcopy_dir=config.BHAVCOPY_DIR,
+        delivery_dir=config.DELIVERY_DIR,
+        fno_bhavcopy_dir=config.FNO_BHAVCOPY_DIR,
+        fno_ban_dir=config.FNO_BAN_DIR,
     )
 
 
@@ -259,7 +276,8 @@ class Report:
     failures: list[str] = field(default_factory=list)
     allowed: list[str] = field(default_factory=list)
     kinds: dict[str, int] = field(default_factory=lambda: {"new-action adjusted": 0, "empty-column type": 0, "owner-approved": 0,
-                                                           "owner-approved late fill": 0, REPARSE: 0, REPARSE_DERIVED: 0})
+                                                           "owner-approved late fill": 0, REPARSE: 0, REPARSE_DERIVED: 0,
+                                                           NEW_DERIVED: 0})
     exempt: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)          # warnings that are not failures (logged once each)
 
@@ -286,14 +304,15 @@ def new_action_symbols(actions_dir: Path, cutoff: pd.Timestamp) -> set[str]:
 
 
 def _compare_units(name: str, key: str, old: dict | None, new: dict | None, allowed_adj: set[str], adj_cols: frozenset[str],
-                   report: Report, approved_adj: frozenset[str] | set[str] = frozenset(), reparse: frozenset[str] = frozenset()) -> None:
+                   report: Report, approved_adj: frozenset[str] | set[str] = frozenset(), reparse: frozenset[str] = frozenset(),
+                   derived: "DerivedChecker | None" = None) -> None:
     """allowed_adj: symbols with a new factor-bearing action. Only `adjusted` ADJ_* differences for them are allowed; for any
     other failing unit of such a symbol the line is labelled (informational, still a failure). reparse: the symbols of an
-    applied --expected-reparse list (empty when none is given or it is not applied)."""
+    applied --expected-reparse list (empty when none is given or it is not applied). derived: the R20-13 checker (None: rule off)."""
     where = f"{name}:{key}"
     before = len(report.failures)
     try:
-        _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj, reparse)
+        _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj, reparse, derived)
     finally:
         if key in allowed_adj:
             for i in range(before, len(report.failures)):
@@ -309,7 +328,7 @@ def _empty_column_type_changes(old: dict, new: dict, changed: list[str]) -> list
 
 
 def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, report, approved_adj=frozenset(),
-                         reparse=frozenset()) -> None:
+                         reparse=frozenset(), derived=None) -> None:
     if old is None:
         report.failures.append(f"{where}: unit has rows <= cutoff now but did not at snapshot ({new['rows']} rows added)")
         return
@@ -344,6 +363,13 @@ def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, repo
         report.allow(REPARSE, f"{where}: adjusted column(s) {changed} changed; owner-approved reparse")
     elif name in FACTOR_DERIVED_COLUMNS and key in reparse and all(c in FACTOR_DERIVED_COLUMNS[name] for c in changed):
         report.allow(REPARSE_DERIVED, f"{where}: factor-derived column(s) {changed} changed; owner-approved reparse")
+    elif (name in FACTOR_DERIVED_COLUMNS and derived is not None and key not in reparse
+          and all(c in FACTOR_DERIVED_COLUMNS[name] for c in changed)):
+        ok, detail = derived.check(name, key, changed, old, new)
+        if ok:
+            report.allow(NEW_DERIVED, f"{where}: {detail}")
+        else:
+            report.failures.append(f"{where}: column(s) changed {changed}; new-action derived rule: {detail}")
     elif name == "universe" and reparse and changed == ["AVG_TURNOVER"]:
         report.allow(REPARSE_DERIVED, f"{where}: AVG_TURNOVER changed (membership, RANK, FIRST_DATE and delisted status "
                                       "unchanged); owner-approved reparse")
@@ -591,12 +617,13 @@ def _late_fill_unit(path: Path, cutoff: pd.Timestamp, fill: dict) -> tuple[dict,
 
 
 def _compare_late_fill(name: str, key: str, old, new, path: Path, cutoff: str, fill: dict, adj_cols, report: Report,
-                       reparse: frozenset[str] = frozenset()) -> None:
+                       reparse: frozenset[str] = frozenset(), derived: "DerivedChecker | None" = None) -> None:
     """A unit of a listed dataset: untouched if it does not differ; ALLOWED only if masking the admitted columns on the admitted
     dates reproduces the snapshot unit in every respect (rows, keys, column set, every column digest); otherwise it fails as today.
-    reparse: an applied re-parse list's symbols; their factor-derived columns are admitted in both compares."""
+    reparse: an applied re-parse list's symbols; their factor-derived columns are admitted in both compares. derived: the R20-13
+    rule applies to the plain compare only (a unit that needs both a late fill and the rule fails)."""
     plain = Report()
-    _compare_units(name, key, old, new, set(), adj_cols, plain, reparse=reparse)
+    _compare_units(name, key, old, new, set(), adj_cols, plain, reparse=reparse, derived=derived)
     if not plain.failures:
         report.merge_allowed(plain)
         return
@@ -618,6 +645,204 @@ def _compare_late_fill(name: str, key: str, old, new, path: Path, cutoff: str, f
         report.kinds[REPARSE_DERIVED] += after.kinds[REPARSE_DERIVED]
         extra = f"; plus {REPARSE_DERIVED} column(s) {sorted(FACTOR_DERIVED_COLUMNS.get(name, ()))}"
     report.allow("owner-approved late fill", f"{name}:{key}: owner-approved late fill on {masked[1]}; column(s) {differed}{extra}")
+
+
+# ----------------------------------------------------------------------------------------------- R20-13 new-action derived rule
+def _only_derived_changed(name: str, old: dict, new: dict) -> bool:
+    """Rows, keys and column set equal, and at least one column differs, every one of them factor-derived (check b)."""
+    if old["rows"] != new["rows"] or old["keys"] != new["keys"] or set(old["columns"]) != set(new["columns"]):
+        return False
+    changed = [c for c in old["columns"] if old["columns"][c] != new["columns"][c]]
+    return bool(changed) and all(c in FACTOR_DERIVED_COLUMNS[name] for c in changed)
+
+
+def _market_last_date(bhavcopy_dir: Path) -> pd.Timestamp:
+    """The last price date on disk as data/adjust_prices.py sees it: the newest DATE among EQ rows of every bhavcopy file."""
+    import pyarrow.parquet as pq
+    newest = None
+    for path in sorted(Path(bhavcopy_dir).glob("*.parquet")):
+        t = pq.read_table(path, columns=["SERIES", "DATE"]).to_pandas()
+        d = pd.to_datetime(t.loc[t["SERIES"] == "EQ", "DATE"]).max()
+        if pd.notna(d) and (newest is None or d > newest):
+            newest = d
+    if newest is None:
+        raise ValueError(f"no EQ bhavcopy rows in {bhavcopy_dir}")
+    return pd.Timestamp(newest)
+
+
+def _load_raw_delivery(directory: Path, symbols: set[str]) -> pd.DataFrame:
+    """features.blocks.delivery.load_delivery, file by file, keeping only `symbols` (rows of other symbols never affect them)."""
+    from features.blocks.delivery import DELIVERY_SERIES, _collapse_duplicate_observations, read_delivery_file
+    if not Path(directory).is_dir():
+        raise FileNotFoundError(f"delivery directory {directory} not found")
+    frames = []
+    for path in sorted(Path(directory).glob("*.parquet")):
+        frame = read_delivery_file(path)
+        frames.append(frame[frame["symbol"].isin(symbols)])
+    if not frames:
+        return pd.DataFrame(columns=["symbol", "series", "date", "deliv_qty", "deliv_per", "volume"])
+    rows = pd.concat(frames, ignore_index=True).drop(columns="source_file")
+    rows = rows[rows["series"] == DELIVERY_SERIES]
+    rows = _collapse_duplicate_observations(rows)
+    return rows.sort_values(["symbol", "date"]).reset_index(drop=True)
+
+
+def _load_raw_fno(fno_dir: Path, ban_dir: Path, symbols: set[str]):
+    """features.blocks.fno.load_fno_summaries and load_ban_lists over the full history, summarising only `symbols` (a symbol's summary
+    row depends only on its own contracts). Returns (summaries by symbol, available F&O days, ban dates by symbol, available ban days)."""
+    import pyarrow.parquet as pq
+    from features.blocks import fno as fb
+    if not Path(fno_dir).is_dir() or not Path(ban_dir).is_dir():
+        raise FileNotFoundError(f"F&O directory {fno_dir} or ban directory {ban_dir} not found")
+    frames, available = [], set()
+    for path in fb._files_in_range(Path(fno_dir), None, None):
+        day = pq.read_table(path, columns=fb.BHAV_COLUMNS).to_pandas()
+        when = fb._embedded_date(day, path)
+        if when is None:
+            continue
+        if when in available:
+            raise ValueError(f"{path.name}: a second file carries {when.date()}; two files for one session")
+        available.add(when)
+        sub = day[day["SYMBOL"].isin(symbols)]
+        if len(sub):
+            summary = fb.summarise_fno_day(sub, when).reset_index()
+            summary.insert(1, "date", when)
+            frames.append(summary)
+    summaries = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["symbol", "date", *fb.SUMMARY_COLUMNS])
+    bans, ban_available = fb.load_ban_lists(directory=Path(ban_dir))
+    return ({s: g for s, g in summaries.groupby("symbol", sort=False)}, available,
+            {s: set(g["date"]) for s, g in bans.groupby("symbol", sort=False)}, ban_available)
+
+
+def _price_panel(adjusted: pd.DataFrame) -> pd.DataFrame:
+    """features.blocks.delivery.load_price_panel on an in-memory adjusted frame: {date, volume_adj_factor = ADJ_VOLUME / VOLUME}."""
+    raw = adjusted[["DATE", "VOLUME", "ADJ_VOLUME"]].sort_values("DATE").reset_index(drop=True)
+    panel = pd.DataFrame({"date": raw["DATE"]})
+    panel["volume_adj_factor"] = raw["ADJ_VOLUME"] / raw["VOLUME"].where(raw["VOLUME"] > 0)
+    return panel
+
+
+class DerivedChecker:
+    """The R20-13 rule for one verify run. A unit of features_delivery / features_fno whose only differences are FACTOR_DERIVED_COLUMNS
+    is admitted iff ALL hold (any exception, missing input or empty result: not admitted, with the reason):
+      a. the symbol has at least one factor-bearing action dated after the cutoff and reached (ex-date on or before the last price
+         date, exactly as data/adjust_prices.py decides), and every such action is a split or bonus;
+      raw: the adjusted file's unadjusted columns over the history rows equal the snapshot's adjusted unit (rows, keys, digests);
+      c. apply_backward_adjustment(raw, actions dated <= cutoff) reproduces the snapshot adjusted unit exactly;
+      f. apply_backward_adjustment(raw, every reached action) reproduces the current ADJ_ columns over the history rows exactly;
+      d. the production feature code on raw inputs with the (c) factors gives exactly the snapshot digest of each differing column;
+      e. the same with the (f) factors gives exactly the current digest.
+    The factors always come from the rebuilds, never from the current ADJ_ columns."""
+
+    def __init__(self, src: Sources, cutoff: pd.Timestamp):
+        self.src, self.cutoff = src, cutoff
+        self.wanted: dict[str, set[str]] = {}
+        self._last: pd.Timestamp | None = None
+        self._adj_snap: dict | None = None
+        self._raw: dict[str, object] = {}
+
+    def want(self, name: str, key: str) -> None:
+        self.wanted.setdefault(name, set()).add(key)
+
+    def check(self, name: str, key: str, changed: list[str], old: dict, new: dict) -> tuple[bool, str]:
+        try:
+            return self._check(name, key, changed, old, new)
+        except Exception as exc:  # never admits
+            return False, f"not reproduced ({type(exc).__name__}: {exc})"
+
+    # ---- inputs, each loaded once per run
+    def last_date(self) -> pd.Timestamp:
+        if self._last is None:
+            self._last = _market_last_date(self.src.bhavcopy_dir)
+        return self._last
+
+    def adjusted_snapshot(self) -> dict:
+        if self._adj_snap is None:
+            self._adj_snap = json.loads((self.src.out_dir / "adjusted.json").read_text(encoding="utf-8"))["units"]
+        return self._adj_snap
+
+    def raw(self, name: str, key: str):
+        if name not in self._raw:
+            symbols = self.wanted.get(name, set()) | {key}
+            if name == "features_delivery":
+                rows = _load_raw_delivery(self.src.delivery_dir, symbols)
+                self._raw[name] = {s: g for s, g in rows.groupby("symbol", sort=False)}
+            else:
+                self._raw[name] = _load_raw_fno(self.src.fno_bhavcopy_dir, self.src.fno_ban_dir, symbols)
+        return self._raw[name]
+
+    def _features(self, name: str, key: str, adjusted: pd.DataFrame) -> pd.DataFrame:
+        panel = _price_panel(adjusted)
+        if name == "features_delivery":
+            from features.blocks.delivery import build_symbol_features
+            return build_symbol_features(key, panel, self.raw(name, key).get(key))
+        from features.blocks.fno import build_symbol_features
+        summaries, days, bans, ban_ok = self.raw(name, key)
+        return build_symbol_features(key, panel, summaries.get(key), days, bans.get(key, set()), ban_ok)
+
+    # ---- the checks
+    def _check(self, name, key, changed, old, new) -> tuple[bool, str]:
+        from data.adjust_prices import apply_backward_adjustment, split_reached_actions
+        src, cutoff = self.src, self.cutoff
+        needed = {"bhavcopy_dir": src.bhavcopy_dir,
+                  **({"delivery_dir": src.delivery_dir} if name == "features_delivery"
+                     else {"fno_bhavcopy_dir": src.fno_bhavcopy_dir, "fno_ban_dir": src.fno_ban_dir})}
+        missing = [k for k, v in needed.items() if v is None]
+        if missing:
+            return False, f"raw inputs not configured ({missing})"
+        path = src.actions_dir / f"{key}.parquet"
+        if not path.exists():
+            return False, "no corporate-actions file"
+        acts = pd.read_parquet(path)
+        usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
+        ex = pd.to_datetime(usable["ex_date"], errors="coerce")
+        last = self.last_date()
+        reached, _ = split_reached_actions(usable, last)
+        reached_ex = pd.to_datetime(reached["ex_date"], errors="coerce")
+        new_reached = reached[(reached_ex > cutoff).to_numpy(dtype=bool)]
+        # a
+        if new_reached.empty:
+            return False, f"(a) no factor-bearing action after the cutoff reached by the last price date {last.date()}"
+        types = new_reached["action_type"].astype(str).str.strip().str.lower()
+        if not types.isin(QUALIFYING_TYPES).all():
+            return False, f"(a) a reached post-cutoff factor action is not a split or bonus: {sorted(set(types) - QUALIFYING_TYPES)}"
+        desc = "; ".join(f"{pd.Timestamp(r.ex_date).date()} {r.action_type} factor={r.adjustment_factor}" for r in new_reached.itertuples())
+        # the adjusted file's raw columns, checked against the snapshot
+        snap = self.adjusted_snapshot().get(key)
+        if snap is None:
+            return False, "no adjusted unit in the snapshot"
+        adjusted = pd.read_parquet(src.adjusted_dir / f"{key}.parquet")
+        adj_cols = adjusted_columns()
+        raw_cols = [c for c in adjusted.columns if c not in adj_cols]
+        now = _digest_frame(*_history(adjusted, cutoff))
+        if now["rows"] != snap["rows"] or now["keys"] != snap["keys"] or set(now["columns"]) != set(snap["columns"]) \
+                or any(now["columns"][c] != snap["columns"][c] for c in raw_cols):
+            return False, "the adjusted file's unadjusted history differs from the snapshot"
+        prices = adjusted[raw_cols]
+        # c
+        before = apply_backward_adjustment(prices, usable[(ex <= cutoff).to_numpy(dtype=bool)])
+        if _digest_frame(*_history(before, cutoff)) != {k: snap[k] for k in ("rows", "columns", "keys")}:
+            return False, "(c) without the post-cutoff action(s) the adjusted history does not reproduce the snapshot"
+        # f
+        after = apply_backward_adjustment(prices, reached)
+        rebuilt = _digest_frame(*_history(after, cutoff))
+        if any(rebuilt["columns"].get(c) != now["columns"].get(c) for c in adj_cols):
+            return False, "(f) the current adjusted columns do not equal the rebuild with every reached action"
+        # d, e
+        for side, frame, unit in (("d", before, old), ("e", after, new)):
+            features = self._features(name, key, frame)
+            hist, col = _history(features, cutoff)
+            if col is None or not len(hist):
+                return False, f"({side}) the rebuilt features have no history rows"
+            got = _digest_frame(hist, col, columns=changed)
+            if got["rows"] != unit["rows"] or got["keys"] != unit["keys"]:
+                return False, f"({side}) the rebuilt features have different rows"
+            bad = [c for c in changed if got["columns"][c] != unit["columns"][c]]
+            if bad:
+                what = "snapshot" if side == "d" else "current"
+                return False, f"({side}) column(s) {bad} rebuilt from raw inputs do not equal the {what} digest"
+        return True, (f"factor-derived column(s) {changed} reproduced exactly from raw inputs, both without and with "
+                      f"the post-cutoff action(s): {desc}")
 
 
 def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, expected: dict | None = None,
@@ -691,6 +916,7 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             report.failures.append("expected-reparse given but corporate_actions is not being verified")
             return report
         reparse_by_sym, rp = _reparse_symbols(src.actions_dir, reparse, pd.Timestamp(index["cutoff"]), report)
+    checker = DerivedChecker(src, pd.Timestamp(index["cutoff"]))
     for name in names:
         path = src.out_dir / f"{name}.json"
         if name not in indexed or name not in now_names or not path.exists() or name in exempt_ok:
@@ -703,6 +929,10 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
         except Exception as exc:  # a dataset that cannot be recomputed is a failure, never a skip
             report.failures.append(f"{name}: cannot recompute ({type(exc).__name__}: {exc})")
             continue
+        if name in FACTOR_DERIVED_COLUMNS:
+            for key in sorted(set(snap["units"]) & set(now)):
+                if key not in rp and _only_derived_changed(name, snap["units"][key], now[key]):
+                    checker.want(name, key)
         skip: set[str] = set()
         if name == "corporate_actions":
             for sym in sorted(set(by_symbol) | rp):
@@ -736,10 +966,10 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             if name in fills_by_ds:
                 _compare_late_fill(name, key, snap["units"].get(key), now.get(key),
                                    src.features_dir / name[len("features_"):] / f"{key}.parquet", cutoff, fills_by_ds[name],
-                                   adj_cols, report, reparse=rp)
+                                   adj_cols, report, reparse=rp, derived=checker)
             else:
                 _compare_units(name, key, snap["units"].get(key), now.get(key), new_actions, adj_cols, report, approved_adj,
-                               reparse=rp)
+                               reparse=rp, derived=checker)
         logger.info("verified {} against snapshot (cutoff {})", name, cutoff)
     return report
 
@@ -811,9 +1041,9 @@ def main(argv=None, sources: Sources | None = None) -> int:
     for line in report.failures:
         logger.error("FAIL {}", line)
     logger.info("ALLOWED counts: new-action adjusted={} empty-column type={} owner-approved={} late fill={} "
-                "owner-approved reparse={} reparse (derived)={}",
+                "owner-approved reparse={} reparse (derived)={} new-action derived (reproduced)={}",
                 report.kinds["new-action adjusted"], report.kinds["empty-column type"], report.kinds["owner-approved"],
-                report.kinds["owner-approved late fill"], report.kinds[REPARSE], report.kinds[REPARSE_DERIVED])
+                report.kinds["owner-approved late fill"], report.kinds[REPARSE], report.kinds[REPARSE_DERIVED], report.kinds[NEW_DERIVED])
     logger.info("exempt datasets={}", len(report.exempt))
     if report.failures:
         logger.error("history guard FAILED: {} difference(s), {} allowed", len(report.failures), len(report.allowed))
