@@ -16,6 +16,14 @@ tree = dev.tree                                     # fixture (tmp PROCESSED_DAT
 W = pd.date_range("2017-01-06", periods=104, freq="W-FRI")   # two calendar years of weeks: 2017 and 2018 (2019-01-04 is week 104)
 
 
+W2 = pd.date_range("2017-01-06", periods=260, freq="W-FRI")
+
+
+def log2(rows):
+    return pd.DataFrame([dict(decision_date=W2[i], symbol=f"S{k}", published=True, fill_status="FILLED", y_net=y)
+                         for k, (i, y) in enumerate(rows)])
+
+
 def log(rows):
     """rows: [(week index, y_net)] published FILLED trades."""
     return pd.DataFrame([dict(decision_date=W[i], symbol=f"S{k}", published=True, fill_status="FILLED", y_net=y)
@@ -23,15 +31,18 @@ def log(rows):
 
 
 # ---------------------------------------------------------------------------------------------------------------- (a) hand-computed
+LOSERS = (1, 2, 3, 4, 9)
+
+
 def _hand_runs():
     """Five runs with explicit trades. Run r:
-      2017: weeks 0..9, one trade each; losers = r+1 of 10            -> FDR_2017 = (r+1)/10
+      2017: weeks 0..9, one trade each; losers = LOSERS[r] of 10     -> FDR_2017 = LOSERS[r]/10 (skewed: mean != median)
       2018: runs 0..3 trade in weeks 60..63 (4 trades, 2 losers)      -> FDR_2018 = 0.5; run 4 has NO 2018 trade
       net: winners +0.02, losers -0.01; ungated: one trade per week 0..99 of +0.001
     """
     runs = []
     for r in range(5):
-        rows = [(i, -0.01 if i <= r else 0.02) for i in range(10)]
+        rows = [(i, -0.01 if i < LOSERS[r] else 0.02) for i in range(10)]
         if r < 4:
             rows += [(60, -0.01), (61, -0.01), (62, 0.02), (63, 0.02)]
         runs.append((log(rows), log([(i, 0.001) for i in range(100)])))
@@ -42,26 +53,51 @@ def test_a_every_criterion_equals_the_hand_computed_seed_mean():
     runs = _hand_runs()
     sums = [m4.run_summary(g, u, W[:100], W[0]) for g, u in runs]
     go = m4.seed_mean_go(sums, invariants_passed=True)
-    # c2: run r FDR = (r+1+2)/14 for r<4, (4+1)/10 = 0.5 for r=4
-    fdr = [(1 + 2) / 14, (2 + 2) / 14, (3 + 2) / 14, (4 + 2) / 14, 5 / 10]
-    assert go["c2_value"] == pytest.approx(np.mean(fdr), abs=1e-15)
-    assert np.mean(fdr) == pytest.approx(0.35714285714285715) and go["c2"] is False      # 5/14 > 0.35: fails
-    # c3: 2017 mean of (r+1)/10 = 0.3 over 5 runs; 2018 = 0.5 over the 4 runs that published (run 4 left out), boundary passes
-    assert go["c3_year_means"] == pytest.approx({2017: 0.3, 2018: 0.5}) and go["c3_n_runs_by_year"] == {2017: 5, 2018: 4}
+    # c2: run r<4: (LOSERS[r] + 2) / 14; run 4: 9 / 10
+    fdr = [(1 + 2) / 14, (2 + 2) / 14, (3 + 2) / 14, (4 + 2) / 14, 9 / 10]
+    assert go["c2_value"] == pytest.approx(np.mean(fdr), abs=1e-15) and np.mean(fdr) != pytest.approx(np.median(fdr))
+    assert go["c2"] is (bool(np.mean(fdr) <= 0.35))                     # 0.4514 > 0.35: fails
+    # c3: 2017 mean of LOSERS/10 = 0.38 over 5 runs; 2018 = 0.5 over the 4 runs that published (run 4 left out), on the boundary
+    assert go["c3_year_means"] == pytest.approx({2017: 0.38, 2018: 0.5}) and go["c3_n_runs_by_year"] == {2017: 5, 2018: 4}
     assert go["c3"] is True
-    # c4: run r<4 publishes in 14 of 100 weeks, run 4 in 10 -> mean 0.132 < 0.20
+    # c4: runs 0-3 publish in 14 of 100 weeks, run 4 in 10 -> mean 0.132 < 0.20
     assert go["c4_value"] == pytest.approx((4 * 0.14 + 0.10) / 5) and go["c4"] is False
-    # c5: run r net = (losers*-0.01 + winners*0.02)/n - 0.001
+    # c5: run r net = mean of its trades - 0.001 (ungated)
     nets = []
     for r in range(5):
-        ys = [-0.01 if i <= r else 0.02 for i in range(10)] + ([-0.01, -0.01, 0.02, 0.02] if r < 4 else [])
+        ys = [-0.01 if i < LOSERS[r] else 0.02 for i in range(10)] + ([-0.01, -0.01, 0.02, 0.02] if r < 4 else [])
         nets.append(np.mean(ys) - 0.001)
-    assert go["c5_value"] == pytest.approx(np.mean(nets), abs=1e-15) and go["c5"] is True
-    assert go["status"] == "NO-GO"                                      # c4 fails
+    assert go["c5_value"] == pytest.approx(np.mean(nets), abs=1e-15) and np.mean(nets) != pytest.approx(np.median(nets))
+    assert go["c5"] is (bool(np.mean(nets) >= 0))
+    assert go["status"] == "NO-GO"
     # reported, not judged: each run's own worst year, then their mean
-    worst = [max((r + 1) / 10, 0.5) for r in range(4)] + [0.5]
+    worst = [0.5, 0.5, 0.5, 0.5, 0.9]
     assert go["worst_year_mean_reported"] == pytest.approx(np.mean(worst))
-    assert go["spread"]["c3"]["passes"] == 5 and go["spread"]["c2"]["values"] == pytest.approx(fdr)
+    assert go["spread"]["c2"]["values"] == pytest.approx(fdr) and go["spread"]["c3"]["passes"] == 4
+
+
+def test_a_c3_passes_on_the_year_means_while_the_worst_year_mean_would_fail():
+    """Each run has ONE bad year (FDR 1.0), a different year per run; the other years are clean. Every year's mean over the runs is
+    0.2 <= 0.5, so c3 passes; the mean of the runs' own worst years is 1.0 (reported only, never judged)."""
+    runs = []
+    for r in range(5):
+        rows = []
+        for yr in range(5):                                             # 2017..2021 at week offsets of 52
+            base = 52 * yr
+            rows += [(base, -0.01)] if yr == r else [(base, 0.02)]
+        runs.append((log2(rows), log2([(52 * yr, 0.0) for yr in range(5)])))
+    sums = [m4.run_summary(g, u, W2, W2[0]) for g, u in runs]
+    go = m4.seed_mean_go(sums, invariants_passed=True)
+    assert all(v == pytest.approx(0.2) for v in go["c3_year_means"].values()) and go["c3"] is True
+    assert go["worst_year_mean_reported"] == pytest.approx(1.0)
+
+
+def test_c_five_identical_runs_give_exactly_the_one_run_bootstrap():
+    """One set of week picks per draw for ALL runs: five copies of a run cannot differ from the run alone."""
+    g, u = _hand_runs()[1]
+    one, _ = m4.seed_mean_diff_bootstrap([(g, u)], n_boot=300, seed=11, block_len=4)
+    five, _ = m4.seed_mean_diff_bootstrap([(g, u)] * 5, n_boot=300, seed=11, block_len=4)
+    np.testing.assert_allclose(five, one, atol=1e-15)
 
 
 def test_a_c3_fails_when_one_years_mean_is_above_half_even_though_the_pooled_year_is_not():
