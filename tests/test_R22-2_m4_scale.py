@@ -333,3 +333,19 @@ def test_the_non_price_builders_read_only_DATE_from_the_adjusted_files():
         assert "ADJ_" not in src, name
     flows = (root / "flows.py").read_text(encoding="utf-8")
     assert "ADJUSTED_PRICES_DIR" not in flows and "ADJ_" not in flows
+
+
+def test_a_tie_is_a_tie_when_the_previous_close_is_missing():
+    """Round 2 (TESTER MEDIUM): the tie threshold must come from prices that exist whenever up_move does (the two highs), not from the
+    previous close, which can be missing while the highs and lows exist."""
+    rng = np.random.default_rng(5)
+    n = 200
+    c = np.round((50 + np.cumsum(rng.normal(0, 0.5, n))) / TICK) * TICK
+    h, lo = c + 0.35, c - 0.35
+    h[100], lo[100] = h[99] + 0.15, lo[99] - 0.15                         # the high rises exactly as much as the low falls
+    d = pd.DataFrame({"date": pd.bdate_range("2021-01-01", periods=n), "open": c, "high": h, "low": lo, "close": c, "volume": 1e5})
+    d.loc[99, "close"] = np.nan
+    base = m4_inputs.tiesafe_indicators(d)["adx_14_tiesafe"]
+    for k in (0.1, 1 / 3, 0.7, 1 / 7):
+        s = d.assign(**{x: d[x] * k for x in ("open", "high", "low", "close")}, volume=d["volume"] / k)
+        assert mismatches(base, m4_inputs.tiesafe_indicators(s)["adx_14_tiesafe"], False) == [], k
