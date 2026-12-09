@@ -1,6 +1,8 @@
 # LYNX security standard and threat model (R23-0)
 
-Status: DRAFT for the owner's review (2026-12-09). Nothing in R23-1..R23-6 starts before this is approved.
+Status: **APPROVED by the owner on 2026-12-09, with changes**: corrections to G1 and G7, the new row R23-0a, the new section SEC-LLM,
+master-key custody (DATA-9), account recovery (AUTH-8), and the decisions in section 9. Order of work: R20-16, then R24-1 (forward log
+build), then R23-0a, R23-1 and on (section 7).
 Scope: the API (`api/`), the website (`web/`), the mobile app (`mobile/`), the nightly pipeline (`scripts/`, `signals/`, `data/`), the
 database and cache (`docker-compose.yml`: Postgres, Redis, Neo4j), and the payment webhooks (not built yet).
 Out of scope here: `vanta/`, `data/` contents and the paper log are not changed by any R23 row.
@@ -38,18 +40,19 @@ Each of these is already proved by a test in the repository.
 | Mobile network | `https://` always. `http://` only in a dev build and only for localhost or the emulator. GET only; redirects refused. | `mobile/test/address.test.ts`, `mobile/test/client.test.ts` |
 | Mobile platform | Content covered whenever the app is not active; data dropped after 5 minutes away. | `mobile/test/background.test.ts` |
 | Repository | A pre-commit invariant suite runs on every commit and must not be bypassed. `web/` and `mobile/` ignore `.env*`. | `.githooks/pre-commit`, `static-scan` `.gitignore` tests |
+| CI | `.github/workflows/ci.yml` runs the invariant suite on every push and pull request to main, and fails if no test is collected. It runs no scanner yet (G7). | `.github/workflows/ci.yml` |
 
 ### Gaps found while writing this (to be fixed in the rows named)
 
 | # | Gap | Risk | Row |
 |---|---|---|---|
-| G1 | The repository root has **no committed `.gitignore`**. `.env` is ignored only by this machine's `.git/info/exclude`, so a fresh clone or CI checkout would not ignore it. | Secret leak to git | R23-4 |
-| G2 | `docker-compose.yml` publishes Postgres, Redis and Neo4j on all interfaces, with default passwords (`lynx_dev_only`) and no Redis password. | Data access from the LAN | R23-4 (dev), R27 (prod) |
+| G1 | The repository root has **no committed `.gitignore`**. A root `.gitignore` exists in the main checkout, but `.git/info/exclude` lists it (and `.env`), so it was never committed. Worktrees, fresh clones and CI checkouts do not ignore `.env`. | Secret leak to git | **R23-0a** |
+| G2 | `docker-compose.yml` publishes Postgres, Redis and Neo4j on all interfaces, with default passwords (`lynx_dev_only`) and no Redis password. A live risk on the owner's laptop today. | Data access from the LAN | **R23-0a** (dev), R27 (prod) |
 | G3 | API tokens are static and long-lived. Revoking one means editing the hash file; there are no expiry, refresh or sessions. | Stolen token stays valid | R23-2 |
 | G4 | No rate limiting, lockout, request-size limit or timeouts on the API or the web sign-in. | Brute force, DoS | R23-3 |
 | G5 | Web headers lack HSTS and Permissions-Policy. The API sends no security headers beyond `no-store`. | Downgrade, feature abuse | R23-3 |
 | G6 | The signal snapshot is validated but not signed. The API would serve any well-formed file placed at the path. | Tampered signals | R23-3 |
-| G7 | No secret scanning, SAST, dependency audit or SBOM in any pipeline. There is no CI yet. | Supply chain | R23-4 |
+| G7 | CI exists (`.github/workflows/ci.yml` runs the invariant suite on push), but it runs no secret scanning, SAST, dependency audit or SBOM. (The draft wrongly said there was no CI.) | Supply chain | R23-4 (scanners added to `ci.yml`) |
 | G8 | No user, admin, payment or personal-data store exists yet. Its controls must exist before the first personal field is stored. | Privacy breach | R23-1, R23-2 |
 | G9 | Mobile has no `FLAG_SECURE` on signal screens and no integrity check. | Screen capture, tampered client | R23-5 |
 
@@ -60,25 +63,27 @@ IDs are stable; tests and reports refer to them. "Test" names the test that will
 ### SEC-DATA: personal data (R23-1)
 | ID | Control | ASVS / MASVS | Test (to write) |
 |---|---|---|---|
-| DATA-1 | Personal-field register (`docs/security/PERSONAL_DATA.md`): every personal field, why it is needed, retention. A model field holding personal data that is not in the register fails. | ASVS V8.3.4 | `test_every_personal_field_is_registered` |
+| DATA-1 | Personal-field register (`docs/security/PERSONAL_DATA.md`): every personal field, why it is needed, retention. A model field holding personal data that is not in the register fails. **At launch the register holds exactly three fields: email, payment reference and device label** (owner, 2026-12-09). Any other field needs the owner's approval first. | ASVS V8.3.4 | `test_every_personal_field_is_registered`, `test_register_holds_only_the_launch_fields` |
 | DATA-2 | AES-256-GCM envelope encryption per field (cryptography lib). A random 96-bit nonce per value. A per-key-version data key wrapped by a master key held outside the DB and git. The key ID is stored with each value. | V6.2.1–6.2.5, V6.4.1 | `test_ciphertext_round_trip`, `test_db_column_holds_no_plaintext`, `test_tampered_ciphertext_is_refused`, `test_nonce_never_repeats` |
 | DATA-3 | Key rotation command: re-wraps or re-encrypts to the new key ID; old values stay readable until rotated; it is idempotent. | V6.4.2 | `test_rotation_rewrites_every_value_and_old_key_can_be_retired` |
+| DATA-9 | **Master-key custody** (for DATA-2 and DATA-3), owner 2026-12-09. An encrypted offline backup of the master key, kept off the laptop and apart from any DB backup. A documented recovery procedure (`docs/security/KEY_RECOVERY.md`): restore the key from the backup into a fresh store and read every value. A **rotation drill**: back up, rotate, remove the live key, restore from the backup, read every value, retire the old key. | V6.4.1, V6.4.2 | `test_rotation_drill_restores_from_backup_and_reads_every_value`, `test_key_backup_is_encrypted`, `test_recovery_doc_names_every_step` |
 | DATA-4 | Blind index `HMAC-SHA256(index_key, normalised value)` for email and phone lookups. Its key is separate from the encryption keys. | V6.2 | `test_lookup_by_email_uses_blind_index`, `test_blind_index_key_differs_from_data_key` |
-| DATA-5 | Passwords, if any, only with Argon2id (OWASP parameters). Tokens only as hashes. | V2.4.1, V2.4.4 | `test_password_hash_is_argon2id`, existing `test_hash_is_sha256_hex` |
+| DATA-5 | API tokens are 256-bit random and stored only as SHA-256 hashes (owner, 2026-12-09). No passwords exist (AUTH-1). Argon2id (OWASP parameters) applies only if passwords are ever added. | V2.4.1, V2.4.4 | existing `test_hash_is_sha256_hex`, `test_no_password_field_in_any_model` |
 | DATA-6 | Log scrubbing: emails, phones, tokens, card-like numbers and names are redacted before any sink. | V7.1.1, V7.1.2 | `test_log_scrubber_redacts_personal_data` (every sink) |
-| DATA-7 | DPDP: a consent record (what, when, version); data export (JSON of everything held); deletion (hard delete plus crypto-shred of the data key); retention purge job. | V8.3.1–8.3.8 | `test_export_contains_every_registered_field`, `test_delete_leaves_no_personal_row`, `test_purge_removes_expired` |
+| DATA-7 | DPDP: a consent record (what, when, version); data export (JSON of everything held); deletion (hard delete plus crypto-shred of the data key); retention purge job. **Retention (owner, 2026-12-09):** a deleted account's data is purged within 30 days; logs are kept 90 days; consent records and payment references are kept for the statutory accounting period, held as a config value. The owner confirms the years with an accountant before launch, and the purge job refuses to run in production while the value is unset. | V8.3.1–8.3.8 | `test_export_contains_every_registered_field`, `test_delete_leaves_no_personal_row`, `test_deleted_account_purged_within_30_days`, `test_logs_purged_after_90_days`, `test_accounting_retention_unset_refuses` |
 | DATA-8 | Error responses carry no personal data or stack traces. | V7.4.1 | `test_500_body_is_generic` |
 
 ### SEC-AUTH: authentication and sessions (R23-2)
 | ID | Control | ASVS / MASVS | Test (to write) |
 |---|---|---|---|
-| AUTH-1 | Passkeys (WebAuthn): challenge single-use and bound to origin and RP ID, user verification required, sign counter checked. | V2.7, V2.8 | `test_assertion_with_reused_challenge_fails`, `test_wrong_origin_fails`, `test_counter_regression_fails` |
+| AUTH-1 | **Passkeys (WebAuthn, fingerprint or face on the device) are the only sign-in. No password and no password fallback exist** (owner, 2026-12-09). Challenge single-use and bound to origin and RP ID, user verification required, sign counter checked. | V2.7, V2.8 | `test_assertion_with_reused_challenge_fails`, `test_wrong_origin_fails`, `test_counter_regression_fails` |
 | AUTH-2 | Mobile biometric unlocks a device-held key only; the server never receives biometric data. | MASVS-AUTH-2 | `static-scan: no biometric payload in any request` |
 | AUTH-3 | Access tokens live 15 minutes or less. Refresh tokens rotate on use; reuse of an old refresh token revokes the whole family. | V3.5, V3.3 | `test_expired_access_token_401`, `test_refresh_reuse_revokes_family` |
 | AUTH-4 | Server-side session store: sign-out and admin revoke take effect on the next request. | V3.3.1, V3.3.4 | `test_revoked_session_401` |
 | AUTH-5 | Web: CSRF token (double-submit or synchroniser) on every state-changing request, in addition to SameSite=Strict and the Origin check. | V4.2.2 | `test_post_without_csrf_token_403` |
 | AUTH-6 | Admin: a separate route prefix, MFA required, deny by default, an append-only audit log of every admin action. | V4.1.3, V4.3.1, V7.2.2 | `test_admin_route_without_mfa_403`, `test_every_admin_route_writes_audit`, `test_new_route_is_denied_by_default` |
 | AUTH-7 | Broken access control: tier matrix (Lite cannot reach Pro or Max data), IDOR (user A cannot reach B's data), expired or revoked token refused. | V4.1.1, V4.2.1 | existing `test_tier_matrix`, plus `test_idor_other_users_resource_404` |
+| AUTH-8 | **Account recovery by email** (owner, 2026-12-09). The code is random, single-use, short-lived (15 minutes, a config value), stored only as a hash, and rate-limited per account and per IP. A valid code only allows registering a **new passkey**; it never signs the user in by itself. Recovery revokes all sessions and refresh tokens and notifies the user by email. The response never reveals whether an email address has an account. | V2.5.1–2.5.7 | `test_recovery_code_single_use`, `test_recovery_code_expires`, `test_recovery_rate_limited`, `test_recovery_requires_new_passkey`, `test_recovery_revokes_all_sessions`, `test_recovery_notifies_user`, `test_recovery_does_not_reveal_account` |
 
 ### SEC-APP: hardening (R23-3)
 | ID | Control | ASVS | Test (to write) |
@@ -93,12 +98,12 @@ IDs are stable; tests and reports refer to them. "Test" names the test that will
 ### SEC-SUPPLY: supply chain and secrets (R23-4)
 | ID | Control | Test (to write) |
 |---|---|---|
-| SUP-1 | Root `.gitignore` committed with `.env*` (except `.env.example`), keys and token files (fixes G1). | `test_root_gitignore_ignores_env_and_keys` |
-| SUP-2 | gitleaks in the pre-commit hook and in CI. | `test_pre_commit_runs_gitleaks` (hook content); a CI job with a planted fake secret must fail |
-| SUP-3 | bandit, semgrep, pip-audit, npm audit and eslint-plugin-security in CI, failing on high severity. | CI config test, plus one planted finding per tool |
+| SUP-1 | **(R23-0a)** Root `.gitignore` committed with `.env*` (except `.env.example`), keys and token files, and removed from the local exclude list (fixes G1). | `test_root_gitignore_ignores_env_and_keys`, `test_root_gitignore_is_tracked` |
+| SUP-2 | gitleaks in the pre-commit hook and as a job in `.github/workflows/ci.yml`. | `test_pre_commit_runs_gitleaks` (hook content); a CI job with a planted fake secret must fail |
+| SUP-3 | bandit, semgrep, pip-audit, npm audit and eslint-plugin-security as jobs in `.github/workflows/ci.yml`, failing on high severity. | CI config test, plus one planted finding per tool |
 | SUP-4 | Dependabot; pinned lockfiles (exist: `requirements/lockfile.txt`, `package-lock.json`); a CycloneDX SBOM per release. | `test_lockfiles_pinned`, release job produces the SBOM |
 | SUP-5 | Secret-exposure runbook: rotate, revoke, purge history. | document check |
-| SUP-6 | Dev compose binds Postgres, Redis and Neo4j to 127.0.0.1, with passwords from `.env` and no default passwords (fixes G2). | `test_compose_binds_localhost_and_has_no_default_passwords` |
+| SUP-6 | **(R23-0a)** Dev compose binds Postgres, Redis and Neo4j to 127.0.0.1 only, with passwords from `.env`, Redis started with `requirepass`, and no default passwords anywhere: compose refuses to start if a password is unset (fixes G2). | `test_compose_binds_localhost_and_has_no_default_passwords`, `test_redis_requires_password` |
 
 ### SEC-MOB: mobile (R23-5)
 | ID | Control | MASVS | Test (to write) |
@@ -107,6 +112,19 @@ IDs are stable; tests and reports refer to them. "Test" names the test that will
 | MOB-2 | `FLAG_SECURE` on signal screens; background cover (in place). | PLATFORM-3 | `test_signal_screens_set_secure_flag` |
 | MOB-3 | TLS only; `usesCleartextTraffic=false`; no ATS exceptions. | NETWORK-1 | app.json / manifest scan |
 | MOB-4 | Play Integrity / App Attest before paid content: **design now, switch on at release**. | RESILIENCE-1..3 | none until switched on |
+
+### SEC-LLM: the Qwen extractor and the explanation layer (OWASP Top 10 for LLM Applications, 2025)
+Owner's addition, 2026-12-09. These apply in the stages that build each component (the knowledge-graph extractor and the explanation
+layer), with tests written first there. The LLM never decides, scores or ranks (CLAUDE.md); these controls make that provable.
+
+| ID | Control | OWASP LLM | Test (to write) |
+|---|---|---|---|
+| LLM-1 | Announcement text is untrusted data. It is passed only as delimited data, never as instructions. The extractor has no tools, network or write access. | LLM01 prompt injection, LLM06 excessive agency | `test_planted_instructions_in_announcements_change_nothing`: fixtures with planted instructions ("ignore previous instructions", fake schema fields, fake source spans, requests to rank a stock); the output equals the clean run or is refused |
+| LLM-2 | Extractor output is validated against its strict schema (`extra="forbid"`); anything else is refused, never repaired. Every `source_span` must occur verbatim in the source text, or the fact is dropped. | LLM05 improper output handling, LLM09 misinformation | `test_extractor_output_off_schema_is_refused`, `test_source_span_not_verbatim_is_dropped` |
+| LLM-3 | Explanations are rendered as plain text only on web and mobile: no HTML, Markdown links or script. | LLM05 | `test_explanation_is_plain_text_web`, `test_explanation_is_plain_text_mobile` |
+| LLM-4 | An explanation states only facts present in the decision's evidence. Any number, name or claim not in the evidence makes the whole explanation fall back to the fixed template. | LLM09 misinformation | `test_fact_not_in_evidence_falls_back_to_template` |
+| LLM-5 | The LLM can never change a signal: signal, score, rank, publication flag and every number in the snapshot are identical with the LLM on, off, or returning adversarial text. | LLM06 excessive agency | `test_llm_cannot_change_a_signal` |
+| LLM-6 | No secret, token or personal data in any prompt; prompts and outputs pass the log scrubber (DATA-6). | LLM02 sensitive information disclosure | `test_prompt_holds_no_secret_or_personal_data` |
 
 ### SEC-PERF: abuse resilience (R23-6)
 | ID | Control | Test |
@@ -153,7 +171,8 @@ S spoofing, T tampering, R repudiation, I information disclosure, D denial of se
 | STRIDE | Threat | Control | Test |
 |---|---|---|---|
 | S | Stolen or guessed token used to sign in | AUTH-1, AUTH-3, APP-3 | `test_sign_in_rate_limited`, `test_expired_access_token_401` |
-| S | Phishing of credentials | Passkeys are origin-bound (AUTH-1) | `test_wrong_origin_fails` |
+| S | Phishing of credentials | Passkeys are origin-bound (AUTH-1); no password exists to phish | `test_wrong_origin_fails` |
+| S | Account takeover through recovery | AUTH-8: single-use, short-lived, rate-limited email codes; recovery needs a new passkey, revokes all sessions and notifies the user | `test_recovery_requires_new_passkey`, `test_recovery_revokes_all_sessions`, `test_recovery_notifies_user` |
 | R | User denies an account change or a deletion request | Consent and account events logged with time and actor (DATA-7) | `test_consent_record_written` |
 | I | One user reads another's data (IDOR) | AUTH-7 | `test_idor_other_users_resource_404` |
 | E | Lite user reaches Pro or Max data | Server-side tiers | `test_tier_matrix` (exists) |
@@ -193,7 +212,7 @@ S spoofing, T tampering, R repudiation, I information disclosure, D denial of se
 | STRIDE | Threat | Control | Test |
 |---|---|---|---|
 | S | Fake API server (typed address) | https only in release (in place); certificate validation by the platform; no pinning bypass | `mobile/test/address.test.ts` (exists) |
-| T | Repackaged app shows altered signals | Signed snapshot verifiable on device (APP-5 public key); Play Integrity at release (MOB-4) | `test_app_refuses_unsigned_snapshot` |
+| T | Repackaged app shows altered signals | TLS to our API now; the on-device Ed25519 check of the snapshot (APP-5 public key) is switched on with MOB-4 at release (owner, 2026-12-09) | `test_app_refuses_unsigned_snapshot` (at release) |
 | I | Token taken from storage or a backup | Secure store, device-only, no backup (in place) | `mobile/test/static-scan.test.ts` |
 | I | Screen capture of signals | Cover (in place), FLAG_SECURE (MOB-2) | `test_signal_screens_set_secure_flag` |
 | I | Debug logs in release | MOB-1 | release static scan |
@@ -217,6 +236,7 @@ S spoofing, T tampering, R repudiation, I information disclosure, D denial of se
 | T | SQL injection | Parameterised SQLAlchemy only (APP-1) | `test_no_raw_sql_string_formatting` |
 | I | Disk, backup or dump read | Field encryption (DATA-2) so dumps hold ciphertext; disk and backup encryption (R27) | `test_db_column_holds_no_plaintext` |
 | I | Master key stolen together with the DB | Master key outside the DB and git (env or secret file now, KMS or Vault later) | `test_master_key_never_in_db_or_repo` |
+| D | Master key lost (laptop failure), so all personal data becomes unreadable | Encrypted offline backup off the laptop, recovery procedure, rotation drill (DATA-9) | `test_rotation_drill_restores_from_backup_and_reads_every_value` |
 | R | Untracked data changes | Audit table for admin and account changes (AUTH-6) | audit tests |
 | D | Expensive queries | Indexes per query, statement timeout (PERF-2) | `EXPLAIN` tests |
 | E | App role can alter the schema or read other tables | Least-privilege DB roles: the API role is read-only on signals | `test_api_role_cannot_write` |
@@ -233,7 +253,8 @@ S spoofing, T tampering, R repudiation, I information disclosure, D denial of se
 
 ## 7. Order of work and review
 
-R23-0 (this document) → owner review → R23-1 personal data → R23-2 auth → R23-3 hardening → R23-4 supply chain → R23-5 mobile → R23-6
+R20-16 and R24-1 come first (owner, 2026-12-09). Then: R23-0 (this document, approved) → **R23-0a: SUP-1 and SUP-6 (G1, G2), one
+small row** → R23-1 personal data → R23-2 auth → R23-3 hardening → R23-4 supply chain → R23-5 mobile → R23-6
 performance. Each row: tests first, then code, mutation proofs, TESTER review, LEAD security review; reported separately. No row touches
 `vanta/`, `data/` or the paper log.
 
@@ -244,15 +265,11 @@ allowing only 443 and a restricted 22, fail2ban, automatic security updates, con
 full-disk and backup encryption with a tested restore; intrusion and uptime alerts; an OWASP ZAP scan of staging; an incident-response
 runbook and breach-notification plan (DPDP); `security.txt`; an external penetration test before public launch.
 
-## 9. Decisions for the owner
+## 9. Decisions (owner, 2026-12-09)
 
-1. **API token hashing.** API tokens are 256-bit random, so plain SHA-256 is the accepted practice for them. Argon2id is for passwords.
-   Should DATA-5 keep SHA-256 for tokens and use Argon2id only if passwords are ever added? (Recommended: yes.)
-2. **Passwords at all?** With passkeys as the main sign-in, should a password fallback exist? (Recommended: no. Use passkeys plus an email
-   recovery code; this removes credential stuffing.)
-3. **Personal fields.** Which fields does the product need at launch? The proposal is email, payment reference and device label only;
-   name and phone only if a feature needs them.
-4. **Mobile snapshot check (6.5 T).** Should the app also verify the Ed25519 signature on device, or rely on TLS to our API? (Recommended:
-   rely on TLS now, add on-device checking with MOB-4.)
-5. **Retention.** Propose limits per field, e.g. deleted-account data purged in 30 days and payment references kept for the legal
-   accounting period.
+1. **API token hashing:** SHA-256 for the 256-bit API tokens; Argon2id only if passwords ever exist (DATA-5).
+2. **Passwordless:** passkeys (fingerprint or face) are the only sign-in, with email recovery as in AUTH-8. No password fallback (AUTH-1).
+3. **Personal fields at launch:** email, payment reference and device label only (DATA-1).
+4. **Mobile snapshot check:** rely on TLS now; the on-device signature check comes with MOB-4 at release (6.5).
+5. **Retention:** deleted-account data purged within 30 days; logs kept 90 days; consent records and payment references kept for the
+   statutory accounting period, as a config value whose years the owner confirms with an accountant before launch (DATA-7).
