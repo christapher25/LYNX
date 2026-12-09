@@ -122,3 +122,19 @@ def test_the_hundred_thousand_character_cases_stay_under_50_ms(text):
     scrubber.scrub(text)
     scrubber.scrub_exception(text)
     assert time.perf_counter() - t < 0.1                                        # two calls, 50 ms each
+
+
+def test_a_token_fragment_at_the_start_of_the_tail_is_redacted_not_kept():
+    """The tail starts inside an unbroken run with no separator within the cut-back window: the fragment (the end of a 64-hex hash, which the hash
+    pattern cannot recognise any more) must not be logged."""
+    n = 12_000
+    start = n - HALF
+    token = "9f3a1c" * 11 + "ab"                                                 # 66 hex characters: its last 44 fall inside the tail
+    run = token + "k" * 400
+    left = ("w " * n)[: start - 22]
+    right = ("w " * n)[: n - len(left) - len(run)]
+    text = left + run + right
+    assert text[start - 1] != " " and len(text) == n
+    out = scrubber.scrub_exception(text)
+    assert token[30:] not in out and "9f3a1c9f3a1c" not in out and "[REDACTED]" in out
+    assert out.endswith("w") or out.endswith("w ")

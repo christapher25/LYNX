@@ -15,7 +15,8 @@ REDACTED = "[REDACTED]"
 SCRUB_MAX = 8000                                                           # characters of one message, exception text or extra value that are scrubbed
 _RUN = SCRUB_MAX                                                           # token run bound: any token inside the cap is matched whole (still linear: the cap bounds the input)
 _AT = r"(?:@|%40|&#0*64;|&#x0*40;|&commat;)"
-_EMAIL = re.compile(r"""(?:"[^"\r\n]{1,64}"|[\w.%+'-]{1,64})""" + _AT + r"""[\w.-]{1,253}\.\w{2,}""", re.IGNORECASE)         # \w is Unicode: local parts and IDN domains
+_EMAIL = re.compile(r"""(?:"[^"\r\n]{1,""" + str(_RUN) + r"""}"|(?<![\w.%+'-])[\w.%+'-]{1,""" + str(_RUN) + r"""})""" + _AT + r"""[\w.-]{1,253}\.\w{2,}""",
+                    re.IGNORECASE)     # the local part is taken whole from the start of its run (the lookbehind keeps the scan linear)         # \w is Unicode: local parts and IDN domains
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{0,%d}" % (_RUN, _RUN, _RUN))
 _BASIC = re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=_-]{6,%d}" % _RUN)
 _SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^\s,;}&]+)""")
@@ -48,17 +49,54 @@ _CUT_BACK = 300                                                            # the
 _SEPARATORS = " \t\r\n,;\"'=&?/<>()[]{}"
 
 
+EXC_HALF = 4000                                                            # exception text over the cap keeps this many characters at each end
+
+
+def _head(text: str, limit: int) -> tuple[str, str]:
+    """(the kept head of text[:limit], what stands in for the cut-off fragment). The cut backs up to a separator within _CUT_BACK characters; with none
+    the trailing run of non-whitespace is dropped and REDACTED stands in for it, so no part of a token that straddles the cut is ever logged."""
+    if text[limit] in _SEPARATORS:
+        return text[:limit], ""
+    for i in range(limit - 1, limit - _CUT_BACK, -1):
+        if text[i] in _SEPARATORS:
+            return text[:i], ""
+    j = limit
+    while j > 0 and not text[j - 1].isspace():
+        j -= 1
+    return text[:j], REDACTED
+
+
+def _tail(text: str, limit: int) -> tuple[str, str]:
+    """The mirror image for the last `limit` characters: (the kept tail, the stand-in for the fragment at its start)."""
+    start = len(text) - limit
+    if text[start - 1] in _SEPARATORS:
+        return text[start:], ""
+    for k in range(start, start + _CUT_BACK):
+        if text[k] in _SEPARATORS:
+            return text[k + 1:], ""
+    m = start
+    while m < len(text) and not text[m].isspace():
+        m += 1
+    return text[m:], REDACTED
+
+
 def scrub(text: str) -> str:
-    """Scrub at most SCRUB_MAX characters; the rest is DROPPED and replaced by "[TRUNCATED n chars]", so nothing unscrubbed is ever logged and the cost is
-    bounded (the patterns are bounded too: an attacker-sized string cannot stall logging)."""
+    """Scrub at most SCRUB_MAX characters (messages and extras keep the head only); the rest is DROPPED and replaced by "[TRUNCATED n chars]", so nothing
+    unscrubbed is ever logged and the cost is bounded (the patterns are bounded too: an attacker-sized string cannot stall logging)."""
     if len(text) > SCRUB_MAX:
-        cut = SCRUB_MAX
-        for i in range(SCRUB_MAX - 1, SCRUB_MAX - _CUT_BACK, -1):
-            if text[i] in _SEPARATORS:
-                cut = i
-                break
-        return _scrub(text[:cut]) + f"[TRUNCATED {len(text) - cut} chars]"
+        kept, stand_in = _head(text, SCRUB_MAX)
+        return _scrub(kept) + stand_in + f"[TRUNCATED {len(text) - len(kept)} chars]"
     return _scrub(text)
+
+
+def scrub_exception(text: str) -> str:
+    """Exception text over the cap keeps its head and its tail (EXC_HALF characters each, scrubbed, the cut rules of `scrub` at both inner edges) with
+    "[TRUNCATED n chars]" between them, so the final `ValueError: ...` line survives."""
+    if len(text) <= SCRUB_MAX:
+        return _scrub(text)
+    head, head_mark = _head(text, EXC_HALF)
+    tail, tail_mark = _tail(text, EXC_HALF)
+    return _scrub(head) + head_mark + f"[TRUNCATED {len(text) - len(head) - len(tail)} chars]" + tail_mark + _scrub(tail)
 
 
 def _scrub(text: str) -> str:
@@ -89,7 +127,7 @@ def _patch(record) -> None:
     exc = record["exception"]
     if exc is not None and exc.type is not None:
         text = "".join(traceback.format_exception(exc.type, exc.value, exc.traceback))
-        msg += "\n" + scrub(text).rstrip()
+        msg += "\n" + scrub_exception(text).rstrip()
         record["exception"] = None
     record["message"] = msg
     record["extra"].update({k: _scrub_value(k, v) for k, v in list(record["extra"].items())})
