@@ -313,10 +313,9 @@ def test_judge_with_52_matured_weeks_still_only_refuses_the_report_is_a_later_ta
 def test_an_incomplete_week_does_not_count_toward_the_52(tmp_path):
     log = mklog(tmp_path)
     _populate(log, 52, skip_week=10)
-    with pytest.raises(fl.Refused, match="51"):
-        fl.judge(log, 60)
-    with pytest.raises(fl.Refused, match="later task"):
-        fl.judge(log, 20)
+    for h in fl.HORIZONS:                    # FORWARD_PREREG section 4: all five runs at BOTH horizons, so it counts for neither
+        with pytest.raises(fl.Refused, match="51"):
+            fl.judge(log, h)
 
 
 # ---------------------------------------------------------------------------------------------------------------- models
@@ -459,8 +458,8 @@ def world(tmp_path):
     store = fl.ModelStore(tmp_path / "models", cols=COLS, loader=load_linear)
     store.fit(2027, lambda h, r, s, d: d.write_text(json.dumps({"w": [(s + 1) * 0.1, 0.05]}), encoding="utf-8"), good_panel())
     cal = fl.Calibration(tmp_path / "cal", clock=clock)
-    cal.build(cal_scores(60), last_week=pd.Timestamp("2026-12-25"))
-    out = cal_scores(60)[["decision_date", "symbol", "horizon"]].drop_duplicates()
+    cal.build(cal_scores(52), last_week=pd.Timestamp("2026-12-25"))
+    out = cal_scores(52)[["decision_date", "symbol", "horizon"]].drop_duplicates()
     out = out.assign(y_net=np.random.default_rng(1).normal(0.0, 0.05, len(out)), fill_status="FILLED",
                      matured_at=out["decision_date"] + pd.Timedelta(days=100))
     clock.set("2027-06-01 12:00:00")
@@ -557,8 +556,10 @@ def test_decide_after_the_deadline_records_the_week_as_missed(world):
 
 
 def test_the_gate_sees_only_calibration_rows_that_had_matured_by_T(world):
-    """Outcomes whose matured_at is after T never reach the gate: n_calibration is the same with and without a poisoned late outcome."""
+    """n_calibration never exceeds the calibration rows whose outcome had matured by T (matured_at <= T); later outcomes are invisible."""
     run_decide(world)
     a = world["log"].read_decision(T)
-    assert (a["n_calibration"] > 0).any()
-    assert (a["n_calibration"] <= 60 * 30).all()
+    frame = world["cal"].frame()
+    matured = frame[(frame["horizon"] == 20) & (frame["run"] == 0) & (frame["matured_at"] <= T)]
+    n = a[(a["horizon"] == 20) & (a["arm"] == "a")]["n_calibration"].dropna()
+    assert n.max() > 0 and n.max() <= len(matured) < len(frame[(frame["horizon"] == 20) & (frame["run"] == 0)])
