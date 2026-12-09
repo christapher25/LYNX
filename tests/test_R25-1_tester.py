@@ -397,7 +397,6 @@ def test_a_module_level_skip_has_no_double_colon_and_is_caught_by_the_count(tmp_
     assert code == 1 and "not named by any line" in next(env["log_dir"].glob("*.txt")).read_text(encoding="utf-8")
 
 
-@pytest.mark.xfail(strict=True, reason="R25-1 round 3 TESTER finding (LOW): duplicates in the named lines hide unnamed skips")
 def test_XFAIL_R25_ROUND4_a_repeated_line_naming_a_listed_skip_does_not_hide_a_module_level_skip(tmp_path):
     """The unnamed-skip count is `summary count - len(named lines)`, and `len` counts duplicates. One stray repeated line (a test that prints to
     the real stdout, a rerun plugin, a retry) lets an unnamed module-level skip through. Fix: dedupe, and require the summary count to equal
@@ -407,7 +406,6 @@ def test_XFAIL_R25_ROUND4_a_repeated_line_naming_a_listed_skip_does_not_hide_a_m
     assert _skip_run(tmp_path, out)[0] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="R25-1 round 3 TESTER finding (INFO): the skipped count is read from the LAST '<n> skipped' anywhere in the output")
 def test_XFAIL_R25_ROUND4_a_clean_run_with_no_skips_is_not_failed_by_the_words_in_a_test_id_or_reason(tmp_path):
     """With zero skips the final summary has no 'skipped', so the regex falls back to any earlier '<n> skipped' text, for example a
     parametrize id or an xfail reason. A false FAIL (safe, but it will confuse): read the count from the final summary line only."""
