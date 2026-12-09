@@ -342,6 +342,8 @@ def _date_text(value) -> pd.Timestamp:
     t = pd.Timestamp(value)
     if pd.isna(t):
         raise ValueError(f"not a date: {value!r}")
+    if t.tzinfo is not None:
+        raise ValueError(f"{value!r} carries a timezone; a last price date is a plain calendar day")
     return t.normalize()
 
 
@@ -452,8 +454,12 @@ def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, repo
             changed.append("<delisted-status columns>")
     if not changed:
         return
+    new_ok, new_detail = False, ""
     if name == "adjusted" and key in allowed_adj and all(c in adj_cols for c in changed):
-        report.allow("new-action adjusted", f"{where}: adjusted column(s) {changed} changed; symbol has a new corporate action after the cutoff")
+        new_ok, new_detail = derived.check_adjusted(key) if derived is not None else (False, "not checked: no checker")
+    if new_ok:
+        report.allow("new-action adjusted", f"{where}: adjusted column(s) {changed} changed; symbol has a new corporate action after the "
+                                            f"cutoff, reproduced exactly from raw prices and the action file: {new_detail}")
     elif name == "adjusted" and key in approved_adj and all(c in adj_cols for c in changed):
         report.allow("owner-approved", f"{where}: adjusted column(s) {changed} changed; owner-approved correction")
     elif name == "adjusted" and key in reparse and all(c in adj_cols for c in changed):
@@ -467,6 +473,13 @@ def _compare_units_inner(name, key, where, old, new, allowed_adj, adj_cols, repo
             report.allow(NEW_DERIVED, f"{where}: {detail}")
         else:
             report.failures.append(f"{where}: column(s) changed {changed}; new-action derived rule: {detail}")
+    elif name == "adjusted" and key in allowed_adj:
+        raw_changed = [c for c in changed if c not in adj_cols]
+        if raw_changed:
+            report.failures.append(f"{where}: column(s) changed {changed}; new-action rule: (raw) unadjusted column(s) {raw_changed} "
+                                   "differ from the snapshot on history rows")
+        else:
+            report.failures.append(f"{where}: adjusted column(s) {changed} changed; new-action rule: {new_detail}")
     elif name == "universe" and reparse and changed == ["AVG_TURNOVER"]:
         report.allow(REPARSE_DERIVED, f"{where}: AVG_TURNOVER changed (membership, RANK, FIRST_DATE and delisted status "
                                       "unchanged); owner-approved reparse")
@@ -836,6 +849,8 @@ class DerivedChecker:
         self.wanted: dict[str, set[str]] = {}
         self._adj_snap: dict | None = None
         self._raw: dict[str, object] = {}
+        self._acts: dict[str, object] = {}
+        self._repro: dict[str, tuple] = {}
 
     def want(self, name: str, key: str) -> None:
         self.wanted.setdefault(name, set()).add(key)
@@ -871,9 +886,75 @@ class DerivedChecker:
         summaries, days, bans, ban_ok = self.raw(name, key)
         return build_symbol_features(key, panel, summaries.get(key), days, bans.get(key, set()), ban_ok)
 
+    def _actions(self, key: str):
+        """(usable, ex, reached, new_reached) for the symbol, loaded once per run; None when it has no action file."""
+        from data.adjust_prices import split_reached_actions
+        if key not in self._acts:
+            path = self.src.actions_dir / f"{key}.parquet"
+            if not path.exists():
+                self._acts[key] = None
+            else:
+                b, last = self.window
+                acts = pd.read_parquet(path)
+                usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
+                ex = pd.to_datetime(usable["ex_date"], errors="coerce").dt.normalize()
+                reached, _ = split_reached_actions(usable, last)
+                new_reached = usable[_is_new(usable["ex_date"], b, last).to_numpy(dtype=bool)]
+                self._acts[key] = (usable, ex, reached, new_reached)
+        return self._acts[key]
+
+    def _reproduce(self, key: str) -> tuple[bool, str, dict]:
+        """The shared (raw), (c) and (f) checks on the symbol's adjusted file and action file, once per symbol per run. The factors come
+        from apply_backward_adjustment over the raw columns and the action rows, never from the current ADJ_ columns."""
+        if key not in self._repro:
+            self._repro[key] = self._reproduce_once(key)
+        return self._repro[key]
+
+    def _reproduce_once(self, key: str) -> tuple[bool, str, dict]:
+        from data.adjust_prices import apply_backward_adjustment
+        src, cutoff = self.src, self.cutoff
+        b, _ = self.window
+        usable, ex, reached, new_reached = self._actions(key)
+        desc = "; ".join(f"{pd.Timestamp(r.ex_date).date()} {r.action_type} factor={r.adjustment_factor}" for r in new_reached.itertuples())
+        snap = self.adjusted_snapshot().get(key)
+        if snap is None:
+            return False, "no adjusted unit in the snapshot", {}
+        adjusted = pd.read_parquet(src.adjusted_dir / f"{key}.parquet")
+        adj_cols = adjusted_columns()
+        raw_cols = [c for c in adjusted.columns if c not in adj_cols]
+        now = _digest_frame(*_history(adjusted, cutoff))
+        if now["rows"] != snap["rows"] or now["keys"] != snap["keys"] or set(now["columns"]) != set(snap["columns"]) \
+                or any(now["columns"][c] != snap["columns"][c] for c in raw_cols):
+            return False, "(raw) the adjusted file's unadjusted history differs from the snapshot", {}
+        prices = adjusted[raw_cols]
+        before = apply_backward_adjustment(prices, usable[(ex.notna() & (ex <= b)).to_numpy(dtype=bool)])
+        if _digest_frame(*_history(before, cutoff)) != {k: snap[k] for k in ("rows", "columns", "keys")}:
+            return False, "(c) without the new action(s) the adjusted history does not reproduce the snapshot", {}
+        after = apply_backward_adjustment(prices, reached)
+        rebuilt = _digest_frame(*_history(after, cutoff))
+        if any(rebuilt["columns"].get(c) != now["columns"].get(c) for c in adj_cols):
+            return False, "(f) the current adjusted columns do not equal the rebuild with every reached action", {}
+        return True, desc, {"before": before, "after": after, "desc": desc}
+
+    def check_adjusted(self, key: str) -> tuple[bool, str]:
+        """The new-action allowance for an `adjusted` unit: the symbol needs a new factor-bearing action and (raw), (c), (f) must hold.
+        No F&O or delivery input is needed. Any exception or missing input: not admitted, with the reason."""
+        try:
+            if self.window is None:
+                return False, "not checked: no valid B / L for the new-action rule"
+            b, last = self.window
+            acts = self._actions(key)
+            if acts is None:
+                return False, "no corporate-actions file"
+            if acts[3].empty:
+                return False, f"(a) no factor-bearing action with ex-date after {b.date()} (B) and on or before {last.date()} (L)"
+            ok, why, _ = self._reproduce(key)
+            return ok, why
+        except Exception as exc:  # never admits
+            return False, f"not reproduced ({type(exc).__name__}: {exc})"
+
     # ---- the checks
     def _check(self, name, key, changed, old, new) -> tuple[bool, str]:
-        from data.adjust_prices import apply_backward_adjustment, split_reached_actions
         src, cutoff = self.src, self.cutoff
         if self.window is None:
             return False, "not checked: no valid B / L for the new-action rule"
@@ -884,42 +965,20 @@ class DerivedChecker:
         missing = [k for k, v in needed.items() if v is None]
         if missing:
             return False, f"raw inputs not configured ({missing})"
-        path = src.actions_dir / f"{key}.parquet"
-        if not path.exists():
+        acts = self._actions(key)
+        if acts is None:
             return False, "no corporate-actions file"
-        acts = pd.read_parquet(path)
-        usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
-        ex = pd.to_datetime(usable["ex_date"], errors="coerce").dt.normalize()
-        reached, _ = split_reached_actions(usable, last)
-        new_reached = usable[_is_new(usable["ex_date"], b, last).to_numpy(dtype=bool)]
+        usable, ex, reached, new_reached = acts
         # a
         if new_reached.empty:
             return False, f"(a) no factor-bearing action with ex-date after {b.date()} (B) and on or before {last.date()} (L)"
         types = new_reached["action_type"].astype(str).str.strip().str.lower()
         if not types.isin(QUALIFYING_TYPES).all():
             return False, f"(a) a new factor action is not a split or bonus: {sorted(set(types) - QUALIFYING_TYPES)}"
-        desc = "; ".join(f"{pd.Timestamp(r.ex_date).date()} {r.action_type} factor={r.adjustment_factor}" for r in new_reached.itertuples())
-        # the adjusted file's raw columns, checked against the snapshot
-        snap = self.adjusted_snapshot().get(key)
-        if snap is None:
-            return False, "no adjusted unit in the snapshot"
-        adjusted = pd.read_parquet(src.adjusted_dir / f"{key}.parquet")
-        adj_cols = adjusted_columns()
-        raw_cols = [c for c in adjusted.columns if c not in adj_cols]
-        now = _digest_frame(*_history(adjusted, cutoff))
-        if now["rows"] != snap["rows"] or now["keys"] != snap["keys"] or set(now["columns"]) != set(snap["columns"]) \
-                or any(now["columns"][c] != snap["columns"][c] for c in raw_cols):
-            return False, "the adjusted file's unadjusted history differs from the snapshot"
-        prices = adjusted[raw_cols]
-        # c: the snapshot state holds every action with ex_date <= B
-        before = apply_backward_adjustment(prices, usable[(ex.notna() & (ex <= b)).to_numpy(dtype=bool)])
-        if _digest_frame(*_history(before, cutoff)) != {k: snap[k] for k in ("rows", "columns", "keys")}:
-            return False, "(c) without the new action(s) the adjusted history does not reproduce the snapshot"
-        # f
-        after = apply_backward_adjustment(prices, reached)
-        rebuilt = _digest_frame(*_history(after, cutoff))
-        if any(rebuilt["columns"].get(c) != now["columns"].get(c) for c in adj_cols):
-            return False, "(f) the current adjusted columns do not equal the rebuild with every reached action"
+        ok, why, ctx = self._reproduce(key)
+        if not ok:
+            return False, why
+        before, after, desc = ctx["before"], ctx["after"], ctx["desc"]
         # d, e
         for side, frame, unit in (("d", before, old), ("e", after, new)):
             features = self._features(name, key, frame)

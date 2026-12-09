@@ -972,6 +972,20 @@ def _apply_rows(w, entries):
         _set_fields(w.actions / f"{e['symbol']}.parquet", e["ex_date"], e["raw_subject"], e["new"])
 
 
+def _readjust_from_actions(w, sym):
+    """Rebuild one symbol's ADJ_* columns with the production adjustment from its raw columns and its action file (what adjust_prices
+    does after the market reaches a new action)."""
+    from data.adjust_prices import apply_backward_adjustment, split_reached_actions
+    acts = pd.read_parquet(w.actions / f"{sym}.parquet")
+    usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
+    path = w.adjusted / f"{sym}.parquet"
+    df = pd.read_parquet(path)
+    raw = df[[c for c in df.columns if c not in hg.adjusted_columns()]]
+    reached, _ = split_reached_actions(usable, pd.Timestamp(df["DATE"].max()))
+    out = apply_backward_adjustment(raw, reached)
+    out.to_parquet(path)
+
+
 def _scale(col, k):
     return lambda d: d.__setitem__(col, d[col] * k)
 
@@ -1230,7 +1244,7 @@ def test_r21_4_entry_dated_after_the_cutoff(tmp_path):
                   .to_parquet(w.actions / "CCC.parquet"))
     _apply_rows(w, [late])
     w.reach("2026-10-01")  # R20-15: the action is new only once the market has reached it
-    w.edit(w.adjusted / "CCC.parquet", _scale("ADJ_CLOSE", 0.5))
+    _readjust_from_actions(w, "CCC")  # R20-16: the guard reproduces the new ADJ_* from raw prices and the action file
     r = _verify_reparse(w, approved=(late,))
     assert r.failures == [], failing_text(r)
     assert any(a.startswith("adjusted:CCC") and "new corporate action" in a for a in r.allowed)
