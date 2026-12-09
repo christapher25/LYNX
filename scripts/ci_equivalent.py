@@ -58,10 +58,35 @@ def expected_skips(clone: Path) -> tuple[set, set]:
 
 
 def skipped_nodes(output: str) -> tuple[list[str], int]:
-    """Node ids of the `-v` lines that say SKIPPED, and the skipped count of the summary line (0 when it names none)."""
-    ids = [l.split(" SKIPPED")[0].strip().replace(chr(92), "/") for l in output.splitlines() if " SKIPPED" in l and "::" in l.split(" SKIPPED")[0]]
-    m = re.findall(r"(\d+) skipped", output)
+    """(DISTINCT node ids of the `-v` lines that say SKIPPED, the skipped count of the FINAL summary line). Only the last non-empty line is read for the
+    count (a test that prints "9 skipped" earlier cannot move it); a final line with no count means 0."""
+    ids = sorted({l.split(" SKIPPED")[0].strip().replace(chr(92), "/") for l in output.splitlines()
+                  if " SKIPPED" in l and "::" in l.split(" SKIPPED")[0]})
+    final = next((l for l in reversed(output.splitlines()) if l.strip()), "")
+    m = re.findall(r"(\d+) skipped", final)
     return ids, int(m[-1]) if m else 0
+
+
+def allowance_diff(repo, sha: str, clone: Path, runner, env) -> list[str]:
+    """Log lines: the size of the allowance list at the commit and its difference from the merge base's list (merge base of the commit and `main`)."""
+    now, _ = expected_skips(clone)
+    lines = [f"allowance list: {len(now)} entries"]
+    rc, out = runner(["git", "-C", str(repo), "merge-base", sha, "main"], cwd=None, env=env)
+    base = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
+    if not re.fullmatch(r"[0-9a-f]{40}", base):
+        return lines + ["  merge base unavailable: the list could not be compared"]
+    rc, out = runner(["git", "-C", str(repo), "show", f"{base}:tests/invariants/ci_expected_skips.txt"], cwd=None, env=env)
+    lines.append(f"  merge base {base[:10]}")
+    if rc != 0:
+        before = set()
+        lines.append("  no allowance file at the merge base")
+    else:
+        before = {l.split(" | ", 1)[0].strip().replace(chr(92), "/") for l in out.splitlines() if l.strip() and not l.startswith("#") and " | " in l}
+    added, removed = sorted(now - before), sorted(before - now)
+    lines += [f"  added since the merge base: {i}" for i in added] + [f"  removed since the merge base: {i}" for i in removed]
+    if not added and not removed:
+        lines.append("  unchanged since the merge base")
+    return lines
 
 
 def subprocess_runner(cmd, *, cwd=None, env=None):
@@ -135,15 +160,17 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
         listed, may = expected_skips(clone)
         ids, n_skipped = skipped_nodes(t_out)
         unexpected = sorted(set(i for i in ids if i not in listed))
-        unlisted_count = max(0, n_skipped - len(ids))                         # skips the summary counts but no line names
+        unlisted_count = abs(n_skipped - len(ids))                            # the final line's count must equal the number of DISTINCT named ids
         ran_anyway = sorted(listed - set(ids))
         skips_ok = not unexpected and not unlisted_count
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / f"{sha}.txt").write_text("\n".join([
             f"commit: {sha}", f"requested: {commit}", f"interpreter: {python}", "", "pip freeze:", freeze.strip(), "",
             f"test run exit code: {t_rc}", f"summary: {summary}", "failures:", *(fails or ["  none"]), "",
+            *allowance_diff(repo, sha, clone, runner, base_env), "",
             f"skips: {len(ids)} named, summary says {n_skipped}; check {'ok' if skips_ok else 'FAILED'}",
-            *[f"  unexpected skip: {i}" for i in unexpected], *([f"  {unlisted_count} skipped test(s) not named by any line"] if unlisted_count else []),
+            *[f"  unexpected skip: {i}" for i in unexpected], *([f"  {n_skipped - len(ids)} skipped test(s) not named by any line" if n_skipped > len(ids)
+                                                         else f"  the summary counts {n_skipped} skips but {len(ids)} distinct ones are named"] if unlisted_count else []),
             *[f"  listed skip that ran or was absent: {i}{' (MAY-SKIP)' if i in may else ''}" for i in ran_anyway], "",
             f"collect-only check: {'ok' if collected else 'FAILED'} (exit {c_rc}: {last or 'no output'})"]) + "\n", encoding="utf-8")
         ok = t_rc == 0 and collected and skips_ok
