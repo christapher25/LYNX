@@ -393,6 +393,8 @@ def new_action_window(index: dict, src: Sources) -> tuple[tuple[pd.Timestamp, pd
             last = _market_last_date(src.bhavcopy_dir).normalize()
         except Exception as exc:  # noqa: BLE001 - any failure to read L fails closed
             why_l = f"the last price date now (L) is unknown ({type(exc).__name__}: {exc})"
+    if last is not None and last.tzinfo is not None:
+        return None, f"the last price date now (L) {last} carries a timezone; it is not localised or converted", True
     if b is not None and last is not None and b > last:
         return None, f"the snapshot's last price date (B) {b.date()} is after the last price date now (L) {last.date()}", True
     if b is None:
