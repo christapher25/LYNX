@@ -25,9 +25,10 @@ SHA = "a1b2c3d4" * 5
 
 
 class FakeRunner:
-    def __init__(self, pytest_rc=0, pytest_out=None, collect_out="834 tests collected in 2.1s", py_version="(3, 12)"):
+    def __init__(self, pytest_rc=0, pytest_out=None, collect_out="834 tests collected in 2.1s", py_version="(3, 12)", pip_rc=0, sha=SHA):
         self.calls = []
         self.pytest_rc, self.collect_out, self.py_version = pytest_rc, collect_out, py_version
+        self.pip_rc, self.sha = pip_rc, sha
         self.pytest_out = pytest_out or "collected 834 items\n=== 834 passed, 7 skipped in 250s ==="
 
     def __call__(self, cmd, *, cwd=None, env=None):
@@ -140,3 +141,50 @@ def test_the_interpreter_comes_from_an_argument_or_config_never_hard_coded():
     assert "C:\\\\" not in src and "C:/" not in src and "/usr/bin/python" not in src
     import config
     assert hasattr(config, "CI_PYTHON")
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 2 (LEAD's security review)
+POLLUTED = {"PYTHONPATH": "/evil", "PYTHONHOME": "/evil", "PYTHONSTARTUP": "/evil.py", "PYTHONUSERBASE": "/u", "VIRTUAL_ENV": "/venv",
+            "VIRTUAL_ENV_PROMPT": "x", "CONDA_PREFIX": "/conda", "CONDA_DEFAULT_ENV": "base", "PIP_INDEX_URL": "http://evil", "PIP_REQUIRE_VIRTUALENV": "0"}
+
+
+def test_python_virtualenv_conda_and_pip_variables_reach_no_child(env):
+    env["environ"].update(POLLUTED)
+    r = FakeRunner()
+    assert go(env, r) == 0
+    assert r.calls
+    for cmd, _, e in r.calls:
+        for k in POLLUTED:
+            assert k not in e, (k, cmd)
+        assert not any(k.startswith(("PYTHON", "VIRTUAL_ENV", "CONDA_", "PIP_")) for k in e), cmd
+        assert e.get("KEEP_ME") == "yes" and "PATH" in e
+
+
+def test_the_venv_is_created_in_isolated_mode(env):
+    r = FakeRunner()
+    go(env, r)
+    (venv_cmd,) = [c for c, _, _ in r.calls if "venv" in c and "-m" in c and c[c.index("-m") + 1] == "venv"]
+    assert venv_cmd.index("-I") < venv_cmd.index("-m")
+
+
+def test_the_commit_is_resolved_with_verify_end_of_options_and_a_commit_peel(env):
+    r = FakeRunner()
+    env["tmp_parent"].mkdir(exist_ok=True)
+    CI.run("--weird", repo=env["repo"], python="py", runner=r, tmp_parent=env["tmp_parent"], log_dir=env["log_dir"], environ=env["environ"])
+    (rp,) = [c for c, _, _ in r.calls if "rev-parse" in c]
+    assert rp[rp.index("rev-parse") + 1:rp.index("rev-parse") + 3] == ["--verify", "--end-of-options"] and rp[-1] == "--weird^{commit}"
+
+
+@pytest.mark.parametrize("bad", ["a1b2c3d", "g" * 40, "A1B2C3D4" * 5, "a1b2c3d4" * 5 + "ff", ""])
+def test_a_resolved_value_that_is_not_40_lowercase_hex_is_refused(env, bad):
+    r = FakeRunner(sha=bad)
+    assert go(env, r) == 2
+    assert not any("clone" in c for c, _, _ in r.calls)
+
+
+def test_a_pip_failure_exits_nonzero_and_still_writes_the_log(env):
+    r = FakeRunner(pip_rc=1)
+    assert go(env, r) == 1
+    text = (env["log_dir"] / f"{SHA}.txt").read_text(encoding="utf-8")
+    assert "pip install failed" in text and "could not install" in text and SHA in text
+    assert not any("pytest" in c for c, _, _ in r.calls if "-m" in c and c[c.index("-m") + 1] == "pytest")
