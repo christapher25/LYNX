@@ -40,7 +40,7 @@ model hash is the hash of the manifest of the saved files (integrity, not a fit 
   p-values to the BH line 1.16e-3; stress posterior to 0.5 0.137. All are about 12 orders of magnitude above a few ulps.
 - NumPy's SIMD `exp` was NOT varied: AVX2 is the baseline in this build and `NPY_DISABLE_CPU_FEATURES` had no effect, so the `exp` result is for this
   build's kernel only. The HMM under a different SIMD `exp` was likewise not varied (only BLAS).
-- CatBoost compares features as float32, so float64 differences of CPU size cannot cross a split border; one float32 step moves b1 by a whole leaf
+- CatBoost compares features as float32, so float64 differences of CPU size practically cannot cross a split border (residual: a float64 value within 4 ulps of both a float32 rounding midpoint and a border, about 1e-8 per feature value; TESTER); one float32 step moves b1 by a whole leaf
   (TESTER checked this on CatBoost 1.2.10). The model-mean row (1) is therefore decided by float32 feature values, not by the last bits of the mean.
 - The p-value sums depend on the row order at about 1.7e-16 (not CPU-related; it matters only at an exact BH-line hit). INFO, not fixed.
 - Latent finding, see R25-4 (`tasks/R25-4.md`): `kish_ess` with equal weights gives an integer ESS, and at exactly 200 rows the float result is decided by
