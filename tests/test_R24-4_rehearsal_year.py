@@ -50,7 +50,7 @@ def test_weeks_in_2026_with_model_year_2027_are_refused_before_fit_models_runs(t
 def test_the_refusal_is_recorded_as_step_0_in_the_report(tmp_path, monkeypatch, real):
     D.run(tmp_path, monkeypatch, extra=["--model-year", "2027"])
     text = (_sub(tmp_path) / "rehearsal_report.md").read_text(encoding="utf-8")
-    assert "| 0 |" in text and "2027" in text and "2026" in text and "fit-models" not in text.split("## Steps", 1)[1].split("###")[0]
+    assert "| 0 |" in text and "2027" in text and "2026" in text and "| fit-models" not in text and "REFUSED at step 0" in text
 
 
 def test_weeks_in_2026_with_model_year_2026_proceed(tmp_path, monkeypatch, real):

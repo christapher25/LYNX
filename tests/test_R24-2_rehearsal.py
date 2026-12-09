@@ -199,7 +199,7 @@ def test_the_report_lists_every_step_with_an_exit_code_and_ram(tmp_path, monkeyp
     assert code == 0 and "All steps ran and exited 0." in text
     for name in ("fit-models", "calibrate", "mature-calibration", "go-live", "decide 2026", "mature", "recheck", "interim", "verify-chain"):
         assert f"| {name}" in text or f"| {name} " in text, name
-    assert "peak RSS MB" in text and "wall s" in text and "2027 integrity hash" in text and "Determinism" in text
+    assert "peak RSS MB" in text and "wall s" in text and "2026 integrity hash" in text and "Determinism" in text
 
 
 def test_a_failing_step_stops_the_run_and_the_report_says_so(tmp_path, monkeypatch, real):
