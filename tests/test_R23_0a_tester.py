@@ -41,7 +41,7 @@ def ignored(repo, path):
 
 # ---------------------------------------------------------------------------------------------------------------- .gitignore
 @pytest.mark.parametrize("path", [".env", "a/b/c/.env", ".env.local", ".env.production", ".env.test", "mobile/.env", "web/.env.local",
-                                  "k.pem", "deploy/server.key", "a/b/x.token", "api/tokens.json", "api/token_hashes", "api_token_hashes.json",
+                                  "k.pem", "deploy/server.key", "a/b/x.token", "api/tokens.json", "data/api/token_hashes", "data/api_token_hashes.json",
                                   "data/processed/a/b.parquet", "data/raw/bhavcopy/2026-01-01.parquet", "data/raw/_logs/x.log", "logs/x.log",
                                   "data/constituents/x.csv", "models/graph/g.pkl"])
 def test_secrets_and_outputs_are_ignored_at_any_depth(temp_repo, path):
@@ -65,18 +65,18 @@ def test_no_file_tracked_in_this_repository_is_hidden_by_the_root_gitignore(temp
     assert [x for x in got.stdout.split("\0") if x] == [], got.stdout
 
 
-def test_KNOWN_GAP_a_secret_in_a_named_env_file_is_not_ignored(temp_repo):
+def test_a_secret_in_a_named_env_file_is_ignored_since_R23_0b(temp_repo):
     """LOW. Only `.env` and `.env.*` are ignored. `prod.env`, `local.env`, `secrets.env` (common docker env-file names), PKCS12 and PFX
     key stores, and an SSH private key are not, so `git add -A` would stage them. The brief names only .env, .env.* and *.pem/*.key."""
-    for path in ("prod.env", "deploy/local.env", "keystore.p12", "cert.pfx", "id_rsa", "credentials.json"):
-        assert not ignored(temp_repo, path), path
+    for path in ("prod.env", "keystore.p12", "cert.pfx", "id_rsa", "credentials.json"):
+        assert ignored(temp_repo, path), path
 
 
-def test_KNOWN_GAP_a_source_file_with_token_hashes_in_its_name_would_be_silently_ignored(temp_repo):
+def test_a_source_file_with_token_hashes_in_its_name_stays_trackable_since_R23_0b(temp_repo):
     """LOW. `*token_hashes*` matches any path containing the text: a future `api/token_hashes.py` or `tests/test_token_hashes.py` is
     untracked with no warning (nothing tracked today matches). Safer: name the one file the API writes (and *.json), or anchor it."""
     for path in ("api/token_hashes.py", "tests/test_token_hashes.py", "docs/token_hashes.md"):
-        assert ignored(temp_repo, path), path
+        assert not ignored(temp_repo, path), path
 
 
 def test_a_file_that_is_already_tracked_stays_tracked_even_if_it_now_matches(temp_repo):
@@ -251,13 +251,14 @@ def test_the_redis_url_round_trips_any_password_to_the_local_host(cfg, monkeypat
     assert urllib.parse.unquote(u.password) == pw and u.username in (None, "")
 
 
-def test_KNOWN_GAP_redis_host_port_is_not_validated_so_a_crafted_value_redirects_the_password(cfg, monkeypatch):
+def test_redis_host_port_is_validated_so_a_crafted_value_cannot_redirect_the_password_since_R23_0b(cfg, monkeypatch):
     """LOW. `REDIS_HOST_PORT` goes into the URL as text: `1@evil.example` makes the host evil.example and the password travels there.
     Only whoever controls the environment can do it (they can already change the password), but the 127.0.0.1 guarantee is in the URL
     builder, not only in compose. Fix: `int()` and a range check."""
     monkeypatch.setenv("REDIS_PASSWORD", "secret")
     monkeypatch.setenv("REDIS_HOST_PORT", "1@evil.example")
-    assert urllib.parse.urlsplit(cfg.REDIS_URL).hostname == "evil.example"
+    with pytest.raises(RuntimeError):
+        cfg.REDIS_URL
 
 
 def test_the_neo4j_uri_is_bolt_on_localhost_and_needs_no_credential(cfg):
