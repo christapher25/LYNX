@@ -25,6 +25,7 @@ for continuous values (the boundary tests show the comparison is strict, so a hi
 | 12 | vanta/m1.py:79-81 `newey_west_se` | `d @ d` (BLAS dot) | BLAS | M1/M4 research reports and go criteria; **not** in the forward log (asserted by a test) | relative change < 1e-12 | n/a |
 | 13 | vanta/m1.py:191 (v4 reconstruction fit) | `np.polyfit` -> `ols_fsum` | LAPACK -> exact | not the forward log; fixed in R25-1 (row25/ci-fix) | exact | done |
 | 14 | vanta/forward_log.py `_same_outcome` (recheck) | `np.allclose(..., atol=1e-12)` on y_net recomputed from prices | tolerance, element-wise arithmetic only | the corrections list, never a decision | n/a | n/a |
+| 15 | vanta/gate.py `kish_ess` (R25-4, branch row25/ess-exact) | max-scale, then `math.fsum` of u and u*u; `s*s/q` | correctly rounded sums, independent of order | age-only fallback flag; arm b abstention (strict `ess < 200`) | exact: n equal weights give exactly n; non-finite weights return the old unguarded formula (NaN stays NaN); all-zero gives 0 | `scripts/check_ess_change.py` reads stored logs, counts only equal-weight calls at n = floor; merges on the owner's OK (item T) |
 
 ## Hashes (item 4)
 Every `sha256_bytes` / `sha256_file` call in `vanta/forward_log.py` (14 sites, pinned by `test_every_hash_in_the_forward_log_is_of_bytes_written_once...`)

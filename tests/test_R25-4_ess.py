@@ -58,7 +58,7 @@ def test_the_old_edge_cases_are_unchanged():
     assert G.kish_ess([]) == 0.0 and G.kish_ess(np.zeros(5)) == 0.0
     assert G.kish_ess([2.0]) == 1.0
     for bad in ([1.0, float("nan")], [1.0, float("inf")], [float("nan")]):                 # non-finite weights behave exactly as before
-        got, want = G.kish_ess(bad), old_kish(bad)
+        got, want = G.kish_ess(bad), main_kish(bad)                         # R25-4 round 3: main's actual function (d69ff5e), guard included
         assert (math.isnan(got) and math.isnan(want)) or got == want, bad
 
 
@@ -107,3 +107,44 @@ def test_the_script_reports_a_missing_file_instead_of_inventing_one(tmp_path):
     C = _load()
     rep = C.check_logs([tmp_path / "nope.parquet"], floor=200)
     assert rep["files"] == 0 and rep["missing"] == 1
+
+
+def main_kish(w):
+    """vanta/gate.py kish_ess exactly as on main d69ff5e (copied verbatim; the guard is part of today's behaviour:
+    a NaN weight gives 0.0 because NaN > 0 is False, and [1, inf] gives NaN)."""
+    w = np.asarray(w, float)
+    with np.errstate(all="ignore"):
+        return float(w.sum() ** 2 / (w ** 2).sum()) if len(w) and (w ** 2).sum() > 0 else 0.0
+
+
+def _same(a, b):
+    return (math.isnan(a) and math.isnan(b)) or (a == b and math.copysign(1, a) == math.copysign(1, b))
+
+
+def test_a_nan_weight_gives_0_as_on_main_so_the_fallback_decision_is_unchanged():
+    assert G.kish_ess([1.0, float("nan")]) == 0.0 and G.kish_ess([float("nan")]) == 0.0
+    assert G.kish_ess([1.0, float("nan")]) < 200                          # ess < floor stays True
+
+
+@pytest.mark.parametrize("bad", [[1.0, float("inf")], [float("inf"), float("inf")], [float("-inf"), 1.0]], ids=lambda b: "-".join(map(str, b)))
+def test_inf_weights_give_nan_as_on_main(bad):
+    assert math.isnan(G.kish_ess(bad)) and math.isnan(main_kish(bad))
+
+
+@pytest.mark.parametrize("bad", [[1.0, float("nan")], [float("nan")], [1.0, float("inf")], [float("inf")], [1.0, float("-inf")],
+                                 [float("inf"), float("inf")], [float("nan"), float("inf")], [2.0, 3.0, float("nan"), 1.0],
+                                 [float("-inf"), 1.0, 2.0]], ids=lambda b: "-".join(map(str, b)))
+def test_every_non_finite_input_matches_main_bit_for_bit(bad):
+    assert _same(G.kish_ess(bad), main_kish(bad)), bad
+
+def test_all_zero_and_empty_still_give_zero_through_the_finite_path():
+    assert G.kish_ess(np.zeros(4)) == 0.0 and G.kish_ess([]) == 0.0
+
+
+def test_the_unequal_weight_row_at_the_floor_is_not_counted_as_a_boundary_case(tmp_path):
+    C = _load()
+    d = pd.Timestamp("2025-01-03")
+    f = tmp_path / "log_h20_u.parquet"
+    _log(f, [(d, 120.0, 200, True, False), (d, 199.5, 200, True, False), (d, 199.99999999999991, 200, True, False)])
+    rep = C.check_logs([f], floor=200)
+    assert rep["n_at_floor"] == 1 and rep["differences"] == 1, rep           # only the equal-weight row is at the boundary
