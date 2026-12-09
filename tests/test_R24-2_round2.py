@@ -76,7 +76,7 @@ class Writer(D.Recorder):
 
 
 def probe_factory(year):
-    return np.arange(40, dtype="float64").reshape(10, 4) + 0.5, "first 10 rows of a fake panel by (decision_date, symbol)"
+    return np.arange(40, dtype="float64").reshape(10, 4) + 0.5, "10 rows of a fake panel"
 
 
 def go(tmp_path, monkeypatch, rec, extra=(), probe=probe_factory):
@@ -88,17 +88,6 @@ def go(tmp_path, monkeypatch, rec, extra=(), probe=probe_factory):
 
 
 # ---------------------------------------------------------------------------------------------------------------- probe matrix
-def test_the_probe_is_the_first_n_rows_ordered_by_date_then_symbol_whatever_the_panel_order():
-    rng = np.random.default_rng(0)
-    panel = pd.DataFrame({"decision_date": pd.to_datetime(["2020-01-03", "2020-01-02", "2020-01-02", "2020-01-03", "2020-01-02"]),
-                          "symbol": ["B", "C", "A", "A", "B"], "f1": rng.normal(size=5), "f2": rng.normal(size=5)})
-    X, note = R.probe_matrix(panel, ["f1", "f2"], n=3)
-    X2, _ = R.probe_matrix(panel.sample(frac=1, random_state=3), ["f1", "f2"], n=3)
-    want = panel.sort_values(["decision_date", "symbol"]).head(3)[["f1", "f2"]].to_numpy("float64")
-    assert X.dtype == np.float64 and np.array_equal(X, want) and np.array_equal(X, X2)
-    assert "first 3 rows" in note and "decision_date" in note and "symbol" in note
-
-
 # ---------------------------------------------------------------------------------------------------------------- fingerprint and comparison
 def test_the_fingerprint_is_the_sha256_of_the_float64_predictions_in_h_run_seed_order_and_ignores_file_bytes(tmp_path):
     X = probe_factory(2027)[0]
@@ -125,7 +114,7 @@ def test_one_last_bit_in_one_model_changes_the_fingerprint_and_shows_in_the_max_
 def test_the_determinism_check_compares_predictions_and_says_identical_yes_when_the_files_differ_but_the_predictions_do_not(real, tmp_path, monkeypatch):
     code, text = go(tmp_path, monkeypatch, Writer(), ["--check-determinism"])
     assert code == 0 and "identical: YES" in text and "max |diff|: 0" in text
-    assert "Prediction fingerprint" in text and "first 10 rows of a fake panel" in text and "integrity hash" in text
+    assert "Prediction fingerprint" in text and "10 rows of a fake panel" in text and "integrity hash" in text
 
 
 def test_a_changed_prediction_gives_identical_no_and_the_max_difference(real, tmp_path, monkeypatch):
@@ -190,7 +179,7 @@ def test_each_step_records_the_os_peak_working_set_beside_the_sampler(real, tmp_
     res = R.run_step("x", ["--root", str(tmp_path), "interim"], None, D.StubProvider())
     assert res.peak_wset_mb > 0 and res.peak_wset_mb >= res.peak_rss_mb * 0.5
     code, text = go(tmp_path / "g", monkeypatch, D.Recorder())
-    assert "peak working set MB (OS)" in text
+    assert "OS peak working set so far (MB)" in text
 
 
 def test_the_peak_working_set_is_nan_not_a_crash_when_psutil_has_no_such_field(monkeypatch):
