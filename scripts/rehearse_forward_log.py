@@ -123,7 +123,7 @@ def go_live_date(sessions, first_T) -> pd.Timestamp:
 class StepResult:
     name: str
     argv: list
-    code: int
+    code: int | str
     seconds: float
     peak_rss_mb: float
     tail: str
@@ -168,6 +168,12 @@ def run_step(name: str, argv: list, clock, provider) -> StepResult:
     except Exception as exc:                                              # a crash is a failed step, reported, never swallowed silently
         out.write(f"\nexception: {type(exc).__name__}: {exc}\n")
         code = 99
+    except BaseException as exc:                                          # Ctrl-C: the step keeps its own row (its RAM is the number being watched)
+        stop.set()
+        th.join()
+        exc._rehearsal_step = StepResult(name, argv, "INTERRUPTED", time.time() - t0, max([peak[0], _rss_mb()], key=lambda v: -1 if v != v else v),
+                                         chr(10).join(out.getvalue().strip().splitlines()[-12:]), _peak_wset_mb())
+        raise
     finally:
         stop.set()
         th.join()
@@ -234,7 +240,7 @@ def week_section(sub: Path, weeks, provider, m4_rows) -> list[str]:
 def write_report(sub: Path, header: dict, results: list[StepResult], stopped: str | None, weeks, provider, m4_rows, extra: list[str]) -> Path:
     L = ["# Forward-log rehearsal report", "", f"Folder: `{sub}`", f"Started: {header['started']}", f"Weeks: " + ", ".join(
         str(w[0].date()) for w in weeks), f"Go-live (rehearsal clock): {header.get('go_live')}", f"Holiday crossed: {header.get('holiday')}", "",
-         "## Steps", "", "| # | step | exit | wall s | peak RSS MB (sampled) | peak working set MB (OS) |", "|---|---|---|---|---|---|"]
+         "## Steps", "", "| # | step | exit | wall s | peak RSS MB (sampled) | OS peak working set so far (MB) |", "|---|---|---|---|---|---|"]
     for i, r in enumerate(results, 1):
         L.append(f"| {i} | {r.name} | {r.code} | {r.seconds:.1f} | {r.peak_rss_mb:.0f} | "
                  + (f"{r.peak_wset_mb:.0f}" if r.peak_wset_mb == r.peak_wset_mb else "n/a") + " |")
@@ -264,13 +270,24 @@ def _model_hash(sub: Path, name="models", year=2027):
         return None
 
 
-PROBE_ROWS = 200
+PROBE_ROWS = 2000
 
 
 def probe_matrix(panel: pd.DataFrame, cols, n: int = PROBE_ROWS) -> tuple[np.ndarray, str]:
-    """(float64 matrix, description): the first n rows of the training panel ordered by (decision_date, symbol), columns `cols` in that order."""
-    d = panel.sort_values(["decision_date", "symbol"], kind="mergesort").head(n)
-    return d[list(cols)].to_numpy("float64"), f"first {len(d)} rows of the training panel ordered by (decision_date, symbol)"
+    """(float64 matrix, description): n rows evenly spaced over the WHOLE training panel sorted by (decision_date, symbol), at positions
+    round(i * (N - 1) / (n - 1)), duplicates dropped (a panel of at most n rows is taken whole); columns `cols` in that order. Independent of the
+    panel's input order."""
+    d = panel.sort_values(["decision_date", "symbol"], kind="mergesort").reset_index(drop=True)
+    N = len(d)
+    if N <= n:
+        pos = list(range(N))
+    else:
+        pos = sorted({int(round(i * (N - 1) / (n - 1))) for i in range(n)}) if n > 1 else [0]
+    d = d.iloc[pos]
+    dates = pd.to_datetime(d["decision_date"])
+    note = (f"{len(d)} rows evenly spaced over the whole training panel ({N} rows) sorted by (decision_date, symbol), positions round(i*(N-1)/(k-1)); "
+            f"dates {dates.min().date()} to {dates.max().date()}, {dates.nunique()} distinct dates and {d['symbol'].nunique()} distinct symbols covered")
+    return d[list(cols)].to_numpy("float64"), note
 
 
 def _default_probe(year: int):
@@ -291,11 +308,19 @@ def prediction_fingerprint(models_root, year: int, X, loader=None):
 
 
 def compare_predictions(a: list, b: list) -> tuple[float, bool]:
-    """(max |difference|, identical) over two equally ordered lists of prediction arrays."""
+    """(max |difference|, identical) over two equally ordered lists of prediction arrays. NaN against NaN counts as equal and is left out of the
+    maximum; NaN against a number is a difference (the maximum is then infinite)."""
     if len(a) != len(b):
         return float("inf"), False
-    diff = max((float(np.max(np.abs(x - y))) if len(x) else 0.0 for x, y in zip(a, b)), default=0.0)
-    return diff, all(np.array_equal(x, y) for x, y in zip(a, b))
+    diff, same = 0.0, True
+    for x, y in zip(a, b):
+        if x.shape != y.shape or (np.isnan(x) ^ np.isnan(y)).any():
+            return float("inf"), False
+        both = ~np.isnan(x)
+        if both.any():
+            diff = max(diff, float(np.max(np.abs(x[both] - y[both]))))
+        same = same and bool(np.array_equal(x, y, equal_nan=True))
+    return diff, same
 
 
 def _determinism_lines(sub: Path, args, probe_factory, model_loader) -> list[str]:
@@ -350,7 +375,10 @@ def rehearse(sub: Path, *, provider, weeks, crosses: bool, go_live, args, m4_row
                 stopped = f"{name}: exit code {res.code}"
                 break
     except BaseException as exc:                                        # Ctrl-C and the like: the report of what ran, then the interrupt again
-        write_report(sub, header, results, f"INTERRUPTED at step {len(results) + 1} ({name}: {type(exc).__name__})", weeks, provider, m4_rows,
+        row = getattr(exc, "_rehearsal_step", None)
+        if row is not None:
+            results.append(row)
+        write_report(sub, header, results, f"INTERRUPTED at step {len(results) + (0 if row is not None else 1)} ({name}: {type(exc).__name__})", weeks, provider, m4_rows,
                      ["## Models", "", "not examined (the run was interrupted)."])
         raise
     extra = _determinism_lines(sub, args, probe_factory, model_loader)
