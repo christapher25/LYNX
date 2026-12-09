@@ -448,8 +448,8 @@ def test_the_weekly_picker_on_a_holiday_shortened_week_and_on_the_edges():
         fl.is_week_last_session(cal, pd.Timestamp("2027-01-22"))                             # the calendar's last session: next unknown
 
 
-def test_HIGH_the_real_calendar_is_built_from_the_files_on_disk_so_it_never_holds_the_next_session_in_time(tmp_path):
-    """HIGH (go-live blocker). M4Provider.sessions() is data.trading_calendar.trading_sessions(): the days for which a bhavcopy FILE exists.
+def test_the_files_only_calendar_never_holds_the_next_session_in_time_which_is_why_the_holiday_list_exists(tmp_path):
+    """Round 3 HIGH, fixed in round 4 by the committed holiday list (see the tests below). M4Provider.sessions() without `upto` is data.trading_calendar.trading_sessions(): the days for which a bhavcopy FILE exists.
     At decide time (after Friday's 19:00 run, before Monday 09:00 IST) the newest file is Friday's, so `next_session_of` refuses; after
     Monday's file arrives (Monday evening) the deadline has passed and decide writes MISSED. With this calendar EVERY week is refused or
     MISSED; the tests' FakeProvider calendar runs to 2028 and hides it. Needs a forward session list (a committed holiday list)."""
@@ -488,13 +488,14 @@ def test_go_live_is_set_once_never_backdated_and_must_be_a_session_inside_the_ca
     assert log.go_live() == pd.Timestamp("2027-01-04") and log.verify_chain() == []
 
 
-def test_LOW_a_go_live_date_far_in_the_future_is_accepted_and_cannot_be_corrected(tmp_path):
-    """LOW. Past the end of the calendar nothing can be checked, and the date is set once: a typo (2072 for 2027) is recorded for good
-    and decide refuses until then. Fails closed; recovery is a new log folder."""
+def test_go_live_more_than_60_days_ahead_is_refused_and_exactly_60_is_allowed(tmp_path):
     log = fl.ForwardLog(tmp_path / "log", clock=A.Clock("2027-01-04 08:00:00"), commit="c0ffee")
-    log.record_go_live(pd.Timestamp("2072-01-04"), calendar=pd.bdate_range("2026-12-01", "2028-02-29"))
-    with pytest.raises(fl.Refused, match="set once"):
-        log.record_go_live(pd.Timestamp("2027-01-04"))
+    cal = pd.bdate_range("2026-12-01", "2028-02-29")
+    for far in ("2072-01-04", "2027-03-06"):                                              # 61 days ahead (a Saturday too)
+        with pytest.raises(fl.Refused, match="60 days"):
+            log.record_go_live(pd.Timestamp(far), calendar=cal)
+    assert not (tmp_path / "log" / "chain.jsonl").exists()
+    log.record_go_live(pd.Timestamp("2027-03-05"), calendar=cal)                           # 60 days ahead, a Friday
 
 
 def test_go_live_is_the_first_golive_block_and_interim_prints_it(tmp_path):
@@ -543,10 +544,8 @@ def test_a_pending_file_listed_in_the_chain_with_the_wrong_bytes_is_a_problem_an
         A.add_week(log, "2027-01-15", "2027-01-18")
 
 
-def test_LOW_a_decision_still_pending_makes_the_next_decide_crash_on_reading_it_instead_of_refusing(tmp_path):
-    """LOW. After a crash between the chain line and the move, the file is still in pending/. The next decide reads the earlier week's
-    file (the gate's own-log rows) BEFORE its first write settles the pending area, so it raises FileNotFoundError, not Refused, until
-    another write (mature, a MISSED block) settles it. Fails closed with a traceback."""
+def test_a_decision_still_pending_is_settled_before_the_next_decide_reads_it(tmp_path):
+    """Round 3 LOW, fixed in round 4: require_clean settles the pending area first, so the next decide finds the earlier week's file."""
     w = A.make_world(tmp_path)
     w["clock"].set("2027-01-09 12:00:00")
     _decide(w, "2027-01-08")
@@ -554,8 +553,9 @@ def test_LOW_a_decision_still_pending_makes_the_next_decide_crash_on_reading_it_
     (w["log"].root / "pending").mkdir(exist_ok=True)
     os.replace(w["log"].root / "files" / name, w["log"].root / "pending" / name)
     w["clock"].set("2027-01-17 12:00:00")
-    with pytest.raises(FileNotFoundError):
-        _decide(w, "2027-01-15")
+    _decide(w, "2027-01-15")
+    assert (w["log"].root / "files" / name).exists() and not (w["log"].root / "pending" / name).exists()
+    assert w["log"].verify_chain_report() == ([], [])
 
 
 # ---- calibration outcome batches
@@ -633,3 +633,132 @@ def test_a_log_outcome_that_matured_after_T_does_not_change_the_next_decision(tm
         fl.decide(WEEK2, log=w["log"], provider=A.FakeProvider(last_price=WEEK2, features=feats), models=w["store"], calibration=w["cal"])
         frames.append(w["log"].read_decision(WEEK2).drop(columns=["decision_date"]).reset_index(drop=True))
     pd.testing.assert_frame_equal(frames[0], frames[1])
+
+
+# ================================================================================================================ round 4: the holiday list
+import config  # noqa: E402
+from scripts import run_forward_log as rfl  # noqa: E402
+
+
+def _bhav_dir(tmp_path, last=T):
+    d = tmp_path / "bhav"
+    d.mkdir(exist_ok=True)
+    for day in pd.bdate_range("2026-12-01", last):
+        pd.DataFrame({"x": [1]}).to_parquet(d / f"{day.date()}.parquet")
+    return d
+
+
+def _holiday_file(directory, year=2027, **over):
+    data = {"year": year, "source": "NSE circular of test", "holidays": [], "special_sessions": [], **over}
+    path = Path(directory) / f"nse_holidays_{year}.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+class RealCalendarProvider(A.FakeProvider):
+    """The real M4Provider.sessions(upto) (bhavcopy file days plus the committed list), the rest from the fake."""
+    def __init__(self, tmp_path, monkeypatch, last=T, **kw):
+        super().__init__(last_price=last, **kw)
+        from data.trading_calendar import trading_sessions
+        from scripts import run_m3
+        d = _bhav_dir(tmp_path, last)
+        monkeypatch.setattr(run_m3, "trading_sessions", lambda *a, **k: trading_sessions([d]))
+        self.real = rfl.M4Provider(work_dir=tmp_path / "work")
+
+    def sessions(self, upto=None):
+        return self.real.sessions(upto)
+
+
+def test_the_real_provider_calendar_with_a_filled_list_lets_decide_run_on_the_weekend_and_before_monday_9(tmp_path, monkeypatch):
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    _holiday_file(lists)
+    monkeypatch.setattr(config, "nse_holidays_path", lambda y: lists / f"nse_holidays_{int(y)}.json")
+    prov = RealCalendarProvider(tmp_path, monkeypatch)
+    w = A.make_world(tmp_path / "w")
+    w["clock"].set("2027-01-10 12:00:00")                                                    # Sunday
+    b = fl.decide(T, log=w["log"], provider=prov, models=w["store"], calibration=w["cal"])
+    assert b["kind"] == "decision" and b["week"] == "2027-01-08"
+    assert (prov.sessions() .max()) == T                                                      # the files-only calendar is unchanged
+
+
+def test_the_committed_2027_template_makes_decide_and_go_live_refuse_and_write_nothing(tmp_path, monkeypatch):
+    prov = RealCalendarProvider(tmp_path, monkeypatch)                                       # the real config.nse_holidays_path: the TO-FILL file
+    w = A.make_world(tmp_path / "w")
+    before = _tree(tmp_path / "w" / "log")
+    w["clock"].set("2027-01-10 12:00:00")
+    with pytest.raises(fl.Refused, match="TO FILL"):
+        fl.decide(T, log=w["log"], provider=prov, models=w["store"], calibration=w["cal"])
+    assert _tree(tmp_path / "w" / "log") == before
+    w["clock"].set("2027-01-12 09:30:00")                                                    # even after the deadline: refused, not MISSED
+    with pytest.raises(fl.Refused, match="TO FILL"):
+        fl.decide(T, log=w["log"], provider=prov, models=w["store"], calibration=w["cal"])
+    assert _tree(tmp_path / "w" / "log") == before
+
+
+@pytest.mark.parametrize("bad", [
+    dict(source="TO FILL"), dict(source="to fill"), dict(source="   "), dict(year=2026), dict(holidays=["2027-13-45"]),
+    dict(holidays=["2026-12-25"]), dict(special_sessions=["2028-01-01"]), dict(holidays="2027-01-26"), dict(holidays=[None]),
+])
+def test_a_malformed_or_unfilled_holiday_list_is_refused(tmp_path, bad):
+    path = _holiday_file(tmp_path, **{k: v for k, v in bad.items() if k != "year"})            # the file is always nse_holidays_2027.json
+    if "year" in bad:
+        path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "year": bad["year"]}), encoding="utf-8")
+    with pytest.raises(fl.Refused):
+        fl.load_holidays(path)
+
+
+def test_a_missing_or_non_object_holiday_list_is_refused(tmp_path):
+    with pytest.raises(fl.Refused, match="missing"):
+        fl.load_holidays(tmp_path / "nse_holidays_2027.json")
+    (tmp_path / "nse_holidays_2027.json").write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(fl.Refused, match="malformed"):
+        fl.load_holidays(tmp_path / "nse_holidays_2027.json")
+    (tmp_path / "nse_holidays_2027.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(fl.Refused, match="malformed"):
+        fl.load_holidays(tmp_path / "nse_holidays_2027.json")
+
+
+def test_a_listed_holiday_moves_the_next_session_and_the_deadline_and_a_special_session_is_added(tmp_path):
+    lists = tmp_path
+    _holiday_file(lists, holidays=["2027-01-11"], special_sessions=["2027-01-16"])            # Monday holiday, a working Saturday
+    base = pd.DatetimeIndex(pd.bdate_range("2026-12-01", T))
+    cal = fl.extend_calendar(base, "2027-01-22", lambda y: lists / f"nse_holidays_{y}.json")
+    assert pd.Timestamp("2027-01-11") not in cal and pd.Timestamp("2027-01-16") in cal
+    assert fl.next_session_of(cal, T) == pd.Timestamp("2027-01-12")
+    assert fl.is_week_last_session(cal, T) and fl.is_week_last_session(cal, pd.Timestamp("2027-01-15")) is False   # Saturday 01-16 is the week's last
+    log = A.mklog(tmp_path / "lg", A.Clock("2027-01-12 08:59:59"))
+    A.add_week(log, "2027-01-08", str(fl.next_session_of(cal, T).date()))                      # on time: Tuesday 09:00 is the deadline
+    assert [b["kind"] for b in log.blocks()] == ["decision"]
+
+
+def test_extension_never_overrides_a_data_file_day_and_reads_no_list_when_the_files_reach_upto(tmp_path):
+    base = pd.DatetimeIndex(pd.bdate_range("2026-12-01", "2027-01-22"))
+    called = []
+    out = fl.extend_calendar(base, "2027-01-20", lambda y: called.append(y))
+    assert called == [] and list(out) == list(base)
+
+
+def test_INFO_the_last_decision_weeks_of_a_year_need_next_years_list_and_a_go_live_in_the_old_year_needs_that_years_list(tmp_path):
+    """INFO. The extension reaches T + 14 days: from 2027-12-18 on it needs nse_holidays_2028.json, and a go-live recorded in December 2026
+    with the files ending in December 2026 needs nse_holidays_2026.json. Only the 2027 template is committed. Fails closed."""
+    lists = tmp_path
+    _holiday_file(lists, 2027)
+    path_for = lambda y: lists / f"nse_holidays_{y}.json"                                      # noqa: E731
+    base = pd.DatetimeIndex(pd.bdate_range("2027-01-01", "2027-12-24"))
+    with pytest.raises(fl.Refused, match="2028"):
+        fl.extend_calendar(base, pd.Timestamp("2027-12-24") + pd.Timedelta(days=14), path_for)
+    old = pd.DatetimeIndex(pd.bdate_range("2026-12-01", "2026-12-07"))
+    with pytest.raises(fl.Refused, match="2026"):
+        fl.extend_calendar(old, "2027-01-04", path_for)
+
+
+def test_INFO_a_holiday_missing_from_the_list_sets_the_deadline_a_day_early_and_the_missed_block_is_permanent(tmp_path):
+    """INFO. If Monday 2027-01-11 is really a holiday but the list lacks it, the deadline is Monday 09:00 and a run on Tuesday 08:00 is
+    recorded MISSED for good. The list is the owner's data entry; nothing in the code can know."""
+    _holiday_file(tmp_path, holidays=[])
+    base = pd.DatetimeIndex(pd.bdate_range("2026-12-01", T))
+    cal = fl.extend_calendar(base, "2027-01-22", lambda y: tmp_path / f"nse_holidays_{y}.json")
+    log = A.mklog(tmp_path / "lg", A.Clock("2027-01-12 08:00:00"))
+    with pytest.raises(fl.LateRefused):
+        A.add_week(log, "2027-01-08", str(fl.next_session_of(cal, T).date()))
