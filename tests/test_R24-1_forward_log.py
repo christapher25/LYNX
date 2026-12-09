@@ -16,6 +16,7 @@ from vanta import m4
 T = pd.Timestamp("2027-01-08")            # a Friday: the last session of its week
 NEXT = pd.Timestamp("2027-01-11")         # the next session (Monday)
 IST = fl.IST
+GO_LIVE = pd.Timestamp("2027-01-04")     # the first Monday after go-live
 SYMS = ["S1", "S2", "S3", "S4", "S5", "S6"]
 RH = [(h, r) for h in fl.HORIZONS for r in fl.RUNS]
 
@@ -412,10 +413,14 @@ def test_calibration_code_has_no_fdr_return_or_publication_figure():
 
 # ---------------------------------------------------------------------------------------------------------------- decide
 class FakeProvider:
-    def __init__(self, last_price=T, universe=True, features=None, stale=False):
+    def __init__(self, last_price=T, universe=True, features=None, stale=False, calendar=None):
         self.last_price, self.universe, self.stale = pd.Timestamp(last_price), universe, stale
         self._features = features
+        self.calendar = pd.DatetimeIndex(calendar) if calendar is not None else pd.bdate_range("2026-12-01", "2028-02-29")
         self.names = []
+
+    def sessions(self):
+        return self.calendar
 
     def last_price_date(self):
         return self.last_price
@@ -425,9 +430,6 @@ class FakeProvider:
 
     def inputs_fresh(self, T):
         return not self.stale
-
-    def next_session(self, T):
-        return NEXT
 
     def features(self, T, h):
         if self._features is not None:
@@ -465,6 +467,7 @@ def make_world(tmp_path):
     cal.append_outcomes(out)
     clock.set("2027-01-09 12:00:00")
     log = fl.ForwardLog(tmp_path / "log", clock=clock, commit="c0ffee")
+    log.record_go_live(GO_LIVE)
     return dict(clock=clock, store=store, cal=cal, log=log, tmp=tmp_path)
 
 

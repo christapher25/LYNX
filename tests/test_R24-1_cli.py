@@ -91,7 +91,8 @@ def test_a_data_difference_found_later_goes_to_corrections_not_the_outcome(tmp_p
     kinds = [b["kind"] for b in w["log"].blocks()]
     assert kinds.count("outcome") == 2 and kinds.count("correction") == 2
     assert float(w["log"].read_outcome(T, 20)["y_net"].iloc[0]) == 0.01
-    assert fl.recheck(w["log"], OutcomeProvider()) == {"corrections": 0, "same": 2}
+    assert fl.recheck(w["log"], changed) == {"corrections": 0, "same": 2}           # the same revision is listed once
+    assert fl.recheck(w["log"], OutcomeProvider()) == {"corrections": 2, "same": 0}  # R24-1 round 2 (5): a flip back is listed too
 
 
 # ---------------------------------------------------------------------------------------------------------------- calibrate
