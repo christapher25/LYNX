@@ -68,7 +68,7 @@ def test_no_file_tracked_in_this_repository_is_hidden_by_the_root_gitignore(temp
 def test_a_secret_in_a_named_env_file_is_ignored_since_R23_0b(temp_repo):
     """LOW. Only `.env` and `.env.*` are ignored. `prod.env`, `local.env`, `secrets.env` (common docker env-file names), PKCS12 and PFX
     key stores, and an SSH private key are not, so `git add -A` would stage them. The brief names only .env, .env.* and *.pem/*.key."""
-    for path in ("prod.env", "keystore.p12", "cert.pfx", "id_rsa", "credentials.json"):
+    for path in ("prod.env", "deploy/local.env", "keystore.p12", "cert.pfx", "id_rsa", "credentials.json"):
         assert ignored(temp_repo, path), path
 
 

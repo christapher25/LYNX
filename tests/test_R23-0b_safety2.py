@@ -103,3 +103,18 @@ def test_env_example_warns_about_change_me_and_dollar_signs():
         assert "change-me" in near and "must be changed" in near, key
     text = "\n".join(lines)
     assert "$$" in text and "interpolat" in text.lower() and "quote" in text.lower()
+
+
+# ---------------------------------------------------------------------------------------------------------------- LEAD: *.env
+@pytest.mark.parametrize("path", ["prod.env", "local.env", "deploy/local.env", "secrets.env", "a/b/staging.env", ".env", ".env.local"])
+def test_any_file_ending_in_dot_env_is_ignored(temp_repo, path):
+    assert ignored(temp_repo, path), path
+
+
+def test_env_example_stays_trackable_and_is_tracked():
+    assert ".env.example" in git("ls-files", cwd=ROOT).stdout.split("\n")
+
+
+@pytest.mark.parametrize("path", [".env.example", "sub/.env.example", "docs/env.md", "environment.py", "env/README.md".replace("env/", "envs/")])
+def test_example_and_env_like_names_are_not_hidden(temp_repo, path):
+    assert not ignored(temp_repo, path), path
