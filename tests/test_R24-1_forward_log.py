@@ -563,3 +563,16 @@ def test_the_gate_sees_only_calibration_rows_that_had_matured_by_T(world):
     matured = frame[(frame["horizon"] == 20) & (frame["run"] == 0) & (frame["matured_at"] <= T)]
     n = a[(a["horizon"] == 20) & (a["arm"] == "a")]["n_calibration"].dropna()
     assert n.max() > 0 and n.max() <= len(matured) < len(frame[(frame["horizon"] == 20) & (frame["run"] == 0)])
+
+
+def test_a_block_with_a_forged_previous_hash_is_detected_even_if_its_own_hash_is_recomputed(tmp_path):
+    """An attacker who edits block 1's prev_hash and recomputes its block hash and sequence still breaks the link to block 0."""
+    log = mklog(tmp_path)
+    add_week(log, "2027-01-08", "2027-01-11")
+    add_week(log, "2027-01-15", "2027-01-18")
+    lines = (log.root / "chain.jsonl").read_text(encoding="utf-8").splitlines()
+    b = json.loads(lines[1])
+    b["prev_hash"] = "f" * 64
+    b["block_hash"] = fl._block_hash(b)
+    (log.root / "chain.jsonl").write_text(lines[0] + "\n" + json.dumps(b, sort_keys=True) + "\n", encoding="utf-8")
+    assert any("previous hash" in p for p in log.verify_chain())
