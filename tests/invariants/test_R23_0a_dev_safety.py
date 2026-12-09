@@ -46,7 +46,7 @@ def ignored(repo, path):
 
 
 @pytest.mark.parametrize("path", [".env", ".env.local", ".env.production", ".env.staging", "sub/.env", "keys/server.pem", "id.key",
-                                  "deploy/tls/private.key", "api_token_hashes.json", "secrets/token_hashes.json", "tokens.json",
+                                  "deploy/tls/private.key", "data/api_token_hashes.json", "data/secrets/token_hashes.json", "tokens.json",
                                   "data/processed/x.parquet", "logs/a.log", "models/checkpoints/m.pt", "__pycache__/a.pyc"])
 def test_root_gitignore_ignores_env_and_keys(temp_repo, path):
     assert ignored(temp_repo, path), f"{path} is not ignored by the root .gitignore"

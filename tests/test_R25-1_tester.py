@@ -368,7 +368,7 @@ def _lines(ids, status="SKIPPED", reason="(no data)"):
 
 
 def test_a_run_whose_skips_are_exactly_the_listed_ones_passes_and_xfail_xpass_are_not_skips(tmp_path):
-    out = _lines(LISTED) + "\ntests/invariants/test_c.py::test_x XFAIL (known)\ntests/invariants/test_c.py::test_y XPASS\n=== 864 passed, 3 skipped, 1 xfailed, 1 xpassed in 20s ==="
+    out = _lines(LISTED) + "\ntests/invariants/test_c.py::test_x XFAIL (known)\ntests/invariants/test_c.py::test_y XPASS\n=== 862 passed, 3 skipped, 1 xfailed, 1 xpassed in 20s ==="
     code, _ = _skip_run(tmp_path, out)
     assert code == 0
 

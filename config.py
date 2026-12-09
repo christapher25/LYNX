@@ -7,6 +7,7 @@ itself.
 
 from pathlib import Path
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()  # reads .env if present; never commits secrets
@@ -52,6 +53,12 @@ FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R
 
 # R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
 CI_PYTHON = os.getenv("LYNX_CI_PYTHON") or None
+
+
+# R23-1a (DATA-9): master-key custody. The key itself is never in the repo, the database or this file: only where to find it.
+MASTER_KEY_FILE = os.getenv("LYNX_MASTER_KEY_FILE") or None          # path of a file holding the base64 master key (outside the repo), or None
+MASTER_KEY_ENV = "LYNX_MASTER_KEY"                                   # else the environment variable with the base64 master key
+KEY_STORE_FILE = os.getenv("LYNX_KEY_STORE_FILE") or None            # the wrapped data keys (never the master key)
 
 
 def nse_holidays_path(year: int) -> Path:
@@ -118,9 +125,21 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _port_env(name: str, default: int) -> int:
+    """An integer 1..65535 from the environment (unset: `default`). Anything else, empty included, raises and names the variable, never its value:
+    a port is pasted into a URL, so `1@evil.example` would otherwise move the host (and the password with it)."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    text = raw.strip()
+    if re.fullmatch(r"[0-9]{1,5}", text) and 1 <= int(text) <= 65535:
+        return int(text)
+    raise RuntimeError(f"{name} must be an integer from 1 to 65535")
+
+
 def _redis_url() -> str:
     from urllib.parse import quote
-    port = os.getenv("REDIS_HOST_PORT", "6379").strip() or "6379"
+    port = _port_env("REDIS_HOST_PORT", 6379)
     return f"redis://:{quote(_require_env('REDIS_PASSWORD'), safe='')}@127.0.0.1:{port}/0"
 
 
