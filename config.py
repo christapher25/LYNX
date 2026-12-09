@@ -96,6 +96,22 @@ def _api_allowed_origins() -> list[str]:
     return origins
 
 
+# ── Redis and Neo4j (dev compose, 127.0.0.1 only) ────────────────
+# No default password, ever: unset -> RuntimeError on access (lazy, so importing config never needs them). docker-compose.yml takes the
+# same variables from .env and refuses to start without them.
+def _require_env(name: str) -> str:
+    value = os.getenv(name, "")
+    if not value:
+        raise RuntimeError(f"{name} is not set. Define it in .env (see .env.example); there is no default by design.")
+    return value
+
+
+def _redis_url() -> str:
+    from urllib.parse import quote
+    port = os.getenv("REDIS_HOST_PORT", "6379").strip() or "6379"
+    return f"redis://:{quote(_require_env('REDIS_PASSWORD'), safe='')}@127.0.0.1:{port}/0"
+
+
 def __getattr__(name: str):
     """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily; so do the API settings."""
     if name == "DATABASE_URL":
@@ -104,6 +120,14 @@ def __getattr__(name: str):
         return _api_token_hashes_path()
     if name == "API_ALLOWED_ORIGINS":
         return _api_allowed_origins()
+    if name == "REDIS_URL":
+        return _redis_url()
+    if name == "NEO4J_USER":
+        return _require_env("NEO4J_USER")
+    if name == "NEO4J_PASSWORD":
+        return _require_env("NEO4J_PASSWORD")
+    if name == "NEO4J_URI":
+        return "bolt://127.0.0.1:7687"
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

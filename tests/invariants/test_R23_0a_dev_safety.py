@@ -17,8 +17,10 @@ COMPOSE = ROOT / "docker-compose.yml"
 ENV_EXAMPLE = ROOT / ".env.example"
 
 
-def git(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+def git(*args, cwd, isolated=False):
+    """isolated: a throwaway repo; the pre-commit hook's GIT_DIR / GIT_INDEX_FILE must not leak into it."""
+    env = {k: v for k, v in os.environ.items() if not (isolated and k.startswith("GIT_"))}
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
 
 
 # ------------------------------------------------------------------------------------------------------------------ SUP-1
@@ -31,16 +33,16 @@ def test_root_gitignore_is_tracked():
 def temp_repo(tmp_path):
     repo = tmp_path / "r"
     repo.mkdir()
-    assert git("init", "-q", cwd=repo).returncode == 0
+    assert git("init", "-q", cwd=repo, isolated=True).returncode == 0
     shutil.copy(GITIGNORE, repo / ".gitignore")
     # the repo's own local exclude list must not be what ignores the files: an empty one here
-    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info").mkdir(parents=True, exist_ok=True)
     (repo / ".git" / "info" / "exclude").write_text("", encoding="utf-8")
     return repo
 
 
 def ignored(repo, path):
-    return git("check-ignore", "-q", "--no-index", path, cwd=repo).returncode == 0
+    return git("check-ignore", "-q", "--no-index", path, cwd=repo, isolated=True).returncode == 0
 
 
 @pytest.mark.parametrize("path", [".env", ".env.local", ".env.production", ".env.staging", "sub/.env", "keys/server.pem", "id.key",
