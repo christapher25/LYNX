@@ -243,3 +243,17 @@ def test_a_timezone_even_with_no_new_action_is_one_line(plain, value):
 def test_snapshot_price_date_rejects_a_timezone():
     b, why, wrong = hg.snapshot_price_date({"last_price_date": "2026-10-16T00:00:00+05:30"})
     assert b is None and wrong and "timezone" in why
+
+
+# ------------------------------------------------------------------------------------------------------------- a timezone in L
+@pytest.mark.parametrize("tz", ["UTC", "Asia/Kolkata"])
+def test_a_timezone_aware_L_is_one_failure_line_not_a_crash(plain, tz):
+    """bhavcopy DATE stored tz-aware: _market_last_date returns an aware L. It is a wrong L (never localised): the single item-4 line."""
+    _new_split(plain)
+    for f in plain.bhav.glob("*.parquet"):
+        df = pd.read_parquet(f)
+        df["DATE"] = pd.to_datetime(df["DATE"]).dt.tz_localize(tz)
+        df.to_parquet(f)
+    rep = plain.verify()
+    line = D._one_closed_failure(rep)
+    assert "wrong" in line and "timezone" in line, rep.failures
