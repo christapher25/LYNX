@@ -77,8 +77,6 @@ def test_B_with_a_time_of_day_is_its_calendar_day(baseline):
     assert any(f.startswith("adjusted:SPLT") for f in baseline.verify().failures)
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason="R20-15 TESTER finding (LOW): new_action_window compares a tz-aware B with the "
-                   "naive cutoff and raises TypeError instead of the item-4 failure line")
 def test_B_with_a_timezone_fails_closed_with_one_line_not_a_crash(baseline):
     """A hand-edited index (or correction file) with an offset must give the failure line, not a TypeError from comparing an aware B
     with the naive cutoff and L."""
