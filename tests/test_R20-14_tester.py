@@ -1,6 +1,7 @@
 """TESTER cases for R20-14's investigation (report only; the guard is not changed). Same baseline as DEV-A's: the snapshot holds SPLT's
 reached post-cutoff split (like INTERARCH / TECHM) and BONS's announced, not-yet-reached bonus (like SPAL / KAPSTON). Each test asserts
-TODAY's behaviour; KNOWN_GAP marks a behaviour reported to LEAD."""
+TODAY's behaviour; KNOWN_GAP marked a behaviour reported to LEAD,
+FIXED_R20_15 marks one R20-15 closed (updated by TESTER)."""
 import importlib.util
 from pathlib import Path
 
@@ -39,19 +40,22 @@ def _wrong_adj(g, sym, col="ADJ_CLOSE", rel=0.05):
     df.to_parquet(path)
 
 
-def test_d_KNOWN_GAP_a_wrong_adjusted_value_passes_for_an_announced_not_reached_action_too(baseline):
-    """BONS has NO reached post-cutoff action, only an announced one (SPAL / KAPSTON today). new_action_symbols counts it anyway, so a
-    wrong pre-cutoff ADJ_CLOSE of BONS passes as 'new-action adjusted'. Wider than (d): every stock with any future-dated factor."""
+def test_d_FIXED_R20_15_a_wrong_adjusted_value_fails_for_an_announced_not_reached_action(baseline):
+    """Was KNOWN_GAP in R20-14 (SPAL / KAPSTON): BONS has only an announced action (ex after L). Since R20-15 it is not new, so a wrong
+    pre-cutoff ADJ_CLOSE of BONS fails and nothing is admitted as 'new-action adjusted'."""
     _wrong_adj(baseline, "BONS")
     rep = baseline.verify()
-    assert rep.failures == [], rep.failures
-    assert rep.kinds["new-action adjusted"] == 1
+    assert any(f.startswith("adjusted:BONS") for f in rep.failures), rep.failures
+    assert rep.kinds["new-action adjusted"] == 0
 
 
-def test_d_KNOWN_GAP_a_wrong_adj_volume_also_passes_for_SPLT(baseline):
+def test_d_FIXED_R20_15_a_wrong_adj_volume_fails_for_SPLT(baseline):
+    """Was KNOWN_GAP in R20-14 (INTERARCH / TECHM): SPLT's split is in the baseline (ex <= B), so it is not new and a wrong ADJ_VOLUME
+    fails."""
     _wrong_adj(baseline, "SPLT", col="ADJ_VOLUME", rel=0.5)
     rep = baseline.verify()
-    assert rep.failures == [], rep.failures
+    assert any(f.startswith("adjusted:SPLT") for f in rep.failures), rep.failures
+    assert rep.kinds["new-action adjusted"] == 0
 
 
 def test_d_control_a_wrong_RAW_column_in_SPLTs_adjusted_file_still_fails(baseline):
@@ -77,13 +81,15 @@ def test_d_control_a_wrong_derived_feature_of_SPLT_is_still_caught(baseline):
     assert any(f.startswith("features_delivery:SPLT") for f in rep.failures), rep.failures
 
 
-def test_b_KNOWN_GAP_a_bonus_after_the_baselined_split_gives_the_same_false_alarm(baseline):
+def test_b_FIXED_R20_15_a_bonus_after_the_baselined_split_is_admitted_and_reproduced(baseline):
+    """Was KNOWN_GAP in R20-14 (a false alarm from (c) rebuilding with <= cutoff). Since R20-15 (c) rebuilds with every action <= B, so
+    the new bonus alone is reproduced and admitted; the baselined split is not described as new."""
     baseline.events["SPLT"].append(("2026-10-23", 0.5, "bonus"))
     baseline.build(D.LATER, extra_actions=BONS_ANNOUNCED)
     rep = baseline.verify()
-    bad = [f for f in rep.failures if f.startswith(("features_delivery:SPLT", "features_fno:SPLT"))]
-    assert bad and all("(c) without the post-cutoff action(s)" in f for f in bad), rep.failures
-    assert not any(f.startswith("adjusted:SPLT") for f in rep.failures), rep.failures
+    assert rep.failures == [], rep.failures
+    lines = [l for l in rep.allowed if l.startswith(("features_delivery:SPLT", "features_fno:SPLT")) and "reproduced" in l]
+    assert lines and all("2026-10-23" in l and "2026-10-05" not in l for l in lines), rep.allowed
 
 
 def test_b_control_a_first_split_of_a_stock_with_nothing_in_the_baseline_is_admitted(baseline):
