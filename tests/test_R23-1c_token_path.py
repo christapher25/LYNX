@@ -26,9 +26,38 @@ def test_a_path_inside_the_repository_outside_data_is_refused(cfg, monkeypatch, 
     assert "API_TOKEN_HASHES_PATH" in msg and rel not in msg and str(ROOT) not in msg
 
 
-@pytest.mark.parametrize("rel", ["data/x/token_hashes.json", "data/token_hashes.json", "data/a/b/c.json"])
-def test_a_path_under_data_is_allowed(cfg, monkeypatch, rel):
+ALLOWED = ["data/x/token_hashes.json", "data/token_hashes.json", "data/api_tokens_token_hashes.json", "data/a/b/my_token_hashes.txt",
+           "data/processed/a.json", "data/processed/x/y/z.json", "data/raw/a.json", "data/raw/sub/b.json"]
+REFUSED_UNDER_DATA = ["data/x/foo.json", "data/a/b/c.json", "data/foo.json", "data/api_tokens.json", "data/constituents/a.json",
+                      "data/rawish/a.json", "data/processed_old/a.json", "data/x/token_hash.json"]
+
+
+@pytest.mark.parametrize("rel", ALLOWED)
+def test_an_allowed_path_is_allowed(cfg, monkeypatch, rel):
     assert get(cfg, monkeypatch, ROOT / rel) == ROOT / rel
+
+
+@pytest.mark.parametrize("rel", REFUSED_UNDER_DATA)
+def test_a_path_under_data_that_gitignore_does_not_cover_is_refused(cfg, monkeypatch, rel):
+    with pytest.raises(RuntimeError) as e:
+        get(cfg, monkeypatch, ROOT / rel)
+    assert "API_TOKEN_HASHES_PATH" in str(e.value) and rel not in str(e.value)
+
+
+def _ignored(rel):
+    import subprocess
+    r = subprocess.run(["git", "check-ignore", "-q", "--no-index", rel], cwd=ROOT, capture_output=True)
+    return r.returncode == 0
+
+
+@pytest.mark.parametrize("rel", ALLOWED)
+def test_every_allowed_sample_is_ignored_by_git_so_the_guard_and_gitignore_cannot_drift(rel):
+    assert _ignored(rel), rel
+
+
+@pytest.mark.parametrize("rel", ["data/x/foo.json", "data/foo.json", "data/rawish/a.json", "data/processed_old/a.json"])
+def test_the_refused_samples_that_are_trackable_are_not_ignored(rel):
+    assert not _ignored(rel), rel
 
 
 def test_a_path_outside_the_repository_is_allowed(cfg, monkeypatch, tmp_path):
