@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def old(w):
+    """main's kish_ess (d69ff5e), copied verbatim, guard included."""
     w = np.asarray(w, float)
-    return float(w.sum() ** 2 / (w ** 2).sum())
+    return float(w.sum() ** 2 / (w ** 2).sum()) if len(w) and (w ** 2).sum() > 0 else 0.0
 
 
 @pytest.mark.parametrize("v", [1e-300, 1e-200, 5e-324, 1e-12, 0.3, 1.0, 7.5, 1e150, 1e300, 1.7e308])
@@ -73,12 +74,14 @@ def test_all_zero_empty_and_nonfinite_paths_unchanged():
     assert math.isnan(G.kish_ess([float("inf"), 1.0]))
 
 
-def test_a_nan_weight_returns_0_not_nan_a_known_gap_against_the_briefs_unchanged_rule():
-    """KNOWN_GAP (pins today): the old formula gave NaN for a NaN weight (so `ess < floor` was False); the new guard `(w**2).sum() > 0` is False for NaN and
-    returns 0.0 (so `ess < floor` is True). Unreachable from run_gate (it checks isfinite first) and m2 (finite age weights); the brief says non-finite
-    behaves as before."""
-    assert G.kish_ess([float("nan"), 1.0]) == 0.0
-    assert math.isnan(old([float("nan"), 1.0]))
+def test_non_finite_weights_match_mains_function_bit_for_bit():
+    """(Round 1's LOW was a false positive: main's function is guarded, so NaN gives 0.0 there too.)"""
+    nan, inf = float("nan"), float("inf")
+    cases = [[nan], [nan, 1.0], [1.0, nan, 2.0], [inf], [inf, 1.0], [-inf, 1.0], [inf, inf], [nan, inf], [nan] * 200, [0.0, nan], [1e308, inf]]
+    for w in cases:
+        got, want = G.kish_ess(w), old(w)
+        assert (math.isnan(got) and math.isnan(want)) or (got == want and math.copysign(1, got) == math.copysign(1, want)), (w, got, want)
+    assert G.kish_ess([nan, 1.0]) == 0.0 and math.isnan(G.kish_ess([inf, 1.0]))
 
 
 # ---------------------------------------------------------------------------------------------------------------- the gate and m2 callers
@@ -124,13 +127,12 @@ def _log(path, rows):
 
 
 def test_script_does_not_count_unequal_weight_calls_at_n_200_as_a_difference(tmp_path):
-    """KNOWN_GAP (pins today): n_calibration == 200 with unequal weights has effective_n well under 200 and a legitimate fallback; the script treats every
-    n == floor row as if the weights were equal and reports it as a difference, which would make 'expected 0 differences' false for no reason."""
+    """Round 2 fixed my INFO: n_calibration == 200 with unequal weights (effective_n 120) is a legitimate fallback, not a difference."""
     C = _load()
     f = tmp_path / "a.parquet"
     _log(f, [(pd.Timestamp("2025-01-03"), 120.0, 200, True, False)])
     rep = C.check_logs([f], floor=200)
-    assert rep["differences"] == 1          # fixed behaviour would be 0
+    assert rep["differences"] == 0
 
 
 def test_script_flags_a_stored_fallback_at_equal_weights_and_ignores_unflagged_ones(tmp_path):
@@ -166,3 +168,11 @@ def test_script_empty_log_and_nan_effective_n(tmp_path):
     g = tmp_path / "f.parquet"
     _log(g, [(pd.Timestamp("2025-01-03"), float("nan"), 200, True, False)])
     assert C.check_logs([g])["calls"] == 1
+
+
+def test_mixed_sign_and_negative_finite_weights_agree_with_mains_function_to_rounding():
+    rng = np.random.default_rng(9)
+    for _ in range(100):
+        w = rng.normal(0, 2, int(rng.integers(2, 300)))
+        assert abs(G.kish_ess(w) - old(w)) <= 1e-9 * max(1.0, abs(old(w)))
+    assert G.kish_ess([-2.0, -2.0, -2.0]) == 3.0
