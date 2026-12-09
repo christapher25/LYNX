@@ -8,6 +8,8 @@ test that cannot fail is caught. The real vanta.m1 is checked by the same functi
 import re
 from types import SimpleNamespace
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -164,13 +166,19 @@ def v4_gate_reconstruction(cands, cal, T, *, model_version, candidate_filter_ver
     if "uses_unmatured" not in bugs:
         keep &= cal["matured_at"].notna() & (cal["matured_at"] <= T)
     c = cal[keep & cal["y_net"].notna()]
-    slope, icpt = np.polyfit(c["score"].to_numpy(float), c["y_net"].to_numpy(float), 1)
+    xs, ys = c["score"].to_numpy(float), c["y_net"].to_numpy(float)       # closed-form OLS with fsum (R25-1): no LAPACK, no CPU dependence
+    xm, ym = math.fsum(xs) / len(xs), math.fsum(ys) / len(ys)
+    if xs.min() == xs.max():                                              # exactly constant x: slope 0, intercept the mean of y
+        slope, icpt = 0.0, ym
+    else:
+        slope = math.fsum((xs - xm) * (ys - ym)) / math.fsum((xs - xm) ** 2)
+        icpt = ym - slope * xm
     fit_c = slope * c["score"].to_numpy(float) + icpt
     short = fit_c - c["y_net"].to_numpy(float)
     qq = q if "wrong_quantile" in bugs else 1 - q
     cut = np.quantile(short, qq)
     fitted = slope * cands["score"].to_numpy(float) + icpt
-    bound = fitted + cut if "wrong_quantile" in bugs else fitted - cut
+    bound = fitted - cut
     if "bound_is_fitted" in bugs:
         bound = fitted
     ok = (bound >= 0) if "nonstrict" in bugs else (bound > 0)

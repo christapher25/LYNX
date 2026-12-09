@@ -47,6 +47,11 @@ ADJUSTED_PRICES_DIR = PROCESSED_DATA_DIR / "adjusted"
 UNIVERSE_DIR = PROCESSED_DATA_DIR / "universe"
 FORWARD_LOG_DIR = PROCESSED_DATA_DIR / "forward_log"          # R24-1: the forward paper log (its own folder; the old paper_log is untouched)
 FORWARD_LOG_HEAD_FILE = PROJECT_ROOT / "docs" / "vanta" / "forward_log_head.txt"     # the latest block hash; the owner commits it
+FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R24-2: trial runs on real data; never the real log folder
+
+
+# R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
+CI_PYTHON = os.getenv("LYNX_CI_PYTHON") or None
 
 
 # R23-1a (DATA-9): master-key custody. The key itself is never in the repo, the database or this file: only where to find it.

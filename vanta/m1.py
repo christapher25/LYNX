@@ -169,6 +169,23 @@ def go_report(log: pd.DataFrame, oos_start=OOS_START, decision_dates=None) -> di
                 oos=_segment_metrics(log[oos], None if dd is None else dd[dd >= oos_start]))
 
 
+def ols_fsum(x, y) -> tuple[float, float]:
+    """OLS line y = icpt + slope*x in closed form, centred, with math.fsum (R25-1). fsum is correctly rounded, so the result depends neither on the
+    row order nor on the CPU's BLAS kernel (the earlier LAPACK fit did: a few ulps at the strict `bound > 0` threshold row decided a publication).
+    A constant x gives slope 0 and the mean of y."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    n = len(x)
+    if n and x.min() == x.max():                       # an exactly constant x: slope 0, intercept the mean of y (centring on fsum(x)/n would leave noise)
+        return 0.0, math.fsum(y) / n
+    xm, ym = math.fsum(x) / n, math.fsum(y) / n
+    dx, dy = x - xm, y - ym
+    sxx = math.fsum(dx * dx)
+    if not sxx > 0:
+        return 0.0, ym
+    slope = math.fsum(dx * dy) / sxx
+    return slope, ym - slope * xm
+
+
 def v4_gate_reconstruction(cands: pd.DataFrame, cal: pd.DataFrame, T, *, model_version, candidate_filter_version,
                            q: float = Q, cap: int = CAP, window_weeks: int = 52, min_cal: int = 3) -> pd.DataFrame:
     """RECONSTRUCTION of the per-stock conformal lower-bound gate v6 replaced (user decision M1.3), not the original code.
@@ -187,10 +204,7 @@ def v4_gate_reconstruction(cands: pd.DataFrame, cal: pd.DataFrame, T, *, model_v
         out["fitted"], out["bound"], out["published"] = np.nan, np.nan, False
         return out
     x, y = c["score"].to_numpy(float), c["y_net"].to_numpy(float)
-    if np.ptp(x) > 0:
-        slope, icpt = np.polyfit(x, y, 1)
-    else:
-        slope, icpt = 0.0, float(y.mean())
+    slope, icpt = ols_fsum(x, y)
     short = (slope * x + icpt) - y
     cut = np.quantile(short, 1 - q)
     out["fitted"] = slope * scores + icpt
