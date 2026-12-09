@@ -110,13 +110,12 @@ def test_decide_refuses_and_writes_nothing_when_the_code_is_dirty(tmp_path, repo
     before = snapshot(tmp_path)
     with pytest.raises(fl.Refused, match="vanta"):
         A.run_decide(w)
-    assert snapshot(tmp_path) == before and w["log"].blocks() == []
+    assert snapshot(tmp_path) == before and A.after_go_live(w["log"]) == []
 
 
 def test_decide_on_a_clean_repo_records_that_commit(tmp_path, repo):
     w = A.make_world(tmp_path)
     w["log"] = fl.ForwardLog(tmp_path / "log", clock=w["clock"], guard=fl.CodeGuard(repo))
-    w["log"].record_go_live(A.GO_LIVE)
     block = A.run_decide(w)
     assert block["commit"] == head(repo)
 
@@ -124,7 +123,6 @@ def test_decide_on_a_clean_repo_records_that_commit(tmp_path, repo):
 def test_mature_refuses_when_the_code_is_dirty_and_writes_nothing(tmp_path, repo):
     w = A.make_world(tmp_path)
     w["log"] = fl.ForwardLog(tmp_path / "log", clock=w["clock"], guard=fl.CodeGuard(repo))
-    w["log"].record_go_live(A.GO_LIVE)
     A.run_decide(w)
     w["clock"].set("2027-03-01 20:00:00")
     w["log"].guard = dirty(repo)

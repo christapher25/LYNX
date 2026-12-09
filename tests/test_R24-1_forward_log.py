@@ -476,6 +476,11 @@ def world(tmp_path):
     return make_world(tmp_path)
 
 
+def after_go_live(log):
+    """The blocks of a make_world log without its go-live setting block."""
+    return [b for b in log.blocks() if b["kind"] != "golive"]
+
+
 def run_decide(w, provider=None, **kw):
     return fl.decide(T, log=w["log"], provider=provider or FakeProvider(), models=w["store"], calibration=w["cal"], **kw)
 
@@ -507,7 +512,7 @@ def test_decide_scores_with_the_mean_of_the_five_seed_models_of_the_run(world):
 def test_decide_refuses_when_prices_after_T_are_on_disk(world):
     with pytest.raises(fl.Refused, match="after"):
         run_decide(world, FakeProvider(last_price=T + pd.Timedelta(days=3)))
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_a_stale_or_empty_input(world):
@@ -521,7 +526,7 @@ def test_decide_refuses_a_stale_or_empty_input(world):
     allnan = FakeProvider(features=FakeProvider().features(T, 20).assign(f2=np.nan))
     with pytest.raises(fl.Refused, match="empty"):
         run_decide(world, allnan)
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_when_the_model_hash_or_the_calibration_hash_fails(world):
@@ -533,7 +538,7 @@ def test_decide_refuses_when_the_model_hash_or_the_calibration_hash_fails(world)
     world["cal"].scores_path.write_bytes(world["cal"].scores_path.read_bytes()[:-5])
     with pytest.raises(fl.Refused, match="calibration"):
         run_decide(world)
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_without_the_years_universe_file(world):
@@ -559,7 +564,7 @@ def test_decide_after_the_deadline_records_the_week_as_missed(world):
     world["clock"].set("2027-01-11 09:00:01")
     with pytest.raises(fl.LateRefused):
         run_decide(world)
-    assert [b["kind"] for b in world["log"].blocks()] == ["missed"]
+    assert [b["kind"] for b in after_go_live(world["log"])] == ["missed"]
 
 
 def test_the_gate_sees_only_calibration_rows_that_had_matured_by_T(world):

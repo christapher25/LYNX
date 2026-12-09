@@ -87,6 +87,35 @@ def deadline_for(next_session) -> datetime:
     return datetime(d.year, d.month, d.day, DEADLINE_HOUR, 0, 0, tzinfo=IST)
 
 
+def _week_key(d) -> tuple:
+    iso = pd.Timestamp(d).isocalendar()
+    return int(iso[0]), int(iso[1])
+
+
+def next_session_of(calendar, T) -> pd.Timestamp:
+    """The first session of the calendar after T; Refused when the calendar does not hold one yet (the deadline is never guessed)."""
+    later = pd.DatetimeIndex(calendar)[pd.DatetimeIndex(calendar) > pd.Timestamp(T)]
+    if not len(later):
+        raise Refused(f"the session calendar holds no next session after {pd.Timestamp(T).date()}; extend it first (nothing was written)")
+    return pd.Timestamp(later[0]).normalize()
+
+
+def is_week_last_session(calendar, T) -> bool:
+    cal = pd.DatetimeIndex(calendar)
+    return _week_key(next_session_of(cal, T)) != _week_key(T)
+
+
+def last_completed_week_session(calendar, today) -> pd.Timestamp:
+    """The newest session on or before `today` that is the last session of its week (a holiday-shortened week ends on its real last
+    session). A session with no later session in the calendar is not counted: its week end is not known."""
+    cal = pd.DatetimeIndex(calendar).sort_values()
+    today = pd.Timestamp(today).normalize()
+    ends = [pd.Timestamp(a) for a, b in zip(cal[:-1], cal[1:]) if _week_key(a) != _week_key(b) and a <= today]
+    if not ends:
+        raise Refused(f"no completed week in the calendar up to {today.date()}")
+    return ends[-1]
+
+
 def _day(x) -> str:
     return str(pd.Timestamp(x).date())
 
@@ -149,6 +178,11 @@ class CodeGuard:
         return sha
 
 
+def _line_hash(line: dict) -> str:
+    """Hash of a calibration index line over everything but its own hash field."""
+    return sha256_bytes(json.dumps({k: v for k, v in line.items() if k != "line_hash"}, sort_keys=True).encode("utf-8"))
+
+
 def _block_hash(block: dict) -> str:
     return sha256_bytes(_json_bytes({k: v for k, v in block.items() if k != "block_hash"}))
 
@@ -167,6 +201,8 @@ class ForwardLog:
         self.commit = commit or ("" if guard else _git_commit())
         self.chain_path = self.root / "chain.jsonl"
         self.files_dir = self.root / "files"
+        self.pending_dir = self.root / "pending"          # data files wait here until their chain line is written
+        self.abandoned_dir = self.root / "abandoned"      # leftovers of a crash, set aside (never deleted)
 
     # ---- reading
     def _lines(self) -> list[str]:
@@ -191,6 +227,16 @@ class ForwardLog:
     def _of(self, kind: str, week=None, horizon=None) -> list[dict]:
         return [b for b in self.blocks() if b["kind"] == kind and (week is None or b["week"] == _day(week))
                 and (horizon is None or b["horizon"] == horizon)]
+
+    def go_live(self) -> pd.Timestamp | None:
+        got = [b for b in self.blocks() if b["kind"] == "golive"]
+        return pd.Timestamp(got[0]["week"]) if got else None
+
+    def record_go_live(self, date) -> dict:
+        """The one-time go-live setting. decide refuses for any date before it, and while it is not recorded."""
+        if self.go_live() is not None:
+            raise Refused(f"the go-live date is already recorded ({self.go_live().date()}); it is set once")
+        return self._append("golive", pd.Timestamp(date).normalize(), None, None, {})
 
     def week_block(self, week) -> dict | None:
         got = [b for b in self.blocks() if b["week"] == _day(week) and b["kind"] in ("decision", "missed")]
@@ -225,18 +271,50 @@ class ForwardLog:
 
     # ---- writing (the only ways in)
     def _write_file(self, name: str, data: bytes) -> str:
-        self.files_dir.mkdir(parents=True, exist_ok=True)
-        path = self.files_dir / name
-        if path.exists():
+        """Into the pending area; _promote moves it to files/ only after the chain line exists."""
+        self.pending_dir.mkdir(parents=True, exist_ok=True)
+        if (self.files_dir / name).exists():
             raise Refused(f"{name} already exists; files are never overwritten")
-        with open(path, "xb") as fh:
+        with open(self.pending_dir / name, "xb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         return sha256_bytes(data)
 
+    def _append_line(self, block: dict) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.chain_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(block, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _promote(self, names) -> None:
+        self.files_dir.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            os.replace(self.pending_dir / name, self.files_dir / name)
+
+    def _settle(self) -> None:
+        """After a crash: a pending file whose chain line was written is moved into files/ (if its hash matches); any other pending file is
+        moved, never deleted, into abandoned/<IST date>/."""
+        if not self.pending_dir.is_dir():
+            return
+        listed = {n: d for b in self.blocks() for n, d in (b.get("files") or {}).items()}
+        for f in sorted(self.pending_dir.iterdir()):
+            if f.name in listed:
+                if sha256_file(f) != listed[f.name]:
+                    raise Refused(f"pending file {f.name} is listed in the chain but fails its hash; run verify-chain")
+                self._promote([f.name])
+            else:
+                dest = self.abandoned_dir / self.now().date().isoformat()
+                dest.mkdir(parents=True, exist_ok=True)
+                target, i = dest / f.name, 1
+                while target.exists():
+                    target, i = dest / f"{f.name}.{i}", i + 1
+                os.replace(f, target)
+
     def _append(self, kind: str, week, horizon, data: bytes | None, meta: dict, model_hash: str = "", calibration_hash: str = "") -> dict:
         commit = self.guard.check() if self.guard is not None else self.commit
+        self._settle()
         blocks = self.blocks()
         seq = len(blocks)
         prev = blocks[-1]["block_hash"] if blocks else GENESIS
@@ -247,18 +325,16 @@ class ForwardLog:
         block = dict(seq=seq, kind=kind, week=_day(week), horizon=horizon, time_ist=self.now().isoformat(), commit=commit,
                      model_hash=model_hash, calibration_hash=calibration_hash, prev_hash=prev, files=files, meta=meta)
         block["block_hash"] = _block_hash(block)
-        self.root.mkdir(parents=True, exist_ok=True)
-        with open(self.chain_path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(block, sort_keys=True) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+        self._append_line(block)
+        self._promote(list(files))
         return block
 
     def _check_open(self, week) -> None:
         if self.week_block(week) is not None:
             raise WeekClosed(f"week {_day(week)} is already on file ({self.week_block(week)['kind']}); it can never be written again")
 
-    def append_decision(self, week, frame: pd.DataFrame, next_session, *, model_hash: str, calibration_hash: str) -> dict:
+    def append_decision(self, week, frame: pd.DataFrame, next_session, *, model_hash: str, calibration_hash: str,
+                        calibration_outcomes_head: str = "") -> dict:
         week = pd.Timestamp(week).normalize()
         self._check_open(week)
         bad = [c for c in frame.columns if c in OUTCOME_WORDS or "outcome" in c.lower()]
@@ -277,7 +353,8 @@ class ForwardLog:
         pub = frame[frame["published"].astype(bool)]
         pub_rows = {f"{a}|{h}": int(n) for (a, h), n in pub.groupby(["arm", "horizon"]).size().items()}
         pub_runs = {f"{a}|{h}": int(n) for (a, h), n in pub.groupby(["arm", "horizon"])["run"].nunique().items()}
-        meta = dict(complete=bool(complete), n_rows=int(len(frame)), n_runs_horizons=len(have), pub_rows=pub_rows, pub_run_weeks=pub_runs)
+        meta = dict(complete=bool(complete), n_rows=int(len(frame)), n_runs_horizons=len(have), pub_rows=pub_rows, pub_run_weeks=pub_runs,
+                    calibration_outcomes_head=calibration_outcomes_head)
         return self._append("decision", week, None, _parquet_bytes(frame), meta, model_hash, calibration_hash)
 
     def record_missed(self, week, next_session, reason: str) -> dict:
@@ -321,10 +398,16 @@ class ForwardLog:
         return self._append("correction", week, int(horizon), _parquet_bytes(frame), dict(n_rows=int(len(frame)), note=str(note)))
 
     # ---- verification
-    def verify_chain(self, head_file: Path | None = None) -> list[str]:
+    def verify_chain(self, head_file: Path | None = None, calibration=None) -> list[str]:
+        return self.verify_chain_report(head_file, calibration)[0]
+
+    def verify_chain_report(self, head_file: Path | None = None, calibration=None) -> tuple[list[str], list[str]]:
+        """(problems, warnings). A leftover of a crash (a pending file, a file set aside in abandoned/) is a warning: the chain itself is
+        intact. Everything else is a problem."""
         problems: list[str] = []
+        warnings: list[str] = []
         listed: set[str] = set()
-        prev, seen = GENESIS, []
+        prev, seen, anchors = GENESIS, [], []
         for i, line in enumerate(self._lines()):
             try:
                 b = json.loads(line)
@@ -339,9 +422,14 @@ class ForwardLog:
                 problems.append(f"block {i}: previous hash does not link to block {i - 1}")
             prev = b.get("block_hash", "")
             seen.append(b.get("block_hash"))
+            if b.get("kind") == "decision" and (b.get("meta") or {}).get("calibration_outcomes_head"):
+                anchors.append((i, b["meta"]["calibration_outcomes_head"]))
             for name, digest in (b.get("files") or {}).items():
                 listed.add(name)
                 path = self.files_dir / name
+                if not path.exists() and (self.pending_dir / name).exists():
+                    path = self.pending_dir / name
+                    warnings.append(f"pending file {name} is listed in the chain but not yet moved into files/ (the next write completes it)")
                 if not path.exists():
                     problems.append(f"block {i}: file {name} is missing")
                 elif sha256_file(path) != digest:
@@ -350,6 +438,20 @@ class ForwardLog:
             for f in sorted(self.files_dir.iterdir()):
                 if f.name not in listed:
                     problems.append(f"file {f.name} is not in the chain")
+        if self.pending_dir.is_dir():
+            for f in sorted(self.pending_dir.iterdir()):
+                if f.name not in listed:
+                    warnings.append(f"pending file {f.name} has no chain line (a crash before it was written); the next write sets it aside")
+        if self.abandoned_dir.is_dir():
+            for f in sorted(p for p in self.abandoned_dir.rglob("*") if p.is_file()):
+                warnings.append(f"abandoned file set aside after a crash (kept, never deleted): {f.relative_to(self.root).as_posix()}")
+        if calibration is not None:
+            problems += [f"calibration: {x}" for x in calibration.verify()] if anchors or calibration.manifest_path.exists() else []
+            if anchors:
+                heads = {GENESIS, *[b["line_hash"] for b in calibration._batches() if "line_hash" in b]}
+                for i, head in anchors:
+                    if head not in heads:
+                        problems.append(f"block {i}: its calibration outcomes anchor is not in the calibration index (a line was dropped or rewritten)")
         if head_file is not None:
             try:
                 head = Path(head_file).read_text(encoding="utf-8").strip()
@@ -357,7 +459,7 @@ class ForwardLog:
                 head = ""
             if head not in seen:
                 problems.append("the committed head file names no block of the chain")
-        return problems
+        return problems, warnings
 
     def write_head(self, path: Path) -> str:
         """The latest block hash, for the committed head file (the owner commits it; a pushed commit is the outside evidence)."""
@@ -484,16 +586,31 @@ class Calibration:
             return []
         return [json.loads(l) for l in self.index_path.read_text(encoding="utf-8").splitlines() if l.strip()]
 
+    def outcomes_head(self) -> str:
+        """The hash of the newest index line (GENESIS before any batch): each decision block records it, so the whole index is anchored."""
+        b = self._batches()
+        return b[-1].get("line_hash", "") if b else GENESIS
+
     def verify(self) -> list[str]:
         if not self.manifest_path.exists() or not self.scores_path.exists():
             return ["the calibration file is missing"]
         problems = []
         if sha256_file(self.scores_path) != self.hash():
             problems.append("calibration scores fail their hash")
-        for b in self._batches():
+        prev, listed = GENESIS, set()
+        for i, b in enumerate(self._batches()):
+            listed.add(b.get("file"))
             f = self.root / b["file"]
             if not f.exists() or sha256_file(f) != b["sha256"]:
                 problems.append(f"calibration outcome batch {b['file']} is missing or fails its hash")
+            if b.get("line_hash") != _line_hash(b):
+                problems.append(f"calibration index line {i}: its hash does not match its content")
+            if b.get("prev_hash") != prev:
+                problems.append(f"calibration index line {i}: previous hash does not link (a line was dropped or moved)")
+            prev = b.get("line_hash", "")
+        for f in sorted(self.root.glob("outcomes_*.parquet")):
+            if f.name not in listed:
+                problems.append(f"calibration outcome batch {f.name} is not in the index (its line was dropped)")
         return problems
 
     def append_outcomes(self, outcomes: pd.DataFrame) -> None:
@@ -516,8 +633,10 @@ class Calibration:
         data = _parquet_bytes(outcomes[list(OUTCOME_COLUMNS)])
         with open(self.root / name, "xb") as fh:
             fh.write(data)
+        line = dict(file=name, sha256=sha256_bytes(data), rows=int(len(outcomes)), prev_hash=self.outcomes_head())
+        line["line_hash"] = _line_hash(line)
         with open(self.index_path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(dict(file=name, sha256=sha256_bytes(data), rows=int(len(outcomes)))) + "\n")
+            fh.write(json.dumps(line, sort_keys=True) + "\n")
 
     def _existing_keys(self) -> pd.DataFrame:
         parts = [pd.read_parquet(self.root / b["file"], columns=["decision_date", "symbol", "horizon"]) for b in self._batches()]
@@ -592,13 +711,23 @@ def _refuse_inputs(X: pd.DataFrame, cols) -> None:
 
 def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Calibration) -> dict:
     """The weekly decision for decision date T (the last session of the week), on the published-by rule. `provider` supplies the data
-    side (last_price_date, inputs_fresh, universe_available, next_session, features(T, h), regime(T, h)); see scripts/run_forward_log.py for
+    side (sessions, last_price_date, inputs_fresh, universe_available, features(T, h), regime(T, h)); see scripts/run_forward_log.py for
     the real one. Refuses (writing nothing) if the week is closed, the inputs are stale or empty, prices after T are on disk, the year's
     models or the calibration file fail their hashes, or the year's universe file is missing. After 09:00:00 IST of the next session the
     week is recorded as MISSED and LateRefused is raised."""
     log.require_clean()
     T = pd.Timestamp(T).normalize()
-    nxt = provider.next_session(T)
+    calendar = pd.DatetimeIndex(provider.sessions())
+    if T not in calendar:
+        raise Refused(f"{T.date()} is not a session in the calendar (nothing was written)")
+    nxt = next_session_of(calendar, T)                     # a real session, never a guess; Refused when the calendar ends at T
+    if not is_week_last_session(calendar, T):
+        raise Refused(f"{T.date()} is not the last session of its week (nothing was written)")
+    live = log.go_live()
+    if live is None:
+        raise Refused("no go-live date is recorded; run go-live --date first (nothing was written)")
+    if T < live:
+        raise Refused(f"{T.date()} is before the go-live date {live.date()} (nothing was written)")
     log._check_open(T)
     deadline = deadline_for(nxt)
     if log.now() > deadline:
@@ -652,7 +781,8 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
                 f["hmm_version"] = version
                 out.append(f)
     frame = pd.concat(out, ignore_index=True)
-    return log.append_decision(T, frame, nxt, model_hash=models.model_hash(year), calibration_hash=calibration.hash())
+    return log.append_decision(T, frame, nxt, model_hash=models.model_hash(year), calibration_hash=calibration.hash(),
+                               calibration_outcomes_head=calibration.outcomes_head())
 
 
 # ------------------------------------------------------------------------------------------------------------------ calibrate, mature
@@ -746,7 +876,7 @@ def recheck(log: ForwardLog, provider) -> dict:
             continue
         cols = [c for c in OUTCOME_COLUMNS if c not in ("matured_at",)]
         prior = [log.read_outcome(w, h)] + [log._read_block_file(c) for c in log._of("correction", w, h)]
-        if any(_same_outcome(new, p, cols) for p in {0: prior[0], len(prior) - 1: prior[-1]}.values()):
+        if _same_outcome(new, prior[-1], cols):             # against the last value listed (the stored outcome if none), so a flip back is listed
             out["same"] += 1
             continue
         log.append_correction(w, h, new, note="re-read after the outcome was written; differs from the last version on file")
@@ -775,7 +905,7 @@ def interim(log: ForwardLog) -> str:
     corr = [b for b in blocks if b["kind"] == "correction"]
     rows = sum(int(b["meta"].get("n_rows", 0)) for b in blocks)
     L = ["Interim, not a verdict", "", "Counts only. No figure here is computed from an outcome value.", "",
-         f"Weeks on file: {len(dec)}", f"Counted weeks (all five runs at both horizons, in time): {sum(1 for b in dec if b['meta'].get('complete'))}",
+         f"Go-live: {log.go_live().date() if log.go_live() is not None else 'not recorded'}", f"Weeks on file: {len(dec)}", f"Counted weeks (all five runs at both horizons, in time): {sum(1 for b in dec if b['meta'].get('complete'))}",
          f"Missed weeks: {len(missed)}"]
     L += [f"  {b['week']}: {b['meta'].get('reason', '')}" for b in missed]
     L += [f"Matured outcomes: {len(outs)}"]

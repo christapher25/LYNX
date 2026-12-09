@@ -100,7 +100,7 @@ def test_the_last_completed_week_session_is_picked_from_the_calendar():
     pick = fl.last_completed_week_session
     assert pick(cal, pd.Timestamp("2027-01-09")) == pd.Timestamp("2027-01-07")        # Saturday after a Friday holiday
     assert pick(cal, pd.Timestamp("2027-01-07")) == pd.Timestamp("2027-01-07")        # the same evening, the week's last session
-    assert pick(cal, pd.Timestamp("2027-01-06")) == pd.Timestamp("2026-12-31")        # mid-week: the week before
+    assert pick(cal, pd.Timestamp("2027-01-06")) == pd.Timestamp("2027-01-01")        # mid-week: the week before (my first expectation, 12-31, was wrong: Friday 01-01 ends that ISO week)
     full = pd.bdate_range("2026-12-01", "2028-02-29")
     assert pick(full, pd.Timestamp("2027-01-13")) == pd.Timestamp("2027-01-08")
     assert pick(full, pd.Timestamp("2027-01-11")) == pd.Timestamp("2027-01-08")        # Monday morning: still last Friday
