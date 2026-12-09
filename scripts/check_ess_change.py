@@ -34,7 +34,7 @@ def check_logs(paths, floor: int = 200) -> dict:
             continue
         rep["files"] += 1
         rep["calls"] += len(d)
-        at = d["n_calibration"] == floor
+        at = (d["n_calibration"] == floor) & ((d["effective_n"] - d["n_calibration"]).abs() < 1e-6)     # equal weights only: effective_n == n
         near = (d["effective_n"] - floor).abs() <= 1e-6
         rep["n_at_floor"] += int(at.sum())
         rep["near_floor"] += int(near.sum())
