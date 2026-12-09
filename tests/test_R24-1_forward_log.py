@@ -452,8 +452,7 @@ def load_linear(path):
     return LinearModel(json.loads(Path(path).read_text(encoding="utf-8"))["w"])
 
 
-@pytest.fixture
-def world(tmp_path):
+def make_world(tmp_path):
     clock = Clock("2027-01-09 12:00:00")
     store = fl.ModelStore(tmp_path / "models", cols=COLS, loader=load_linear)
     store.fit(2027, lambda h, r, s, d: d.write_text(json.dumps({"w": [(s + 1) * 0.1, 0.05]}), encoding="utf-8"), good_panel())
@@ -467,6 +466,11 @@ def world(tmp_path):
     clock.set("2027-01-09 12:00:00")
     log = fl.ForwardLog(tmp_path / "log", clock=clock, commit="c0ffee")
     return dict(clock=clock, store=store, cal=cal, log=log, tmp=tmp_path)
+
+
+@pytest.fixture
+def world(tmp_path):
+    return make_world(tmp_path)
 
 
 def run_decide(w, provider=None, **kw):
