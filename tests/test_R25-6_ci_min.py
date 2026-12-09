@@ -105,3 +105,42 @@ def test_a_fake_summary_printed_mid_run_is_overridden_by_the_real_final_line(env
 def test_a_fake_summary_cannot_hide_a_failed_floor(env):
     r = Runner(passed=800, out_lines=["=== 900 passed in 1s ==="], min_now="875")
     assert go(env, r) == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------- LEAD's LOW: fail closed
+class NoBase(Runner):
+    def __call__(self, cmd, *, cwd=None, env=None):
+        if "merge-base" in [str(c) for c in cmd]:
+            self.calls.append((list(map(str, cmd)), cwd, env))
+            return 128, "fatal: no merge base\n"
+        return super().__call__(cmd, cwd=cwd, env=env)
+
+
+def test_an_unresolvable_base_fails_with_a_hint_to_pass_base(env):
+    r = NoBase(passed=875)
+    assert go(env, r) == 1
+    text = log(env)
+    assert "merge base unavailable" in text and "pass --base <ref>" in text
+
+
+def test_the_commits_own_minimum_does_not_rescue_an_unresolvable_base(env):
+    assert go(env, NoBase(passed=800, min_now="800")) == 1
+
+
+def test_an_explicit_base_that_resolves_passes_again(env):
+    assert go(env, Runner(passed=875), base="main") == 0
+
+
+# ---------------------------------------------------------------------------------------------------------------- TESTER INFO: the file cannot be deleted
+def test_the_lowering_flag_does_not_allow_deleting_the_minimum_file(env):
+    r = Runner(passed=875, min_now=None, base_min="875")
+    assert go(env, r, allow_lower_minimum="removing the file") == 1
+    assert "do not delete the file" in log(env)
+
+
+def test_a_smaller_number_with_the_flag_is_the_way_to_lower_it(env):
+    assert go(env, Runner(passed=800, min_now="800", base_min="875"), allow_lower_minimum="75 obsolete tests removed") == 0
+
+
+def test_no_file_anywhere_is_still_fine(env):
+    assert go(env, Runner(passed=875, min_now=None, base_min=None)) == 0

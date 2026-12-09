@@ -186,7 +186,9 @@ def minimum_lines(repo, clone: Path, base_sha: str, runner, env, allow_lower=Non
     if before is not None and (now is None or now < before):
         to = now if now is not None else "none"
         out.append(f"  minimum lowered from {before} to {to}")
-        if allow_lower and allow_lower.strip():
+        if now is None:                                                        # never allowed: a floor must always exist and be recorded in git
+            why.append(f"{MIN_PATH} was deleted (base {before}); lower the minimum by writing a smaller number, do not delete the file")
+        elif allow_lower and allow_lower.strip():
             out.append(f"  lowering allowed by --allow-lower-minimum: {before} -> {to}; reason: {allow_lower.strip()}")
             effective = now
         else:
@@ -274,6 +276,8 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
         base_sha, base_note = resolve_base(repo, sha, base, runner, base_env)
         minimum, min_lines, min_why = minimum_lines(repo, clone, base_sha, runner, base_env, allow_lower_minimum)
         floor_why = floor_check(t_out, c_out, minimum) + min_why
+        if not base_sha:                                                       # fail CLOSED: with no base nothing can be held against anything
+            floor_why.append("the base could not be resolved: the minimum and the skip list were not compared; pass --base <ref>")
         allow_lines, added, loosened = allowance_changes(repo, sha, clone, runner, base_env, base=base, base_sha=base_sha, note=base_note)
         new_skip_why = [f"added skip without --allow-new-skips: {i}" for i in added] + [f"loosened skip without --allow-new-skips: {i}" for i in loosened]
         if new_skip_why and allow_new_skips and allow_new_skips.strip():
