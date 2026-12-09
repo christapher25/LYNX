@@ -78,8 +78,9 @@ Every finished task goes through the same pipeline, in this order:
 3. **Security**: CLEAR. Any HIGH finding goes back to the developer; MEDIUM is fixed before acceptance unless you log why it can wait; LOW is logged.
 4. **Verifier**: CLEAN. Any BLOCKING finding goes back to the developer; MINOR is fixed or logged.
 5. **You** run `python -m pytest tests/invariants -q` yourself (never rely on a teammate's report) and the stage's passing check from the queue.
+6. **CI-equivalent run** (owner order, 2026-12-09): the exact head to be merged, cloned fresh outside the repository, in a new Python 3.12 venv with only `requirements/base.txt`, with no `data/` content, no `.env` and no DATABASE_URL, runs `python -m pytest tests/invariants/ -v` and CI's collect-only check, and both pass. Until `scripts/ci_equivalent.py` (R25-1) is merged, the lead does this by hand and logs the commands and the summary line. Nothing merges to main without it. This run is on Windows; GitHub CI runs on Ubuntu, so a result that depends on the platform can still turn CI red after the owner pushes. A red GitHub CI run blocks every merge until it is fixed, exactly like a red invariant suite.
 
-After any fix, the changed part goes back through steps 2-4. A task is accepted only when steps 2-5 all pass.
+After any fix, the changed part goes back through steps 2-4. A task is accepted only when steps 2-6 all pass.
 
 Then commit locally, one commit per accepted task, with a message naming the stage, the task and the check result. The pre-commit hook runs the invariant suite again; never bypass it (`--no-verify` is blocked). Never push. Record the commit hash in the queue and the decision log.
 

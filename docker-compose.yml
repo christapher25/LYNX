@@ -15,9 +15,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-lynx}
       POSTGRES_USER: ${POSTGRES_USER:-lynx}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lynx_dev_only}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (no default)}
     ports:
-      - "${POSTGRES_HOST_PORT:-5432}:5432"   # override in .env if the host's 5432 is taken
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"   # localhost only; override the host port in .env if 5432 is taken
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -30,12 +30,15 @@ services:
     image: redis:7-alpine
     container_name: lynx_redis
     restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (no default)}"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env (no default)}
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -45,11 +48,11 @@ services:
     container_name: lynx_neo4j
     restart: unless-stopped
     environment:
-      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-lynx_dev_only}
+      NEO4J_AUTH: ${NEO4J_USER:?set NEO4J_USER in .env}/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env (no default)}
       NEO4J_PLUGINS: '["apoc"]'
     ports:
-      - "7474:7474"   # browser UI
-      - "7687:7687"   # bolt protocol
+      - "127.0.0.1:7474:7474"   # browser UI, localhost only
+      - "127.0.0.1:7687:7687"   # bolt protocol, localhost only
     volumes:
       - neo4j_data:/data
     healthcheck:

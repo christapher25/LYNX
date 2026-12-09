@@ -12,3 +12,4 @@ tenacity
 tqdm
 hmmlearn
 pytest
+PyYAML  # tests/invariants/test_R23_0a_dev_safety.py parses docker-compose.yml (yaml.safe_load only); pinned 6.0.3 in lockfile.txt
