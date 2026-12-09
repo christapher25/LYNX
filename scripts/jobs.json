@@ -899,6 +899,13 @@
       "max_hours": 2,
       "log_dir": "logs/jobs"
     },
+    "forward_log_rehearsal": {
+      "description": "R24-2 trial run of the forward log on real data: fixed clock, new timestamped folder under data/processed/forward_log_rehearsal (never the real log), real CodeGuard. Fits the 2027 models twice (determinism by predictions), calibrates Jan 2026, decides 4 Sept-Oct 2026 weeks, matures, verifies. Not resumable: a rerun starts a fresh folder. Deletes nothing. RAM gate 3 GB. Owner-approved by committing this entry.",
+      "module": "scripts.rehearse_forward_log",
+      "args": ["--check-determinism"],
+      "max_hours": 6,
+      "log_dir": "logs/jobs"
+    },
     "invariants": {
       "description": "Full invariant suite (tests/invariants)",
       "module": "pytest",
