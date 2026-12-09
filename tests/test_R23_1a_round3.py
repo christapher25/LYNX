@@ -321,3 +321,11 @@ def test_every_pattern_is_linear_on_hundred_thousand_characters_when_called_thro
     for rx in (scrubber._EMAIL, scrubber._JWT, scrubber._BASIC, scrubber._BEARER, scrubber._CARD, scrubber._PHONE, scrubber._HEX64):
         rx.sub("x", text[:scrubber.SCRUB_MAX])
     assert time.perf_counter() - t < 1.0
+
+
+@pytest.mark.parametrize("make", [lambda t: "Bearer " + t, lambda t: "eyJ" + t + ".abcdef." + t[:50], lambda t: "Basic " + t], ids=["bearer", "jwt", "basic"])
+def test_a_token_longer_than_4096_inside_the_cap_is_redacted_whole(make):
+    token = "".join(f"{i:04x}" for i in range(1375))[:5500]                          # 5500 distinct-looking characters, no separators
+    out = scrubber.scrub("note " + make(token) + " end")
+    assert all(token[i:i + 12] not in out for i in range(0, 5400, 12))
+    assert "[REDACTED]" in out and out.rstrip().endswith("end")
