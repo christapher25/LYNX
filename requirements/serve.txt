@@ -4,3 +4,4 @@ uvicorn
 redis
 prefect
 mlflow
+cryptography==51.0.1
