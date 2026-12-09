@@ -98,14 +98,17 @@ def test_inside_any_git_checkout_means_any_parent_with_a_dot_git(tmp_path):
         crypto.Vault.create(other / "ks.json", bytes(32))
 
 
+_REAL_BLOB = crypto.backup_master_key(bytes(32), PW)                                  # a real cost: only the changed field is out of range
+
+
 def _blob(**over):
-    d = json.loads(crypto.backup_master_key(bytes(32), PW, scrypt_n=2 ** 10))
+    d = json.loads(_REAL_BLOB)
     d.update(over)
     return json.dumps(d).encode()
 
 
 @pytest.mark.parametrize("over", [dict(n=float("inf")), dict(n=float("nan")), dict(r=float("inf")), dict(p=float("inf")), dict(n=10 ** 400),
-                                  dict(n="x"), dict(n=2 ** 19), dict(p=2)])
+                                  dict(n="x"), dict(n=2 ** 19), dict(p=2), dict(r=16), dict(p=0)])
 def test_a_non_finite_huge_or_out_of_range_scrypt_parameter_gives_key_custody_error(over):
     with pytest.raises(crypto.KeyCustodyError):
         crypto.restore_master_key(_blob(**over), PW)
@@ -167,11 +170,11 @@ def test_ordinary_text_with_percent_and_ampersands_is_left_alone():
 
 @pytest.mark.parametrize("text,gone,kept", [
     ("email=asha rao smith, next=1", "asha rao smith", "next=1"), ("device_label=Asha Pixel 8 Pro;x=1", "Asha Pixel 8 Pro", "x=1"),
-    ("payment_reference=ref 12 34}", "ref 12 34", "}"), ("device_label=my phone & more", "my phone", "more"), ("email=first last\nnext line", "first last", "next line"),
+    ("payment_reference=zz 12 34}", "zz 12 34", "}"), ("device_label=my phone & more", "my phone", "more"), ("email=first last\nnext line", "first last", "next line"),
 ])
 def test_an_unquoted_registered_field_value_is_redacted_to_the_end_of_the_value(text, gone, kept):
     out = scrubber.scrub(text)
-    assert gone not in out and kept in out and "REDACTED" in out, out
+    assert all(word not in out for word in gone.split()) and kept in out and "REDACTED" in out, out          # every word of the value, not just the first
 
 
 class Thing:
@@ -207,3 +210,11 @@ def test_install_refuses_when_another_patcher_is_already_configured_and_is_idemp
             scrubber.install()
     finally:
         logger._core.patcher = None
+
+
+def test_a_costly_but_in_old_range_p_is_refused_before_any_derivation():
+    import time
+    t0 = time.time()
+    with pytest.raises(crypto.KeyCustodyError):
+        crypto.restore_master_key(_blob(p=4, n=2 ** 18), PW)                            # would take seconds and 1 GiB if it were derived
+    assert time.time() - t0 < 0.5
