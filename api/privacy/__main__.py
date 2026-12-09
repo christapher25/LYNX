@@ -43,6 +43,8 @@ def main(argv=None) -> int:
     key_file = args.master_key_file or config.MASTER_KEY_FILE
     store = Path(args.key_store or config.KEY_STORE_FILE or "") if (args.key_store or config.KEY_STORE_FILE) else None
     try:
+        if key_file and store is not None and Path(key_file).resolve().parent == store.resolve().parent:
+            raise crypto.KeyCustodyError("the key store must not sit in the same folder as the master key file (one stolen folder would hold both)")
         if args.command == "restore":
             pw = os.environ.get(PASSPHRASE_ENV, "")
             key = crypto.restore_master_key(Path(args.backup).read_bytes(), pw)
@@ -64,6 +66,8 @@ def main(argv=None) -> int:
             print(f"key ids {vault.key_ids()}, active {vault.active_key_id}")
         elif args.command == "backup":
             pw = os.environ.get(PASSPHRASE_ENV, "")
+            if args.scrypt_n < crypto.SCRYPT_N:
+                raise crypto.KeyCustodyError(f"--scrypt-n {args.scrypt_n} is below the minimum {crypto.SCRYPT_N}")
             blob = crypto.backup_master_key(vault.master_key, pw, scrypt_n=args.scrypt_n)
             out = Path(args.out)
             out.parent.mkdir(parents=True, exist_ok=True)

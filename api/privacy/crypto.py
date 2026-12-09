@@ -23,6 +23,7 @@ from api.privacy.register import PERSONAL_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 17, 8, 1                  # OWASP scrypt minimum (128 MiB)
+MAX_SCRYPT_N, MAX_SCRYPT_P = 2 ** 20, 4                         # what restore accepts from a backup file (a hostile file cannot exhaust memory)
 MIN_PASSPHRASE = 12
 # The steps docs/security/KEY_RECOVERY.md must name (a test checks each appears there).
 RECOVERY_STEPS = ("python -m api.privacy init", "python -m api.privacy backup", "python -m api.privacy restore", "python -m api.privacy status",
@@ -127,7 +128,13 @@ def backup_master_key(key: bytes, passphrase: str, *, scrypt_n: int = SCRYPT_N) 
 def restore_master_key(blob: bytes, passphrase: str) -> bytes:
     try:
         d = json.loads(blob)
-        kek = Scrypt(salt=_unb64(d["salt"]), length=32, n=int(d["n"]), r=int(d["r"]), p=int(d["p"])).derive(passphrase.encode("utf-8"))
+        n, r, p = int(d["n"]), int(d["r"]), int(d["p"])
+    except (ValueError, KeyError, TypeError) as exc:
+        raise KeyCustodyError("the backup cannot be opened: wrong passphrase or a damaged file") from exc
+    if not (SCRYPT_N <= n <= MAX_SCRYPT_N and r == SCRYPT_R and 1 <= p <= MAX_SCRYPT_P):         # before any derivation
+        raise KeyCustodyError(f"the backup's scrypt cost (n={n}, r={r}, p={p}) is outside the accepted range; refusing to derive")
+    try:
+        kek = Scrypt(salt=_unb64(d["salt"]), length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
         key = AESGCM(kek).decrypt(_unb64(d["nonce"]), _unb64(d["ct"]), b"lynx-master-key-backup-v1")
     except (InvalidTag, ValueError, KeyError, TypeError) as exc:
         raise KeyCustodyError("the backup cannot be opened: wrong passphrase or a damaged file") from exc
@@ -158,6 +165,8 @@ class Vault:
     @classmethod
     def create(cls, path, master_key: bytes) -> "Vault":
         path = Path(path)
+        if _inside_repo(path):
+            raise KeyCustodyError(f"{path} is inside the repository; the key store must live outside git")
         if path.exists():
             raise KeyCustodyError(f"{path} already exists; a key store is never recreated")
         v = cls.__new__(cls)
@@ -172,6 +181,8 @@ class Vault:
 
     @classmethod
     def open(cls, path, master_key: bytes) -> "Vault":
+        if _inside_repo(Path(path)):
+            raise KeyCustodyError(f"{path} is inside the repository; the key store must live outside git")
         return cls(Path(path), master_key, json.loads(Path(path).read_text(encoding="utf-8")))
 
     def _wrap(self, name: str, key: bytes) -> str:

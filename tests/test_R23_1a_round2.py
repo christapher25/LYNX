@@ -2,6 +2,7 @@
 import base64
 import json
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -52,7 +53,7 @@ def test_restore_accepts_the_bounds_that_the_real_backup_uses():
 
 # ---------------------------------------------------------------------------------------------------------------- LOW-2
 def inside_repo(name):
-    return ROOT / "tests" / "_round2_never_written" / name
+    return ROOT / "tests" / f"_round2_never_written_{uuid.uuid4().hex[:8]}" / name
 
 
 def test_a_key_store_inside_the_repo_is_refused_for_create_and_open_and_nothing_is_written():

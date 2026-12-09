@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from api.privacy.crypto import Vault
+from api.privacy.crypto import KeyCustodyError, Vault, _inside_repo
 from api.privacy.register import INDEXED_FIELDS, PERSONAL_FIELDS
 
 
@@ -15,6 +15,8 @@ class EncryptedRecords:
     def __init__(self, vault: Vault, path=None):
         self.vault = vault
         self.path = Path(path) if path else None
+        if self.path is not None and _inside_repo(self.path):
+            raise KeyCustodyError(f"{self.path} is inside the repository; the record file must live outside git")
         self.rows: dict[str, dict] = json.loads(self.path.read_text(encoding="utf-8")) if self.path and self.path.exists() else {}
 
     def _save(self) -> None:

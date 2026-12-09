@@ -35,3 +35,10 @@ runs exactly this with temporary keys. Run the same sequence once by hand with a
 
 If both the live key and every copy of the backup (or its passphrase) are lost, the personal values cannot be recovered; users are asked to sign up
 again. That is why step 2 and the drill matter.
+
+## Where to keep the key file
+
+`chmod 600` does nothing on Windows. Keep the master key file in a folder that only the owner's account can read (the default user profile folder is), and
+never in OneDrive or any other synced folder: a synced copy leaves the laptop. The key store must sit in a different folder from the key file, and
+neither may be inside the repository (the commands refuse such paths). The scrypt cost of a backup cannot be lowered from the command line, and a
+restore refuses a backup whose cost is outside the accepted range.
