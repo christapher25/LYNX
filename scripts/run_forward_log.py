@@ -51,11 +51,15 @@ class M4Provider:
         self.work = Path(work_dir) if work_dir else config.FORWARD_LOG_DIR / "work"
         self._sessions = None
 
-    def sessions(self) -> pd.DatetimeIndex:
+    def sessions(self, upto=None) -> pd.DatetimeIndex:
+        """The days of the bhavcopy files (what every data step needs). With `upto`, also the days after the newest file through `upto`,
+        from the committed NSE holiday list of each year (config.nse_holidays_path); Refused when a list is missing or unusable."""
         if self._sessions is None:
             from scripts import run_m3
             self._sessions = run_m3.capped_sessions(None)
-        return self._sessions
+        if upto is None:
+            return self._sessions
+        return fl.extend_calendar(self._sessions, upto, config.nse_holidays_path)
 
     def last_price_date(self) -> pd.Timestamp:
         from scripts.history_guard import _market_last_date
@@ -249,7 +253,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             print(f"{args.year} models fitted; model hash {h}")
             return EXIT_OK
         if cmd == "go-live":
-            b = log.record_go_live(pd.Timestamp(args.date), calendar=(provider or M4Provider()).sessions())
+            b = log.record_go_live(pd.Timestamp(args.date), calendar=(provider or M4Provider()).sessions(upto=pd.Timestamp(args.date)))
             print(f"go-live {b['week']} recorded; block {b['block_hash']}")
             return EXIT_OK
         provider = provider or M4Provider()
@@ -259,7 +263,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
         elif cmd == "mature-calibration":
             print(fl.mature_calibration(cal, provider, guard=guard))
         elif cmd == "decide":
-            T = fl.last_completed_week_session(provider.sessions(), log.now().date()) if args.auto else pd.Timestamp(args.date)
+            T = fl.last_completed_week_session(provider.sessions(upto=pd.Timestamp(log.now().date()) + pd.Timedelta(days=14)), log.now().date()) if args.auto else pd.Timestamp(args.date)
             b = fl.decide(T, log=log, provider=provider, models=models, calibration=cal)
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
         elif cmd == "mature":
