@@ -51,8 +51,10 @@ class World:
         self.root = root
         self.actions, self.adjusted = root / "actions", root / "adjusted"
         self.universe, self.features, self.out = root / "universe", root / "features", root / "guard"
-        for d in (self.actions, self.adjusted, self.universe, self.features / "delivery", self.features / "flows"):
+        self.bhav = root / "bhav"
+        for d in (self.actions, self.adjusted, self.universe, self.features / "delivery", self.features / "flows", self.bhav):
             d.mkdir(parents=True)
+        self.reach(CUTOFF)  # R20-15: the last price date on disk (B at snapshot time) is the cutoff
         self.ind = {}
         all_dates = DATES.append(LATER)
         for sym, base in (("AAA", 100.0), ("BBB", 200.0)):
@@ -66,9 +68,13 @@ class World:
                       "LAST_DATE": pd.to_datetime(["2026-09-29", "2026-09-29", "2024-01-01"]),
                       "IS_DELISTED": [False, False, True], "TERMINAL_VALUE": [np.nan, np.nan, 5.0]}).to_parquet(self.universe / "2026.parquet")
 
+    def reach(self, day):
+        """R20-15: the market reaches `day` (a bhavcopy file whose newest EQ DATE is `day`): the last price date L moves to it."""
+        pd.DataFrame({"SERIES": ["EQ"], "DATE": [pd.Timestamp(day)]}).to_parquet(self.bhav / f"{pd.Timestamp(day).date()}.parquet")
+
     def sources(self):
         return hg.Sources(actions_dir=self.actions, adjusted_dir=self.adjusted, universe_dir=self.universe,
-                          features_dir=self.features, out_dir=self.out,
+                          features_dir=self.features, out_dir=self.out, bhavcopy_dir=self.bhav,
                           indicator_reader=lambda cutoff: ((s, d[d["date"] <= pd.Timestamp(cutoff)]) for s, d in sorted(self.ind.items())))
 
     def snapshot(self):
@@ -86,7 +92,9 @@ class World:
         self.edit(path, lambda d: d.loc.__setitem__((row, col), value))
 
     def new_split(self, symbol, factor=0.5, apply_to_prices=True):
-        """A post-cutoff split: the action file keeps its old row and gains a new one; prices adjust backward."""
+        """A post-cutoff split, reached (R20-15: L moves to its ex-date): the action file keeps its old row and gains a new one;
+        prices adjust backward."""
+        self.reach("2026-10-01")
         pd.concat([_action(symbol, "2020-01-01", np.nan), _action(symbol, "2026-10-01", factor)],
                   ignore_index=True).to_parquet(self.actions / f"{symbol}.parquet")
         if not apply_to_prices:
@@ -1221,6 +1229,7 @@ def test_r21_4_entry_dated_after_the_cutoff(tmp_path):
     w = _rp_world(tmp_path, pre=lambda w: _rp_actions("CCC", [AGM_ROW, ("2026-10-01", SPLIT_SUBJ, late["old"])])
                   .to_parquet(w.actions / "CCC.parquet"))
     _apply_rows(w, [late])
+    w.reach("2026-10-01")  # R20-15: the action is new only once the market has reached it
     w.edit(w.adjusted / "CCC.parquet", _scale("ADJ_CLOSE", 0.5))
     r = _verify_reparse(w, approved=(late,))
     assert r.failures == [], failing_text(r)

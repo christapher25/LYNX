@@ -83,17 +83,15 @@ def test_a_more_sessions_and_nothing_new_passes(baseline):
     assert rep.failures == [], rep.failures
 
 
-def test_b_KNOWN_GAP_the_same_stock_gets_another_split_and_the_derived_rule_fails(baseline):
-    """A legitimate second split of a stock already in the baseline with a post-cutoff split: the adjusted file is admitted, but the
-    derived rule's check (c) rebuilds the history WITHOUT every post-cutoff action and compares it with a snapshot that already
-    contains the first one, so the delivery and F&O units FAIL. A false alarm the owner would have to clear by hand."""
+def test_b_FIXED_R20_15_the_same_stock_gets_another_split_and_it_is_admitted(baseline):
+    """Was a KNOWN_GAP (check (c) rebuilt without every post-cutoff action, so the false alarm). Since R20-15 check (c) rebuilds with
+    every action ex_date <= B, and the second split is admitted and reproduced."""
     baseline.events["SPLT"].append(("2026-10-23", 0.5, "split"))
     _rebuild(baseline, extra={"BONS": [("2026-10-20", 0.5, "bonus")]})
     rep = baseline.verify()
+    assert rep.failures == [], rep.failures
     assert rep.kinds["new-action adjusted"] >= 1
-    bad = [f for f in rep.failures if f.startswith(("features_delivery:SPLT", "features_fno:SPLT"))]
-    assert bad and all("(c) without the post-cutoff action(s)" in f for f in bad), rep.failures
-    assert all(f.startswith(("features_delivery:SPLT", "features_fno:SPLT")) for f in rep.failures), rep.failures
+    assert any(l.startswith(("features_delivery:SPLT", "features_fno:SPLT")) for l in rep.allowed if "reproduced" in l)
 
 
 def test_c_an_announced_action_reached_after_the_snapshot_is_admitted(baseline):
@@ -107,18 +105,17 @@ def test_c_an_announced_action_reached_after_the_snapshot_is_admitted(baseline):
     assert any(l.startswith(("features_delivery:BONS", "features_fno:BONS")) for l in rep.allowed if "reproduced" in l)
 
 
-def test_d_KNOWN_GAP_a_wrong_adjusted_value_passes_for_any_symbol_with_a_post_cutoff_action(baseline):
-    """Nothing new happens, but one ADJ_CLOSE in SPLT's history is wrong. SPLT keeps a post-cutoff action in its file for good, so the
-    "new-action adjusted" rule admits ANY ADJ_* change of SPLT with no reproduction check. (LEAD's R20-13 LOW, now permanent for
-    every symbol whose action is in the baseline.)"""
+def test_d_FIXED_R20_15_a_wrong_adjusted_value_fails_for_a_symbol_whose_action_is_in_the_baseline(baseline):
+    """Was a KNOWN_GAP (any ADJ_* change of SPLT admitted for good). Since R20-15 SPLT's 2026-10-05 split is <= B, not new: the wrong
+    ADJ_CLOSE fails."""
     path = baseline.adjusted / "SPLT.parquet"
     df = pd.read_parquet(path)
     i = df.index[pd.to_datetime(df["DATE"]) <= pd.Timestamp(W.CUTOFF)][10]
     df.loc[i, "ADJ_CLOSE"] = df.loc[i, "ADJ_CLOSE"] * 1.05
     df.to_parquet(path)
     rep = baseline.verify()
-    assert rep.failures == [], rep.failures                                # the wrong value is NOT caught
-    assert rep.kinds["new-action adjusted"] == 1
+    assert any(f.startswith("adjusted:SPLT") for f in rep.failures), rep.failures
+    assert rep.kinds["new-action adjusted"] == 0
 
 
 def test_d_control_the_same_wrong_value_fails_for_a_symbol_without_one(baseline):
