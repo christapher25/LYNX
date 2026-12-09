@@ -19,14 +19,14 @@ _EMAIL = re.compile(r"""(?:"[^"\r\n]{1,""" + str(_RUN) + r"""}"|(?<![\w.%+'-])[\
                     re.IGNORECASE)     # the local part is taken whole from the start of its run (the lookbehind keeps the scan linear)         # \w is Unicode: local parts and IDN domains
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{0,%d}" % (_RUN, _RUN, _RUN))
 _BASIC = re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=_-]{6,%d}" % _RUN)
-_SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^\s,;}&]+)""")
+_SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s,;}&]+)""")
 _BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{1,%d}" % _RUN)
 _PAYMENT_ID = re.compile(r"(?<![A-Za-z0-9])(?:pay|order|rzp|txn|cust)_[A-Za-z0-9]{6,}")      # payment-provider references (Razorpay style)
 _HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 _CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 _PHONE = re.compile(r"(?<![\d.])(?:\+\d{1,3}[ -]?)?\d{5}[ -]?\d{5}(?![\d.])|(?<![\d.])\+\d{1,3}[ -]?\d{8,12}(?![\d.])")
 _FIELDS = "|".join(sorted(PERSONAL_FIELDS, key=len, reverse=True))
-_FIELD_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:""" + _FIELDS + r""")["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^,;}&\r\n]+)""")
+_FIELD_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:""" + _FIELDS + r""")["']?\s*[:=]\s*)(?P<v>"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^,;}&\r\n]+)""")
 
 
 def _luhn(digits: str) -> bool:
@@ -45,59 +45,64 @@ def _card(match: re.Match) -> str:
     return REDACTED if 13 <= len(digits) <= 19 and _luhn(digits) else match.group(0)
 
 
-_CUT_BACK = 300                                                            # the cut backs up to a separator within this many characters, so no half secret stays
-_SEPARATORS = " \t\r\n,;\"'=&?/<>()[]{}"
+_CUT_BACK = 300                                                            # the scrub window starts/ends this far outside the kept part, so a keyword and its value are scrubbed together
 
 
 EXC_HALF = 4000                                                            # exception text over the cap keeps this many characters at each end
 
 
-def _head(text: str, limit: int) -> tuple[str, str]:
-    """(the kept head of text[:limit], what stands in for the cut-off fragment). The cut backs up to a separator within _CUT_BACK characters; with none
-    the trailing run of non-whitespace is dropped and REDACTED stands in for it, so no part of a token that straddles the cut is ever logged."""
-    if text[limit] in _SEPARATORS:
-        return text[:limit], ""
-    for i in range(limit - 1, limit - _CUT_BACK, -1):
-        if text[i] in _SEPARATORS:
-            return text[:i], ""
-    j = limit
-    while j > 0 and not text[j - 1].isspace():
+def _cut_head(text: str, limit: int) -> tuple[str, str]:
+    """(the kept head, the stand-in for the fragment at the cut). Scrub WITH context (text[:limit + _CUT_BACK]), then keep the first `limit` characters of the
+    result. If that cut lands inside a run of non-whitespace, the trailing run is dropped and REDACTED stands in for it: nothing of a keyed secret, quoted
+    value or token that straddles the cut is ever logged."""
+    end = limit + _CUT_BACK
+    w = _scrub(text[:end])
+    if len(w) > limit:
+        kept, nxt = w[:limit], w[limit]
+    else:
+        kept, nxt = w, (text[end] if end < len(text) else " ")
+    if not kept or kept[-1].isspace() or nxt.isspace():
+        return kept, ""
+    j = len(kept)
+    while j > 0 and not kept[j - 1].isspace():
         j -= 1
-    return text[:j], REDACTED
+    return kept[:j], REDACTED
 
 
-def _tail(text: str, limit: int) -> tuple[str, str]:
-    """The mirror image for the last `limit` characters: (the kept tail, the stand-in for the fragment at its start)."""
-    start = len(text) - limit
-    if text[start - 1] in _SEPARATORS:
-        return text[start:], ""
-    for k in range(start, start + _CUT_BACK):
-        if text[k] in _SEPARATORS:
-            return text[k + 1:], ""
-    m = start
-    while m < len(text) and not text[m].isspace():
-        m += 1
-    return text[m:], REDACTED
+def _cut_tail(text: str, limit: int) -> tuple[str, str]:
+    """The mirror image: scrub text[start - _CUT_BACK:] (start = len - limit), keep its last `limit` characters, and when the cut lands inside a run of
+    non-whitespace drop the leading run, putting REDACTED in its place."""
+    ctx = max(0, len(text) - limit - _CUT_BACK)
+    w = _scrub(text[ctx:])
+    if len(w) > limit:
+        kept, prev = w[-limit:], w[-limit - 1]
+    else:
+        kept, prev = w, (text[ctx - 1] if ctx > 0 else " ")
+    if not kept or kept[0].isspace() or prev.isspace():
+        return kept, ""
+    j = 0
+    while j < len(kept) and not kept[j].isspace():
+        j += 1
+    return kept[j:], REDACTED
 
 
 def scrub(text: str) -> str:
     """Scrub at most SCRUB_MAX characters (messages and extras keep the head only); the rest is DROPPED and replaced by "[TRUNCATED n chars]", so nothing
     unscrubbed is ever logged and the cost is bounded (the patterns are bounded too: an attacker-sized string cannot stall logging)."""
     if len(text) > SCRUB_MAX:
-        kept, stand_in = _head(text, SCRUB_MAX)
-        return _scrub(kept) + stand_in + f"[TRUNCATED {len(text) - len(kept)} chars]"
+        kept, stand_in = _cut_head(text, SCRUB_MAX)
+        return kept + stand_in + f"[TRUNCATED {len(text) - len(kept)} chars]"
     return _scrub(text)
 
 
 def scrub_exception(text: str) -> str:
-    """Exception text over the cap keeps its head and its tail (EXC_HALF characters each, scrubbed, the cut rules of `scrub` at both inner edges) with
-    "[TRUNCATED n chars]" between them, so the final `ValueError: ...` line survives."""
+    """Exception text over the cap keeps its head and its tail (EXC_HALF characters each, scrubbed with context, the cut rules of `_cut_head` and
+    `_cut_tail` at both inner edges) with "[TRUNCATED n chars]" between them, so the final `ValueError: ...` line survives."""
     if len(text) <= SCRUB_MAX:
         return _scrub(text)
-    head, head_mark = _head(text, EXC_HALF)
-    tail, tail_mark = _tail(text, EXC_HALF)
-    return _scrub(head) + head_mark + f"[TRUNCATED {len(text) - len(head) - len(tail)} chars]" + tail_mark + _scrub(tail)
-
+    head, head_mark = _cut_head(text, EXC_HALF)
+    tail, tail_mark = _cut_tail(text, EXC_HALF)
+    return head + head_mark + f"[TRUNCATED {max(0, len(text) - len(head) - len(tail))} chars]" + tail_mark + tail
 
 def _scrub(text: str) -> str:
     text = _FIELD_KV.sub(lambda m: m.group("k") + REDACTED, text)
