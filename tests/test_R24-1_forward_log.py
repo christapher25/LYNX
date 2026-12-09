@@ -419,7 +419,7 @@ class FakeProvider:
         self.calendar = pd.DatetimeIndex(calendar) if calendar is not None else pd.bdate_range("2026-12-01", "2028-02-29")
         self.names = []
 
-    def sessions(self):
+    def sessions(self, upto=None):
         return self.calendar
 
     def last_price_date(self):

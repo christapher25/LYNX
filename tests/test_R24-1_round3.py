@@ -61,8 +61,9 @@ def test_a_date_that_is_not_a_session_is_refused_when_the_calendar_covers_it(tmp
 
 def test_a_date_beyond_the_calendar_cannot_be_checked_and_is_allowed(tmp_path):
     log = fresh(tmp_path)
-    log.record_go_live(pd.Timestamp("2029-06-01"), calendar=CAL)
-    assert log.go_live() == pd.Timestamp("2029-06-01")
+    short = pd.bdate_range("2026-12-01", "2027-01-15")
+    log.record_go_live(pd.Timestamp("2027-02-15"), calendar=short)          # round 4: 60 days at most after today (2027-01-04)
+    assert log.go_live() == pd.Timestamp("2027-02-15")
 
 
 def test_the_cli_go_live_passes_the_calendar_and_refuses_the_past(tmp_path):
