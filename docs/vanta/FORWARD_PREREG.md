@@ -1,6 +1,6 @@
 # Forward paper log of the frozen M4 model: pre-registration
 
-Status: **PROPOSED 2026-12-09, waiting for the owner's approval.** Nothing has been built or run. Once approved, the approval is recorded here and nothing below may change. If something proves impossible as written, the log stops and the owner decides.
+Status: **APPROVED by the owner on 2026-12-09**, with two answers written into sections 3 and 6: the 2026 calibration file is scored with the 2027 models, and a counts-only interim summary is allowed. From this commit on, nothing below may change. Nothing has been built or run. The log goes live only on the owner's separate go. If something proves impossible as written, the log stops and the owner decides.
 
 Authority: the owner's order of 2026-12-09. M4 is recorded NO-GO as pre-registered (`logs/m4_report.md`), and no further B1 variants are run on 2016-2025. Every rule not restated here is the `M4_PREREG.md` rule, and through it the `M3_PREREG.md` rule.
 
@@ -34,11 +34,14 @@ This is the first test of the M4 model on weeks nobody has seen. It starts from 
 - Arms (a), (b), (c) and each run's ungated top 10; h = 20 and h = 60. No h = 5. Impact floor costs.
 - **Yearly models, as in M4.** M4 saved no model files and scored only up to 2025, so the models must be fitted. A decision in year Y uses the M4 fold for test year Y: trained on the decision dates of years Y-5 to Y-2, purged and embargoed (for 2027: 2022-2025), with the regime model fitted as in M4. Each year's models are fitted once, before that year's first decision, saved with their hashes, and never refitted.
 
-## 3. Calibration (needs the owner's explicit approval)
+## 3. Calibration (approved by the owner, 2026-12-09)
 
 The gate compares each week's scores with the matured outcomes of the previous 52 weeks. An empty log cannot supply them: with log rows only, the gate could publish nothing for the first year, and the verdict would come about a year later than in section 6.
 
-**Proposed:** one separate calibration file. The weeks from 2026-01-02 up to the last week before the log starts are scored with the M4 fold for 2026, under the same published-by rule.
+**Approved:** one separate calibration file, kept outside the log. The weeks from 2026-01-02 up to the last week before the log starts are scored with **the 2027 models** of section 2 (trained on 2022-2025), under the same published-by rule.
+
+- 2026 is the validation year of the 2027 fold. B1 uses no early stopping, so no 2026 label or score goes into those models, and the 2026 scores are out of sample. The embargo of at least the label horizon separates the last training labels from 2026.
+- This differs from M4, where each week was calibrated on the previous fold's model. Here the calibration scores and the live scores come from the same models. Reported, not judged.
 
 - It is stored in its own folder. It is not part of the log, is never judged, and no past week is written into the log.
 - It is built and its hash recorded before the first decision. Outcomes of its last weeks are appended as they mature.
@@ -67,7 +70,8 @@ The gate compares each week's scores with the matured outcomes of the previous 5
 - If the first entry day is Monday 2027-01-04 and no week is missed, the 52nd decision is 2027-12-24. Expected dates: **h = 20 about 24 January 2028, h = 60 about 22 March 2028.** Each missed week adds one week.
 - The same five criteria as `M4_PREREG.md` section 4, on the mean of the five runs: invariants pass; FDR <= 0.35; every calendar year's FDR <= 0.5; a signal in at least 20% of weeks; net return per signal at least the ungated top 10's, with its 95% interval. A cell in which any run has no filled trade fails, as in M4.
 - With 52 weeks inside one calendar year, the yearly criterion adds nothing beyond the FDR limit.
-- Before then no FDR, return or interim verdict is computed or reported, only counts: weeks recorded, missed and matured, and rows written. Stopping early gives no verdict.
+- Before then no FDR, return or interim verdict is computed or reported. Stopping early gives no verdict.
+- **Interim summary (approved by the owner, 2026-12-09).** For the owner's capstone review, a descriptive summary may be produced at any time, headed "interim, not a verdict". It holds counts only: weeks on file, missed weeks (with reasons), publications per arm and horizon, matured outcomes, and rows written. It holds no FDR, return, hit rate, outcome value or verdict, and nothing computed from outcome values.
 - No multiplicity correction: six cells, so a single GO could be luck.
 - Report: `logs/forward_report.md`, opening with section 1, with the five runs' spread, the missed weeks and the Nifty 50 comparison. The GO/NO-GO is the owner's.
 
@@ -77,7 +81,7 @@ Retired on 2026-12-09 by the owner's order. It never recorded a decision: its on
 
 ## 8. Before it can start
 
-1. The owner approves this plan, including section 3.
+1. The owner approves this plan, including section 3. Done on 2026-12-09.
 2. The code is built tests first, reviewed by TESTER, and cleared by LEAD's security review.
 3. The history guard fix (R20-15) is merged.
 4. The data refresh runs every weekend, which needs the owner's word because its scheduled task is disabled. The 2027 universe file exists before the first 2027 decision.
