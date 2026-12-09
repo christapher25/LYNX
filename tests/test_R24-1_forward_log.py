@@ -467,7 +467,9 @@ def make_world(tmp_path):
     cal.append_outcomes(out)
     clock.set("2027-01-09 12:00:00")
     log = fl.ForwardLog(tmp_path / "log", clock=clock, commit="c0ffee")
+    clock.set("2027-01-04 08:00:00")                 # go-live is never backdated: recorded on its own morning
     log.record_go_live(GO_LIVE)
+    clock.set("2027-01-09 12:00:00")
     return dict(clock=clock, store=store, cal=cal, log=log, tmp=tmp_path)
 
 

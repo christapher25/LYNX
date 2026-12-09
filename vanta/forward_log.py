@@ -232,11 +232,21 @@ class ForwardLog:
         got = [b for b in self.blocks() if b["kind"] == "golive"]
         return pd.Timestamp(got[0]["week"]) if got else None
 
-    def record_go_live(self, date) -> dict:
-        """The one-time go-live setting. decide refuses for any date before it, and while it is not recorded."""
+    def record_go_live(self, date, calendar=None) -> dict:
+        """The one-time go-live setting. decide refuses for any date before it, and while it is not recorded. Never backdated (a past
+        go-live would let decide write permanent MISSED blocks for weeks before the log began): the date is today's IST date or later,
+        and a session when the calendar covers it. A date beyond the calendar's end cannot be checked yet and is allowed."""
         if self.go_live() is not None:
             raise Refused(f"the go-live date is already recorded ({self.go_live().date()}); it is set once")
-        return self._append("golive", pd.Timestamp(date).normalize(), None, None, {})
+        d = pd.Timestamp(date).normalize()
+        today = pd.Timestamp(self.now().date())
+        if d < today:
+            raise Refused(f"go-live {d.date()} is before today ({today.date()}, IST); it is never backdated (nothing was written)")
+        if calendar is not None:
+            cal = pd.DatetimeIndex(calendar)
+            if len(cal) and d <= cal.max() and d not in cal:
+                raise Refused(f"go-live {d.date()} is not a session in the calendar (nothing was written)")
+        return self._append("golive", d, None, None, {})
 
     def week_block(self, week) -> dict | None:
         got = [b for b in self.blocks() if b["week"] == _day(week) and b["kind"] in ("decision", "missed")]

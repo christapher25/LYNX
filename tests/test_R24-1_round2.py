@@ -86,7 +86,7 @@ def test_decide_without_a_recorded_go_live_refuses(tmp_path):
 
 
 def test_go_live_is_recorded_once_and_is_not_a_week(tmp_path):
-    log = A.mklog(tmp_path)
+    log = A.mklog(tmp_path, A.Clock("2027-01-04 08:00:00"))     # round 3: never backdated
     log.record_go_live(pd.Timestamp("2027-01-04"))
     assert log.go_live() == pd.Timestamp("2027-01-04") and log.blocks()[0]["kind"] == "golive"
     with pytest.raises(fl.Refused, match="already"):

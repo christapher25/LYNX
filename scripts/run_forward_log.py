@@ -249,7 +249,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             print(f"{args.year} models fitted; model hash {h}")
             return EXIT_OK
         if cmd == "go-live":
-            b = log.record_go_live(pd.Timestamp(args.date))
+            b = log.record_go_live(pd.Timestamp(args.date), calendar=(provider or M4Provider()).sessions())
             print(f"go-live {b['week']} recorded; block {b['block_hash']}")
             return EXIT_OK
         provider = provider or M4Provider()
