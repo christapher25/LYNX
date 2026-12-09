@@ -463,8 +463,8 @@
     "data_refresh": {
       "description": "Owner 2026-11-10 item 3 (weekly): the nine ingesters in order, then the downstream chain (corporate-actions refresh, adjust_prices, universe, delivery, pledging, circuits, fno with --list-orphans-only, flows, breadth) and the history guard LAST (owner-approved corrections and late fills; no exemption). Resumable: ingesters skip dates on disk; downstream steps resume from data/processed/data_refresh_checkpoint.json for the same --start and day. Deletes nothing; orphans are listed. Stops at the first failing step. A guard failure = stop and ask the owner. Expected about 1 hour (corporate-actions refresh about 31 min at one request per 0.6 s). RAM gate 2 GB. Update --start before each scheduled run to the last date already on disk.",
       "module": "scripts.run_data_refresh",
-      "args": ["--downstream", "--start", "2026-11-09"],
-      "resume_args": ["--downstream", "--start", "2026-11-09"],
+      "args": ["--downstream", "--start", "2026-12-07"],
+      "resume_args": ["--downstream", "--start", "2026-12-07"],
       "max_hours": 3,
       "log_dir": "logs/jobs"
     },
