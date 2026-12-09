@@ -35,7 +35,9 @@ class FakeRunner:
         self.calls.append((list(map(str, cmd)), cwd, dict(env) if env is not None else None))
         c = " ".join(map(str, cmd))
         if "rev-parse" in c:
-            return 0, SHA + "\n"
+            return 0, self.sha + chr(10)
+        if "-m pip install" in c:
+            return self.pip_rc, ("ERROR: could not install" if self.pip_rc else "ok")
         if "freeze" in c:
             return 0, "numpy==2.5.5\npandas==2.3.0\n"
         if "sys.version_info" in c:

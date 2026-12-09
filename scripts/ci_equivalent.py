@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,8 +25,12 @@ import config
 ALWAYS_DROPPED = ("DATABASE_URL",)
 
 
+DROPPED_PREFIXES = ("GIT_", "PYTHON", "VIRTUAL_ENV", "CONDA_", "PIP_")     # a PYTHONPATH or pip setting could give a false PASS or leak the repo
+
+
 def clean_env(environ, extra_drop=()) -> dict:
-    return {k: v for k, v in environ.items() if not k.startswith("GIT_") and k not in extra_drop}
+    """The child environment: no git, Python, virtualenv, conda or pip variables (only the temporary clone's own venv may decide what runs)."""
+    return {k: v for k, v in environ.items() if not k.startswith(DROPPED_PREFIXES) and k not in extra_drop}
 
 
 def env_file_names(repo: Path) -> list[str]:
@@ -67,9 +72,9 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
     base_env = clean_env(environ)
     test_env = clean_env(environ, (*ALWAYS_DROPPED, *env_file_names(repo)))
     log_dir = Path(log_dir) if log_dir else config.LOG_DIR / "ci_equivalent"
-    rc, out = runner(["git", "-C", str(repo), "rev-parse", commit], cwd=None, env=base_env)
+    rc, out = runner(["git", "-C", str(repo), "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}"], cwd=None, env=base_env)
     sha = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
-    if rc != 0 or len(sha) < 7:
+    if rc != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
         print(f"cannot resolve {commit}: {out.strip()[:200]}", file=sys.stderr)
         return 2
     tmp = Path(tempfile.mkdtemp(prefix="ci_equivalent_", dir=tmp_parent))
@@ -82,7 +87,7 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
             if rc != 0:
                 print(f"{' '.join(cmd[:3])} failed: {out.strip()[:300]}", file=sys.stderr)
                 return 2
-        rc, out = runner([python, "-m", "venv", str(venv)], cwd=str(tmp), env=base_env)
+        rc, out = runner([python, "-I", "-m", "venv", str(venv)], cwd=str(tmp), env=base_env)
         if rc != 0:
             print(f"venv failed: {out.strip()[:300]}", file=sys.stderr)
             return 2
@@ -93,6 +98,9 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
             return 2
         rc, out = runner([vpy, "-m", "pip", "install", "-r", "requirements/base.txt"], cwd=str(clone), env=base_env)
         if rc != 0:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            lines = [f"commit: {sha}", f"requested: {commit}", f"interpreter: {python}", "", f"pip install failed (exit {rc}):", out.strip()[-2000:]]
+            (log_dir / f"{sha}.txt").write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
             print(f"pip install failed: {out.strip()[-300:]}", file=sys.stderr)
             return 1
         _, freeze = runner([vpy, "-m", "pip", "freeze"], cwd=str(clone), env=base_env)
