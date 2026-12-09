@@ -175,6 +175,8 @@ def ols_fsum(x, y) -> tuple[float, float]:
     A constant x gives slope 0 and the mean of y."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     n = len(x)
+    if n and x.min() == x.max():                       # an exactly constant x: slope 0, intercept the mean of y (centring on fsum(x)/n would leave noise)
+        return 0.0, math.fsum(y) / n
     xm, ym = math.fsum(x) / n, math.fsum(y) / n
     dx, dy = x - xm, y - ym
     sxx = math.fsum(dx * dx)

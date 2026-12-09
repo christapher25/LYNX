@@ -168,8 +168,11 @@ def v4_gate_reconstruction(cands, cal, T, *, model_version, candidate_filter_ver
     c = cal[keep & cal["y_net"].notna()]
     xs, ys = c["score"].to_numpy(float), c["y_net"].to_numpy(float)       # closed-form OLS with fsum (R25-1): no LAPACK, no CPU dependence
     xm, ym = math.fsum(xs) / len(xs), math.fsum(ys) / len(ys)
-    slope = math.fsum((xs - xm) * (ys - ym)) / math.fsum((xs - xm) ** 2)
-    icpt = ym - slope * xm
+    if xs.min() == xs.max():                                              # exactly constant x: slope 0, intercept the mean of y
+        slope, icpt = 0.0, ym
+    else:
+        slope = math.fsum((xs - xm) * (ys - ym)) / math.fsum((xs - xm) ** 2)
+        icpt = ym - slope * xm
     fit_c = slope * c["score"].to_numpy(float) + icpt
     short = fit_c - c["y_net"].to_numpy(float)
     qq = q if "wrong_quantile" in bugs else 1 - q

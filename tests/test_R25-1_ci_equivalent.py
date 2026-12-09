@@ -29,7 +29,7 @@ class FakeRunner:
         self.calls = []
         self.pytest_rc, self.collect_out, self.py_version = pytest_rc, collect_out, py_version
         self.pip_rc, self.sha = pip_rc, sha
-        self.pytest_out = pytest_out or "collected 834 items\n=== 834 passed, 7 skipped in 250s ==="
+        self.pytest_out = pytest_out or "collected 834 items\n=== 834 passed in 250s ==="
 
     def __call__(self, cmd, *, cwd=None, env=None):
         self.calls.append((list(map(str, cmd)), cwd, dict(env) if env is not None else None))
@@ -69,14 +69,14 @@ def test_a_green_run_exits_zero_and_writes_the_sha_named_report(env):
     r = FakeRunner()
     assert go(env, r) == 0
     text = (env["log_dir"] / f"{SHA}.txt").read_text(encoding="utf-8")
-    assert SHA in text and "numpy==2.5.5" in text and "834 passed, 7 skipped" in text and "collected" in text
+    assert SHA in text and "numpy==2.5.5" in text and "834 passed" in text and "collected" in text
 
 
 def test_every_child_environment_has_no_git_variables(env):
     r = FakeRunner()
     go(env, r)
     assert r.calls and all(not any(k.startswith("GIT_") for k in e) for _, _, e in r.calls)
-    assert all(e.get("KEEP_ME") == "yes" for _, _, e in r.calls)                       # other variables pass through
+    assert all("KEEP_ME" not in e and "PATH" in e for _, _, e in r.calls)           # round 3: an allowlist, nothing else passes through
 
 
 def test_database_url_and_every_env_file_variable_are_absent_in_the_test_children(env):
@@ -159,7 +159,7 @@ def test_python_virtualenv_conda_and_pip_variables_reach_no_child(env):
         for k in POLLUTED:
             assert k not in e, (k, cmd)
         assert not any(k.startswith(("PYTHON", "VIRTUAL_ENV", "CONDA_", "PIP_")) for k in e), cmd
-        assert e.get("KEEP_ME") == "yes" and "PATH" in e
+        assert "KEEP_ME" not in e and "PATH" in e
 
 
 def test_the_venv_is_created_in_isolated_mode(env):
@@ -172,9 +172,9 @@ def test_the_venv_is_created_in_isolated_mode(env):
 def test_the_commit_is_resolved_with_verify_end_of_options_and_a_commit_peel(env):
     r = FakeRunner()
     env["tmp_parent"].mkdir(exist_ok=True)
-    CI.run("--weird", repo=env["repo"], python="py", runner=r, tmp_parent=env["tmp_parent"], log_dir=env["log_dir"], environ=env["environ"])
+    CI.run("weird", repo=env["repo"], python="py", runner=r, tmp_parent=env["tmp_parent"], log_dir=env["log_dir"], environ=env["environ"])
     (rp,) = [c for c, _, _ in r.calls if "rev-parse" in c]
-    assert rp[rp.index("rev-parse") + 1:rp.index("rev-parse") + 3] == ["--verify", "--end-of-options"] and rp[-1] == "--weird^{commit}"
+    assert rp[rp.index("rev-parse") + 1:rp.index("rev-parse") + 3] == ["--verify", "--end-of-options"] and rp[-1] == "weird^{commit}"
 
 
 @pytest.mark.parametrize("bad", ["a1b2c3d", "g" * 40, "A1B2C3D4" * 5, "a1b2c3d4" * 5 + "ff", ""])
@@ -190,3 +190,90 @@ def test_a_pip_failure_exits_nonzero_and_still_writes_the_log(env):
     text = (env["log_dir"] / f"{SHA}.txt").read_text(encoding="utf-8")
     assert "pip install failed" in text and "could not install" in text and SHA in text
     assert not any("pytest" in c for c, _, _ in r.calls if "-m" in c and c[c.index("-m") + 1] == "pytest")
+
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 3 (TESTER, LEAD's order)
+ALLOWED = {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "LANG"}
+
+
+def test_every_child_environment_holds_only_allowlisted_names_and_the_clone_venv_comes_first_on_path(env):
+    env["environ"].update({"SYSTEMROOT": "C:/Windows", "TEMP": "/t", "LC_ALL": "C", "LC_CTYPE": "C", "HOME": "/h", "REDIS_PASSWORD": "x",
+                           "PYTEST_ADDOPTS": "-k nothing", "LYNX_X": "1", "Neo4j_User": "n"})
+    r = FakeRunner()
+    go(env, r)
+    for cmd, _, e in r.calls:
+        assert all(k.upper() in ALLOWED or k.startswith("LC_") for k in e), (cmd, sorted(e))
+        assert e.get("LC_ALL") == "C" and e.get("HOME") == "/h" and e.get("SYSTEMROOT") == "C:/Windows"
+    after_venv = [e for c, _, e in r.calls if "-m" in c and c[c.index("-m") + 1] in ("pip", "pytest")]
+    firsts = [e["PATH"].split(os.pathsep)[0].replace(chr(92), "/") for e in after_venv]
+    assert firsts and all("venv" in f and f.endswith(("/Scripts", "/bin")) for f in firsts), firsts
+
+
+SKIP_FILE = "tests/invariants/ci_expected_skips.txt"
+
+
+class SkipRunner(FakeRunner):
+    """Creates the fake clone with a committed expected-skips file and prints -v style SKIPPED lines."""
+
+    def __init__(self, expected=(), skipped=(), summary_skipped=None, **kw):
+        super().__init__(**kw)
+        self.expected, self.skipped = list(expected), list(skipped)
+        n = len(self.skipped) if summary_skipped is None else summary_skipped
+        self.pytest_out = "\n".join([f"{i} SKIPPED (reason) [ 50%]" for i in self.skipped] + [f"=== 834 passed, {n} skipped in 250s ==="])
+
+    def __call__(self, cmd, *, cwd=None, env=None):
+        if "clone" in cmd:
+            target = Path(cmd[-1])
+            (target / "tests" / "invariants").mkdir(parents=True)
+            (target / SKIP_FILE).write_text("# expected skips\n" + "\n".join(f"{i} | needs a thing" for i in self.expected) + "\n", encoding="utf-8")
+        return super().__call__(cmd, cwd=cwd, env=env)
+
+
+def test_the_test_run_uses_rs_so_skips_are_listed(env):
+    r = SkipRunner()
+    go(env, r)
+    run = [c for c, _, _ in r.calls if "-m" in c and c[c.index("-m") + 1] == "pytest" and "--collect-only" not in c]
+    assert "-rs" in run[0] and "-v" in run[0]
+
+
+def test_skips_listed_in_the_committed_file_pass(env):
+    ids = ["tests/invariants/a.py::test_x", "tests/invariants/b.py::test_y[p-1]"]
+    assert go(env, SkipRunner(expected=ids, skipped=ids)) == 0
+    assert go(env, SkipRunner(expected=ids, skipped=ids[:1])) == 0                      # fewer skips than listed is fine
+
+
+def test_an_unlisted_skip_fails_and_is_named_in_the_log(env):
+    ids = ["tests/invariants/a.py::test_x"]
+    r = SkipRunner(expected=ids, skipped=ids + ["tests/invariants/c.py::test_new"])
+    assert go(env, r) == 1
+    text = next(env["log_dir"].glob("*.txt")).read_text(encoding="utf-8")
+    assert "unexpected skip" in text and "c.py::test_new" in text
+
+
+def test_a_summary_with_more_skips_than_listed_lines_fails(env):
+    assert go(env, SkipRunner(expected=["tests/invariants/a.py::t"], skipped=["tests/invariants/a.py::t"], summary_skipped=9)) == 1
+
+
+def test_a_missing_expected_skips_file_means_no_skip_is_allowed(env):
+    assert go(env, FakeRunner(pytest_out="tests/invariants/a.py::t SKIPPED (r) [ 1%]\n=== 833 passed, 1 skipped in 5s ===")) == 1
+    assert go(env, FakeRunner()) == 0
+
+
+def test_the_committed_expected_skips_file_exists_with_a_reason_on_every_line():
+    f = ROOT / SKIP_FILE
+    assert f.is_file()
+    lines = [l for l in f.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")]
+    assert lines and all(" | " in l and l.split(" | ", 1)[1].strip() and "::" in l.split(" | ", 1)[0] for l in lines)
+
+
+@pytest.mark.parametrize("rc,out", [(5, "834 tests collected in 2s"), (1, "834 tests collected in 2s"), (0, "no tests collected in 0.01s"),
+                                    (0, "no tests ran in 0.01s"), (2, "")])
+def test_the_collect_only_check_fails_on_a_nonzero_exit_or_either_empty_phrase(env, rc, out):
+    class R(FakeRunner):
+        def __call__(self, cmd, *, cwd=None, env=None):
+            if "--collect-only" in cmd:
+                self.calls.append((list(map(str, cmd)), cwd, env))
+                return rc, out + "\n"
+            return super().__call__(cmd, cwd=cwd, env=env)
+    assert go(env, R()) == 1

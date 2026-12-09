@@ -104,7 +104,6 @@ def test_a_constant_x_that_is_exactly_representable_gives_slope_zero_and_the_cor
     assert slope == expected_slope and icpt == math.fsum(y) / len(y)
 
 
-@pytest.mark.xfail(strict=True, reason="R25-1 TESTER finding (MEDIUM): ols_fsum has no exact constant-x branch; fsum(x)/n is not x when n is not a power of two")
 @pytest.mark.parametrize("v,n", [(0.1, 3), (0.1, 12), (0.12345, 5), (0.12345, 7), (0.12345, 20), (0.12345, 21), (1.7, 13), (0.7777, 11), (0.015, 9), (0.015, 11)])
 def test_XFAIL_R25_FIT_a_constant_x_of_any_value_gives_slope_exactly_zero(v, n):
     """Before R25-1 `np.ptp(x) > 0` detected a constant x exactly and gave slope 0, intercept mean(y). `ols_fsum` centres on fsum(x)/n, which for a
@@ -115,7 +114,6 @@ def test_XFAIL_R25_FIT_a_constant_x_of_any_value_gives_slope_exactly_zero(v, n):
     assert slope == 0.0 and icpt == math.fsum(y) / n
 
 
-@pytest.mark.xfail(strict=True, reason="R25-1 TESTER finding (MEDIUM): same cause, seen through the gate")
 def test_XFAIL_R25_FIT_a_calibration_window_with_one_score_value_does_not_publish_on_a_noise_slope():
     """Every calibration score equal (0.12345, 21 rows): the old fit gave slope 0 and the same fitted value for every candidate, so the bound
     cannot rank candidates by score. With the noise slope a candidate scored -1.0 is published while 5.0 is not."""
@@ -263,10 +261,6 @@ def test_the_log_records_a_failed_collect_check(tmp_path):
     assert "collect-only check: FAILED" in next(env["log_dir"].glob("*.txt")).read_text(encoding="utf-8")
 
 
-XFAIL_R25 = pytest.mark.xfail(strict=True, reason="R25-1 TESTER finding: expected to be fixed by LEAD's round 2 of scripts/ci_equivalent.py")
-
-
-@XFAIL_R25
 @pytest.mark.parametrize("name", ["PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONNOUSERSITE", "PYTHONUTF8", "VIRTUAL_ENV",
                                   "VIRTUAL_ENV_PROMPT", "CONDA_PREFIX", "CONDA_DEFAULT_ENV", "PIP_INDEX_URL", "PIP_REQUIRE_VIRTUALENV",
                                   "PIP_CONSTRAINT", "PIP_FIND_LINKS"])
@@ -278,7 +272,6 @@ def test_XFAIL_R25_ROUND2_no_python_virtualenv_conda_or_pip_variable_reaches_any
     assert not leaked, leaked
 
 
-@XFAIL_R25
 @pytest.mark.parametrize("name", ["PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTEST_DISABLE_PLUGIN_AUTOLOAD", "PYTEST_CURRENT_TEST"])
 def test_XFAIL_R25_ROUND2_no_pytest_variable_reaches_the_test_children(tmp_path, name):
     """PYTEST_ADDOPTS='-k nothing_matches_this' or '--deselect ...' could make the run pass on a subset: a false PASS."""
@@ -288,7 +281,6 @@ def test_XFAIL_R25_ROUND2_no_pytest_variable_reaches_the_test_children(tmp_path,
     assert not [c for c, _, e in r.calls if "-m pytest" in " ".join(c) and name in e]
 
 
-@XFAIL_R25
 @pytest.mark.parametrize("name", ["REDIS_PASSWORD", "NEO4J_PASSWORD", "NEO4J_USER", "POSTGRES_PASSWORD", "API_ALLOWED_ORIGINS", "API_TOKEN_HASHES_PATH",
                                   "LYNX_CI_PYTHON", "LYNX_ANYTHING"])
 def test_XFAIL_R25_ROUND2_a_shell_variable_that_is_not_in_the_env_file_still_reaches_the_tests(tmp_path, name):
@@ -300,7 +292,6 @@ def test_XFAIL_R25_ROUND2_a_shell_variable_that_is_not_in_the_env_file_still_rea
     assert not [c for c, _, e in r.calls if "-m pytest" in " ".join(c) and name in e]
 
 
-@XFAIL_R25
 def test_XFAIL_R25_ROUND2_the_env_file_names_are_matched_case_insensitively_as_windows_does(tmp_path):
     from tests_helpers_r25 import ci_env
     env = ci_env(tmp_path)
@@ -309,7 +300,6 @@ def test_XFAIL_R25_ROUND2_the_env_file_names_are_matched_case_insensitively_as_w
     assert not [c for c, _, e in r.calls if "-m pytest" in " ".join(c) and "REDIS_PASSWORD" in e]
 
 
-@XFAIL_R25
 def test_XFAIL_R25_ROUND2_the_clone_venv_bin_comes_first_on_path_for_the_test_children(tmp_path):
     """A test that shells out to `python` or `pip` finds whatever is first on PATH: the main environment's, which has every package."""
     from tests_helpers_r25 import ci_env
@@ -320,7 +310,6 @@ def test_XFAIL_R25_ROUND2_the_clone_venv_bin_comes_first_on_path_for_the_test_ch
     assert all("venv" in f.replace("\\", "/") and ("Scripts" in f or "bin" in f) for f in first), first
 
 
-@XFAIL_R25
 def test_XFAIL_R25_ROUND2_a_run_where_almost_every_test_is_skipped_does_not_pass(tmp_path):
     """`pytest.importorskip` turns a missing package into a skip: a green exit with '1 passed, 874 skipped'. The summary must be checked."""
     from tests_helpers_r25 import ci_env
@@ -328,7 +317,6 @@ def test_XFAIL_R25_ROUND2_a_run_where_almost_every_test_is_skipped_does_not_pass
     assert _run(env, D.FakeRunner(pytest_out="=== 1 passed, 874 skipped in 5s ===", collect_out="875 tests collected in 2s")) == 1
 
 
-@XFAIL_R25
 @pytest.mark.parametrize("commit", ["--all", "-q", "--git-dir=/tmp/x", "--branches", "-h"])
 def test_XFAIL_R25_ROUND2_a_commit_argument_that_looks_like_an_option_is_refused_before_cloning(tmp_path, commit):
     from tests_helpers_r25 import ci_env
@@ -345,7 +333,6 @@ def test_XFAIL_R25_ROUND2_a_commit_argument_that_looks_like_an_option_is_refused
     assert code == 2 and not any("clone" in c for c, _, _ in r.calls)
 
 
-@XFAIL_R25
 def test_XFAIL_R25_ROUND2_a_pip_failure_still_leaves_a_log_record(tmp_path):
     from tests_helpers_r25 import ci_env
     env = ci_env(tmp_path)

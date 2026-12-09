@@ -1,0 +1,11 @@
+# Tests that may skip in a clean CI checkout (no data files, no docker). scripts/ci_equivalent.py fails on any other skip.
+# Format: <node id> | <reason>. A reason starting with "MAY-SKIP:" marks a platform-dependent test (it may skip or run).
+# Every other line is a required-to-be-listed skip. A listed test that runs and passes is fine (the log reports it).
+tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_dated_by_its_rows[2019-09-30-2019-06-27] | raw delivery data not present
+tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_dated_by_its_rows[2019-10-02-2019-10-01] | raw delivery data not present
+tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_dated_by_its_rows[2019-10-08-2019-10-07] | raw delivery data not present
+tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_dated_by_its_rows[2019-10-21-2019-10-18] | raw delivery data not present
+tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_dated_by_its_rows[2019-10-28-2019-10-27] | raw delivery data not present
+tests/invariants/test_delivery_row_date.py::test_real_archive_slice_containing_all_five_never_invents_their_filename_dates | raw delivery data not present
+tests/invariants/test_pitstore_invariants.py::test_real_block_files_truncation_invariance | Stage 10 feature files not present
+tests/invariants/test_R23_0a_dev_safety.py::test_compose_refuses_to_start_without_the_passwords_when_docker_is_there | MAY-SKIP: no docker CLI on this machine (GitHub's runners have it and run the test)
