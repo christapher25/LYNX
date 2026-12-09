@@ -14,6 +14,8 @@ forces the age-only fallback.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -91,8 +93,16 @@ def validate_calibration(cal, T, *, model_version, candidate_filter_version) -> 
 
 
 def kish_ess(w) -> float:
+    """Kish effective sample size (sum w)^2 / sum w^2, computed exactly: scale by the maximum first (equal weights become exactly 1.0, so n equal weights
+    give exactly n), then correctly rounded sums (`math.fsum`, independent of order). Empty or all-zero weights give 0; non-finite weights behave as before."""
     w = np.asarray(w, float)
-    return float(w.sum() ** 2 / (w ** 2).sum()) if len(w) and (w ** 2).sum() > 0 else 0.0
+    if len(w) == 0:
+        return 0.0
+    if not np.isfinite(w).all() or not w.max() > 0:
+        return float(w.sum() ** 2 / (w ** 2).sum()) if (w ** 2).sum() > 0 else 0.0     # the old formula: NaN / inf propagate, all-zero gives 0
+    u = w / w.max()
+    s, q = math.fsum(u), math.fsum(u * u)
+    return float(s * s / q) if q > 0 else 0.0
 
 
 def run_gate(cands, cal, T, pi_T, *, model_version, candidate_filter_version, tau_weeks=26, q=0.3, cap=10,

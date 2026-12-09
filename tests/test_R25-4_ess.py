@@ -57,8 +57,9 @@ def test_permutations_give_bit_identical_results():
 def test_the_old_edge_cases_are_unchanged():
     assert G.kish_ess([]) == 0.0 and G.kish_ess(np.zeros(5)) == 0.0
     assert G.kish_ess([2.0]) == 1.0
-    assert math.isnan(G.kish_ess([1.0, float("nan")]))
-    assert G.kish_ess([1.0, float("inf")]) == old_kish([1.0, float("inf")]) or math.isnan(G.kish_ess([1.0, float("inf")]))
+    for bad in ([1.0, float("nan")], [1.0, float("inf")], [float("nan")]):                 # non-finite weights behave exactly as before
+        got, want = G.kish_ess(bad), old_kish(bad)
+        assert (math.isnan(got) and math.isnan(want)) or got == want, bad
 
 
 def test_ordinary_weights_agree_with_the_old_formula_to_rounding():
