@@ -341,7 +341,7 @@ def sinks():
             logger.remove(i)
         except ValueError:
             pass
-    logger.configure(patcher=lambda record: None)
+    scrubber.uninstall()
 
 
 def test_log_scrubber_redacts_personal_data(tmp_path, sinks):
