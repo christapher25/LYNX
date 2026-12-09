@@ -89,3 +89,16 @@ Retired on 2026-12-09 by the owner's order. It never recorded a decision: its on
 6. The owner gives the go.
 
 Signals only: nothing here places a trade. The app does not read this log. It keeps showing test data only, with the disclaimer. Realised FDR is an empirical number, not a guarantee, and q = 0.30 is an engineering target.
+
+## 9. Amendments before go-live
+
+Each amendment is committed before the trial run and before the first logged decision. Nothing in sections 1 to 8 is otherwise changed.
+
+1. **Kish ESS precision fix (R25-4, merged 97b90b3; approved by the owner on 2026-12-10, OWNER.md item T).**
+   - **The flaw:** `vanta/gate.py` `kish_ess` computed (sum w)^2 / sum w^2 in plain floating point. When all calibration weights are equal (a subset from one matured week), the true ESS is the row count n, an integer. With exactly 200 rows the float result fell just below or just above the strict floor `ess < 200`, depending on the weight's last bits, which can differ by processor. The floor is used twice: the age-only fallback (gate.py) and arm (b)'s abstention (m2.py).
+   - **The fix:** weights are scaled by their maximum, then summed with correctly rounded `math.fsum`. n equal weights give exactly n.
+   - **What did not change:** the floor (200), the strict `<`, the callers, and non-finite inputs (main's guarded expression, byte for byte).
+   - **Effect on history: none.**
+     - A recompute of every M4 decision at h = 5, 20 and 60 (108,780 decisions per arm per horizon) changed 0 decisions, and every published count is identical.
+     - `scripts/check_ess_change.py` over all 114 stored M2 and M4 arm logs (12,400,920 gate calls) found 0 calls with exactly 200 equal-weight rows, 0 within 1e-6 of the floor, and 0 flags that differ from the exact rule.
+   - **The M4 verdict and the frozen model of section 2 stand unchanged.**
