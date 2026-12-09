@@ -133,13 +133,18 @@ def _show(repo, base: str, path: str, runner, env):
 
 
 def allowance_diff(repo, sha: str, clone: Path, runner, env, base=None, base_sha=None, note=None) -> list[str]:
-    """Log lines: the size of the allowance list at the commit, its difference from the base (see resolve_base) and every line loosened to MAY-SKIP."""
+    return allowance_changes(repo, sha, clone, runner, env, base, base_sha, note)[0]
+
+
+def allowance_changes(repo, sha: str, clone: Path, runner, env, base=None, base_sha=None, note=None) -> tuple[list[str], list[str], list[str]]:
+    """(log lines, added ids, loosened ids): the size of the allowance list at the commit, its difference from the base (see resolve_base) and every
+    line loosened to MAY-SKIP. With no base file or no base the lists are empty: nothing can be compared."""
     now, now_may = expected_skips(clone)
     lines = [f"allowance list: {len(now)} entries"]
     if base_sha is None:
         base_sha, note = resolve_base(repo, sha, base, runner, env)
     if not base_sha:
-        return lines + ["  merge base unavailable: the list could not be compared"]
+        return lines + ["  merge base unavailable: the list could not be compared"], [], []
     word = "first parent" if note.startswith("first parent") else "merge base"
     lines.append(f"  {word} {base_sha[:10]}" + ("" if word == "merge base" and base is None else f" ({note})"))
     text = _show(repo, base_sha, "tests/invariants/ci_expected_skips.txt", runner, env)
@@ -154,7 +159,9 @@ def allowance_diff(repo, sha: str, clone: Path, runner, env, base=None, base_sha
     lines += [f"  loosened to MAY-SKIP: {i}" for i in loosened]
     if not added and not removed and not loosened:
         lines.append(f"  unchanged since the {word}")
-    return lines
+    if text is None:
+        return lines, [], []                     # the list is being introduced: logged as added, but there is nothing to hold it against
+    return lines, added, loosened
 
 
 MIN_PATH = "tests/invariants/ci_min_collected.txt"
@@ -167,14 +174,24 @@ def read_minimum(text):
         return None
 
 
-def minimum_lines(repo, clone: Path, base_sha: str, runner, env) -> tuple[int | None, list[str]]:
+def minimum_lines(repo, clone: Path, base_sha: str, runner, env, allow_lower=None) -> tuple[int | None, list[str], list[str]]:
+    """(effective minimum, log lines, failure reasons). Effective = max(the commit's value, the base's); a deleted or lowered commit value does not lower
+    it. A deliberate lowering needs a non-empty `allow_lower` reason: the effective minimum is then the commit's own value."""
     f = Path(clone) / MIN_PATH
     now = read_minimum(f.read_text(encoding="utf-8")) if f.is_file() else None
     before = read_minimum(_show(repo, base_sha, MIN_PATH, runner, env)) if base_sha else None
     out = [f"minimum collected: {now if now is not None else 'none'} (base {before if before is not None else 'none'})"]
+    why = []
+    effective = max([v for v in (now, before) if v is not None], default=None)
     if before is not None and (now is None or now < before):
-        out.append(f"  minimum lowered from {before} to {now if now is not None else 'none'}")
-    return now, out
+        to = now if now is not None else "none"
+        out.append(f"  minimum lowered from {before} to {to}")
+        if allow_lower and allow_lower.strip():
+            out.append(f"  lowering allowed by --allow-lower-minimum: {before} -> {to}; reason: {allow_lower.strip()}")
+            effective = now
+        else:
+            why.append(f"the minimum was lowered from {before} to {to} without --allow-lower-minimum")
+    return effective, out, why
 
 
 def subprocess_runner(cmd, *, cwd=None, env=None):
@@ -193,7 +210,7 @@ def _venv_python(venv: Path) -> Path:
     return venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
-def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent=None, log_dir=None, environ=None, base=None) -> int:
+def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent=None, log_dir=None, environ=None, base=None, allow_lower_minimum=None, allow_new_skips=None) -> int:
     repo = Path(repo) if repo else Path(__file__).resolve().parents[1]
     python = python or config.CI_PYTHON
     if not python:
@@ -255,13 +272,19 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
         ran_anyway = sorted(listed - set(ids))
         skips_ok = not unexpected and not unlisted_count
         base_sha, base_note = resolve_base(repo, sha, base, runner, base_env)
-        minimum, min_lines = minimum_lines(repo, clone, base_sha, runner, base_env)
-        floor_why = floor_check(t_out, c_out, minimum)
+        minimum, min_lines, min_why = minimum_lines(repo, clone, base_sha, runner, base_env, allow_lower_minimum)
+        floor_why = floor_check(t_out, c_out, minimum) + min_why
+        allow_lines, added, loosened = allowance_changes(repo, sha, clone, runner, base_env, base=base, base_sha=base_sha, note=base_note)
+        new_skip_why = [f"added skip without --allow-new-skips: {i}" for i in added] + [f"loosened skip without --allow-new-skips: {i}" for i in loosened]
+        if new_skip_why and allow_new_skips and allow_new_skips.strip():
+            allow_lines.append(f"  new or loosened skips allowed by --allow-new-skips; reason: {allow_new_skips.strip()}")
+            new_skip_why = []
+        floor_why += new_skip_why
         log_dir.mkdir(parents=True, exist_ok=True)
         (log_dir / f"{sha}.txt").write_text("\n".join([
             f"commit: {sha}", f"requested: {commit}", f"interpreter: {python}", "", "pip freeze:", freeze.strip(), "",
             f"test run exit code: {t_rc}", f"summary: {summary}", "failures:", *(fails or ["  none"]), "",
-            *allowance_diff(repo, sha, clone, runner, base_env, base=base, base_sha=base_sha, note=base_note), "",
+            *allow_lines, "",
             *min_lines, f"floor check: {'ok' if not floor_why else 'FAILED'}", *[f"  {w}" for w in floor_why], "",
             f"skips: {len(ids)} named, summary says {n_skipped}; check {'ok' if skips_ok else 'FAILED'}",
             *[f"  unexpected skip: {i}" for i in unexpected], *([f"  {n_skipped - len(ids)} skipped test(s) not named by any line" if n_skipped > len(ids)
@@ -281,8 +304,10 @@ def main(argv=None) -> int:
     ap.add_argument("--python", default=None)
     ap.add_argument("--repo", default=None)
     ap.add_argument("--base", default=None, help="ref the allowance list and the minimum are compared with (default: main, or the first parent of a merge commit)")
+    ap.add_argument("--allow-lower-minimum", default=None, metavar="REASON", help="accept a lowered or deleted tests/invariants/ci_min_collected.txt; the reason is logged")
+    ap.add_argument("--allow-new-skips", default=None, metavar="REASON", help="accept added or loosened entries in the skip allowance list; the reason is logged")
     a = ap.parse_args(argv)
-    return run(a.commit, repo=a.repo, python=a.python, base=a.base)
+    return run(a.commit, repo=a.repo, python=a.python, base=a.base, allow_lower_minimum=a.allow_lower_minimum, allow_new_skips=a.allow_new_skips)
 
 
 if __name__ == "__main__":
