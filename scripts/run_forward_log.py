@@ -10,7 +10,8 @@ Commands (every path from config.py; --root/--models/--calibration exist for the
   calibrate --from D --to D --model-year Y
                            score the 2026 weeks with the 2027 models into forward_log/calibration/ (never the log), hash recorded.
   mature-calibration       append the calibration weeks' outcomes as they mature.
-  decide --date T          the weekly decision (T = the last session of the week). Exit 2: refused, nothing written. Exit 3: past 09:00
+  go-live --date D         record the go-live date once; decide refuses before it and while it is not recorded.
+  decide --date T | --auto the weekly decision (T must be the last session of its week; --auto picks the newest completed one). Exit 2: refused, nothing written. Exit 3: past 09:00
                            IST of the next session, the week was recorded as MISSED.
   mature                   write each decided week's outcome once it has matured; never rewrites one.
   recheck                  re-read matured outcomes; a difference goes to the corrections list, never into the outcome.
@@ -55,11 +56,6 @@ class M4Provider:
             from scripts import run_m3
             self._sessions = run_m3.capped_sessions(None)
         return self._sessions
-
-    def next_session(self, T) -> pd.Timestamp:
-        s = self.sessions()
-        later = s[s > pd.Timestamp(T)]
-        return pd.Timestamp(later[0]) if len(later) else pd.Timestamp(T) + pd.offsets.BDay(1)    # holiday calendar not known yet: LEAD checks
 
     def last_price_date(self) -> pd.Timestamp:
         from scripts.history_guard import _market_last_date
@@ -183,8 +179,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--to", dest="end", required=True, help="the last week before the log goes live")
     s.add_argument("--model-year", type=int, default=2027)
     sub.add_parser("mature-calibration")
+    s = sub.add_parser("go-live")
+    s.add_argument("--date", required=True, help="the first date the log may decide for; recorded once")
     s = sub.add_parser("decide")
-    s.add_argument("--date", required=True)
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--date", help="the decision date T: must be the last session of its week and on or after go-live")
+    g.add_argument("--auto", action="store_true", help="T = the newest completed week's last session in the calendar")
     sub.add_parser("mature")
     sub.add_parser("recheck")
     sub.add_parser("interim")
@@ -197,7 +197,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 _REAL_GUARD = object()
-WRITING = {"fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}
+WRITING = {"go-live", "fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}
 
 
 def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, trainer=None, training_panel=None, guard=_REAL_GUARD) -> int:
@@ -223,9 +223,12 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
     try:
         if cmd == "verify-chain":
             head = Path(args.head) if args.head else None
-            problems = log.verify_chain(head_file=head)
+            problems, warnings = log.verify_chain_report(head_file=head, calibration=cal)
             for p in problems:
                 logger.error("verify-chain: {}", p)
+            for w in warnings:
+                logger.warning("verify-chain: {}", w)
+                print(f"warning: {w}")
             print("chain ok" if not problems else f"{len(problems)} problem(s)")
             return EXIT_OK if not problems else EXIT_PROBLEMS
         if cmd == "write-head":
@@ -245,6 +248,10 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             h = models.fit(args.year, trainer, training_panel, guard=guard)
             print(f"{args.year} models fitted; model hash {h}")
             return EXIT_OK
+        if cmd == "go-live":
+            b = log.record_go_live(pd.Timestamp(args.date), calendar=(provider or M4Provider()).sessions())
+            print(f"go-live {b['week']} recorded; block {b['block_hash']}")
+            return EXIT_OK
         provider = provider or M4Provider()
         if cmd == "calibrate":
             weeks = provider.calibration_weeks(args.start, args.end)
@@ -252,7 +259,8 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
         elif cmd == "mature-calibration":
             print(fl.mature_calibration(cal, provider, guard=guard))
         elif cmd == "decide":
-            b = fl.decide(pd.Timestamp(args.date), log=log, provider=provider, models=models, calibration=cal)
+            T = fl.last_completed_week_session(provider.sessions(), log.now().date()) if args.auto else pd.Timestamp(args.date)
+            b = fl.decide(T, log=log, provider=provider, models=models, calibration=cal)
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
         elif cmd == "mature":
             print(fl.mature(log, provider))

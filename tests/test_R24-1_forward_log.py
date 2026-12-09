@@ -16,6 +16,7 @@ from vanta import m4
 T = pd.Timestamp("2027-01-08")            # a Friday: the last session of its week
 NEXT = pd.Timestamp("2027-01-11")         # the next session (Monday)
 IST = fl.IST
+GO_LIVE = pd.Timestamp("2027-01-04")     # the first Monday after go-live
 SYMS = ["S1", "S2", "S3", "S4", "S5", "S6"]
 RH = [(h, r) for h in fl.HORIZONS for r in fl.RUNS]
 
@@ -412,10 +413,14 @@ def test_calibration_code_has_no_fdr_return_or_publication_figure():
 
 # ---------------------------------------------------------------------------------------------------------------- decide
 class FakeProvider:
-    def __init__(self, last_price=T, universe=True, features=None, stale=False):
+    def __init__(self, last_price=T, universe=True, features=None, stale=False, calendar=None):
         self.last_price, self.universe, self.stale = pd.Timestamp(last_price), universe, stale
         self._features = features
+        self.calendar = pd.DatetimeIndex(calendar) if calendar is not None else pd.bdate_range("2026-12-01", "2028-02-29")
         self.names = []
+
+    def sessions(self):
+        return self.calendar
 
     def last_price_date(self):
         return self.last_price
@@ -425,9 +430,6 @@ class FakeProvider:
 
     def inputs_fresh(self, T):
         return not self.stale
-
-    def next_session(self, T):
-        return NEXT
 
     def features(self, T, h):
         if self._features is not None:
@@ -465,12 +467,20 @@ def make_world(tmp_path):
     cal.append_outcomes(out)
     clock.set("2027-01-09 12:00:00")
     log = fl.ForwardLog(tmp_path / "log", clock=clock, commit="c0ffee")
+    clock.set("2027-01-04 08:00:00")                 # go-live is never backdated: recorded on its own morning
+    log.record_go_live(GO_LIVE)
+    clock.set("2027-01-09 12:00:00")
     return dict(clock=clock, store=store, cal=cal, log=log, tmp=tmp_path)
 
 
 @pytest.fixture
 def world(tmp_path):
     return make_world(tmp_path)
+
+
+def after_go_live(log):
+    """The blocks of a make_world log without its go-live setting block."""
+    return [b for b in log.blocks() if b["kind"] != "golive"]
 
 
 def run_decide(w, provider=None, **kw):
@@ -504,7 +514,7 @@ def test_decide_scores_with_the_mean_of_the_five_seed_models_of_the_run(world):
 def test_decide_refuses_when_prices_after_T_are_on_disk(world):
     with pytest.raises(fl.Refused, match="after"):
         run_decide(world, FakeProvider(last_price=T + pd.Timedelta(days=3)))
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_a_stale_or_empty_input(world):
@@ -518,7 +528,7 @@ def test_decide_refuses_a_stale_or_empty_input(world):
     allnan = FakeProvider(features=FakeProvider().features(T, 20).assign(f2=np.nan))
     with pytest.raises(fl.Refused, match="empty"):
         run_decide(world, allnan)
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_when_the_model_hash_or_the_calibration_hash_fails(world):
@@ -530,7 +540,7 @@ def test_decide_refuses_when_the_model_hash_or_the_calibration_hash_fails(world)
     world["cal"].scores_path.write_bytes(world["cal"].scores_path.read_bytes()[:-5])
     with pytest.raises(fl.Refused, match="calibration"):
         run_decide(world)
-    assert world["log"].blocks() == []
+    assert after_go_live(world["log"]) == []
 
 
 def test_decide_refuses_without_the_years_universe_file(world):
@@ -556,7 +566,7 @@ def test_decide_after_the_deadline_records_the_week_as_missed(world):
     world["clock"].set("2027-01-11 09:00:01")
     with pytest.raises(fl.LateRefused):
         run_decide(world)
-    assert [b["kind"] for b in world["log"].blocks()] == ["missed"]
+    assert [b["kind"] for b in after_go_live(world["log"])] == ["missed"]
 
 
 def test_the_gate_sees_only_calibration_rows_that_had_matured_by_T(world):

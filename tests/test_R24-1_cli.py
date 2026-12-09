@@ -55,7 +55,7 @@ def test_mature_writes_an_outcome_only_once_it_has_matured_and_never_twice(tmp_p
     prov = OutcomeProvider()
     w["clock"].set("2027-02-20 12:00:00")
     assert fl.mature(w["log"], prov) == {"written": 0, "not_yet": 2, "already": 0}
-    assert [b["kind"] for b in w["log"].blocks()] == ["decision"]
+    assert [b["kind"] for b in A.after_go_live(w["log"])] == ["decision"]
     w["clock"].set("2027-03-01 20:00:00")
     assert fl.mature(w["log"], prov) == {"written": 2, "not_yet": 0, "already": 0}
     assert fl.mature(w["log"], prov) == {"written": 0, "not_yet": 0, "already": 2}
@@ -68,7 +68,7 @@ def test_mature_skips_weeks_the_data_cannot_yet_give(tmp_path):
     _decided(w)
     w["clock"].set("2027-03-01 20:00:00")
     assert fl.mature(w["log"], OutcomeProvider(ready=False))["not_yet"] == 2
-    assert [b["kind"] for b in w["log"].blocks()] == ["decision"]
+    assert [b["kind"] for b in A.after_go_live(w["log"])] == ["decision"]
 
 
 def test_mature_never_asks_about_a_missed_week(tmp_path):
@@ -88,10 +88,11 @@ def test_a_data_difference_found_later_goes_to_corrections_not_the_outcome(tmp_p
     changed.outcomes = lambda wk, h: OutcomeProvider().outcomes(wk, h).assign(y_net=0.5)
     w["clock"].set("2027-04-01 12:00:00")
     assert fl.recheck(w["log"], changed) == {"corrections": 2, "same": 0}
-    kinds = [b["kind"] for b in w["log"].blocks()]
+    kinds = [b["kind"] for b in A.after_go_live(w["log"])]
     assert kinds.count("outcome") == 2 and kinds.count("correction") == 2
     assert float(w["log"].read_outcome(T, 20)["y_net"].iloc[0]) == 0.01
-    assert fl.recheck(w["log"], OutcomeProvider()) == {"corrections": 0, "same": 2}
+    assert fl.recheck(w["log"], changed) == {"corrections": 0, "same": 2}           # the same revision is listed once
+    assert fl.recheck(w["log"], OutcomeProvider()) == {"corrections": 2, "same": 0}  # R24-1 round 2 (5): a flip back is listed too
 
 
 # ---------------------------------------------------------------------------------------------------------------- calibrate
@@ -159,7 +160,7 @@ def test_cli_decide_refusal_is_a_nonzero_exit_and_writes_nothing(tmp_path):
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
                      "decide", "--date", str(T.date())], provider=A.FakeProvider(stale=True), loader=A.load_linear, cols=A.COLS,
                     clock=w["clock"], guard=None)
-    assert code == 2 and w["log"].blocks() == []
+    assert code == 2 and A.after_go_live(w["log"]) == []
 
 
 def test_cli_decide_with_a_good_world_writes_the_week(tmp_path):
@@ -167,7 +168,7 @@ def test_cli_decide_with_a_good_world_writes_the_week(tmp_path):
     w = A.make_world(tmp_path)
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
                      "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"], guard=None)
-    assert code == 0 and [b["kind"] for b in w["log"].blocks()] == ["decision"]
+    assert code == 0 and [b["kind"] for b in A.after_go_live(w["log"])] == ["decision"]
 
 
 def test_cli_decide_after_the_deadline_exits_3_and_records_missed(tmp_path):
@@ -176,7 +177,7 @@ def test_cli_decide_after_the_deadline_exits_3_and_records_missed(tmp_path):
     w["clock"].set("2027-01-11 09:00:01")
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
                      "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"], guard=None)
-    assert code == 3 and [b["kind"] for b in w["log"].blocks()] == ["missed"]
+    assert code == 3 and [b["kind"] for b in A.after_go_live(w["log"])] == ["missed"]
 
 
 def test_cli_fit_models_has_no_force_option_and_refuses_a_second_fit(tmp_path):

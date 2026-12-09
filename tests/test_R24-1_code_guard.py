@@ -110,7 +110,7 @@ def test_decide_refuses_and_writes_nothing_when_the_code_is_dirty(tmp_path, repo
     before = snapshot(tmp_path)
     with pytest.raises(fl.Refused, match="vanta"):
         A.run_decide(w)
-    assert snapshot(tmp_path) == before and w["log"].blocks() == []
+    assert snapshot(tmp_path) == before and A.after_go_live(w["log"]) == []
 
 
 def test_decide_on_a_clean_repo_records_that_commit(tmp_path, repo):
