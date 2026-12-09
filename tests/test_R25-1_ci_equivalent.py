@@ -36,6 +36,10 @@ class FakeRunner:
         c = " ".join(map(str, cmd))
         if "rev-parse" in c:
             return 0, self.sha + chr(10)
+        if "merge-base" in c:                                                     # R25-6: an unresolvable base fails closed, so the fake resolves one
+            return 0, "c" * 40 + chr(10)
+        if " show " in c:                                                         # and has no committed files at that base (git says "not found")
+            return 128, "fatal: path not found" + chr(10)
         if "-m pip install" in c:
             return self.pip_rc, ("ERROR: could not install" if self.pip_rc else "ok")
         if "freeze" in c:
@@ -173,7 +177,7 @@ def test_the_commit_is_resolved_with_verify_end_of_options_and_a_commit_peel(env
     r = FakeRunner()
     env["tmp_parent"].mkdir(exist_ok=True)
     CI.run("weird", repo=env["repo"], python="py", runner=r, tmp_parent=env["tmp_parent"], log_dir=env["log_dir"], environ=env["environ"])
-    (rp,) = [c for c, _, _ in r.calls if "rev-parse" in c]
+    (rp,) = [c for c, _, _ in r.calls if "rev-parse" in c and c[-1].endswith("^{commit}")]
     assert rp[rp.index("rev-parse") + 1:rp.index("rev-parse") + 3] == ["--verify", "--end-of-options"] and rp[-1] == "weird^{commit}"
 
 
@@ -220,7 +224,7 @@ class SkipRunner(FakeRunner):
         super().__init__(**kw)
         self.expected, self.skipped = list(expected), list(skipped)
         n = len(self.skipped) if summary_skipped is None else summary_skipped
-        self.pytest_out = "\n".join([f"{i} SKIPPED (reason) [ 50%]" for i in self.skipped] + [f"=== 834 passed, {n} skipped in 250s ==="])
+        self.pytest_out = "\n".join([f"{i} SKIPPED (reason) [ 50%]" for i in self.skipped] + [f"=== {834 - n} passed, {n} skipped in 250s ==="])
 
     def __call__(self, cmd, *, cwd=None, env=None):
         if "clone" in cmd:

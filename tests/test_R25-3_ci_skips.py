@@ -104,8 +104,8 @@ def test_an_unchanged_allowance_list_says_so(env):
     assert "allowance list: 2 entries" in log(env) and "unchanged since the merge base" in log(env)
 
 
-def test_an_unavailable_merge_base_is_logged_not_fatal(env):
-    assert T.go(env, Runner(base_ok=False)) == 0
+def test_an_unavailable_merge_base_is_logged_and_now_fails_closed(env):          # R25-6: was 'not fatal'
+    assert T.go(env, Runner(base_ok=False)) == 1
     assert "merge base unavailable" in log(env)
 
 

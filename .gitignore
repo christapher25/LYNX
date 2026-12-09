@@ -8,11 +8,19 @@
 # --- secrets -----------------------------------------------------------------------------------
 .env
 .env.*
+*.env
 !.env.example
 *.pem
 *.key
-# API token material: the token-hash file named by API_TOKEN_HASHES_PATH and any plaintext token list (api/auth.py stores hashes only)
-*token_hashes*
+prod.env
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+credentials.json
+# API token material: the token-hash file named by API_TOKEN_HASHES_PATH is kept under data/ (any file whose name has token_hashes in it, at any depth
+# below data/), so a source or test file called token_hashes* elsewhere stays trackable. Plaintext token lists are ignored everywhere (api/auth.py stores hashes only).
+/data/**/*token_hashes*
 *tokens.json
 *.token
 
