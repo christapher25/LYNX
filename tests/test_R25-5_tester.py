@@ -109,19 +109,13 @@ def test_a_run_below_the_committed_minimum_fails(tmp_path):
     assert code == 1 and "collected 875 is below the committed minimum 900" in log
 
 
-def test_a_lowered_minimum_is_logged_but_does_not_fail_the_run_KNOWN_GAP(tmp_path):
-    """LOW. The minimum is read from the commit under test. Lowering it (here 875 to 100) is logged as 'minimum lowered from 875 to 100' next to
-    the base's value, but the run passes: a commit that removes tests and lowers the floor together passes its own check. The effective minimum
-    could be max(commit's, base's) with a deliberate `--allow-lower-minimum`."""
+def test_a_lowered_or_deleted_minimum_now_fails_R25_6(tmp_path):
+    """Was KNOWN_GAP (R25-5): a lowered minimum was only logged. R25-6: the effective minimum is max(commit, base), a lowering needs
+    --allow-lower-minimum, and a deleted file always fails."""
     code, log = _run(tmp_path, clone_min=100, base_min=875, name="a")
-    assert code == 0 and "minimum lowered from 875 to 100" in log
-
-
-def test_a_deleted_minimum_file_switches_the_floor_off_and_is_only_logged_KNOWN_GAP(tmp_path):
-    """LOW. With no ci_min_collected.txt in the commit the floor on the collected count is skipped (the passed and adds-up checks still run). The log
-    says 'minimum lowered from 875 to none'; the run passes."""
+    assert code == 1 and "minimum lowered from 875 to 100" in log and "without --allow-lower-minimum" in log
     code, log = _run(tmp_path, clone_min=None, base_min=875, name="b", passed="3 passed, 8 skipped", collected="11 tests collected in 1s")
-    assert code == 0 and "minimum lowered from 875 to none" in log and "minimum collected: none (base 875)" in log
+    assert code == 1 and "minimum lowered from 875 to none" in log and "was deleted" in log
 
 
 # ---------------------------------------------------------------------------------------------------------------- the base
