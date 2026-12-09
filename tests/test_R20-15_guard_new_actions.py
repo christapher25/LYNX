@@ -61,6 +61,8 @@ def _wrong_adj(g, sym, col="ADJ_CLOSE", rel=0.05):
 
 
 def _derived_allowed(rep, sym):
+    """Reproduced derived allowances of `sym`. In this world only features_fno's fut_oi moves with the share count (the delivery ratio is
+    scale-free over the history rows), so one line per symbol is expected."""
     return [l for l in rep.allowed if l.startswith((f"features_delivery:{sym}", f"features_fno:{sym}")) and "reproduced" in l]
 
 
@@ -89,7 +91,7 @@ def test_second_action_of_a_stock_whose_first_is_in_the_baseline_is_admitted_onc
     rep = baseline.verify()
     assert rep.failures == [], rep.failures
     assert rep.kinds["new-action adjusted"] >= 1
-    assert len(_derived_allowed(rep, "SPLT")) == 2, rep.allowed
+    assert any(l.startswith("features_fno:SPLT") for l in _derived_allowed(rep, "SPLT")), rep.allowed
     assert all("2026-10-23" in l and "2026-10-05" not in l for l in _derived_allowed(rep, "SPLT")), rep.allowed
 
 
@@ -133,7 +135,8 @@ def test_announced_action_on_its_ex_date_the_correct_change_is_admitted(baseline
     baseline.build(pd.bdate_range("2026-08-03", "2026-10-20"))
     rep = baseline.verify()
     assert rep.failures == [], rep.failures
-    assert rep.kinds["new-action adjusted"] >= 1 and len(_derived_allowed(rep, "BONS")) == 2
+    assert rep.kinds["new-action adjusted"] >= 1
+    assert any(l.startswith("features_fno:BONS") for l in _derived_allowed(rep, "BONS")), rep.allowed
 
 
 def test_announced_action_the_day_before_its_ex_date_admits_nothing(baseline):
@@ -212,7 +215,7 @@ def test_legacy_baseline_takes_B_from_a_matching_correction_file(baseline, monke
     _second_split(baseline)
     rep = baseline.verify()
     assert rep.failures == [], rep.failures
-    assert len(_derived_allowed(rep, "SPLT")) == 2
+    assert any(l.startswith("features_fno:SPLT") for l in _derived_allowed(rep, "SPLT")), rep.allowed
 
 
 def _one_closed_failure(rep):
@@ -243,7 +246,7 @@ def test_no_key_and_no_correction_file_fails_closed(baseline, monkeypatch, tmp_p
     assert any(f.startswith("adjusted:SPLT") for f in rep.failures), rep.failures
 
 
-@pytest.mark.parametrize("value", ["not a date", None, "2026-09-28", "2026-10-31"])
+@pytest.mark.parametrize("value", ["not a date", "2026-09-28", "2026-10-31"])
 def test_unreadable_or_inconsistent_B_fails_closed(baseline, value):
     """Unreadable, null, B < cutoff, B > L (L = 2026-10-30 here). Never a fallback to the cutoff."""
     index = _index(baseline)
@@ -310,3 +313,101 @@ def test_action_dated_on_or_before_B_published_after_the_snapshot_is_not_new(tmp
     rep = g.verify()
     assert any(f.startswith("adjusted:OTHR") for f in rep.failures), rep.failures
     assert _no_new_allowance(rep)
+
+
+# ---------------------------------------------------------------------------------------------------------------- item 4, LEAD's ruling
+# B or L unknown (no key and no matching file, null, no bhavcopy directory): the line only when some symbol has a usable-factor action
+# with ex_date > cutoff. A value present but wrong (unparseable, B < cutoff, B > L with both known): the line always.
+@pytest.fixture
+def plain(tmp_path):
+    """No symbol has a post-cutoff factor action."""
+    g = W.G(tmp_path)
+    g.build(W.ALL)
+    g.snapshot()
+    return g
+
+
+def _set_b(g, value=..., drop=False):
+    index = _index(g)
+    if drop:
+        index.pop("last_price_date")
+    else:
+        index["last_price_date"] = value
+    _write_index(g, index)
+
+
+def test_unknown_B_null_with_no_post_cutoff_action_passes(plain):
+    _set_b(plain, None)
+    rep = plain.verify()
+    assert rep.failures == [], rep.failures
+
+
+def test_unknown_B_no_key_no_file_with_no_post_cutoff_action_passes(plain, monkeypatch, tmp_path):
+    _set_b(plain, drop=True)
+    monkeypatch.setattr(hg, "BASELINE_CORRECTION", tmp_path / "absent.json")
+    assert plain.verify().failures == []
+
+
+def test_unknown_L_with_no_post_cutoff_action_passes(plain):
+    assert plain.verify(raw=False).failures == []
+
+
+def test_unknown_B_null_with_a_post_cutoff_action_fails_closed(baseline):
+    """baseline: SPLT's 2026-10-05 split and BONS's announced bonus are post-cutoff factor actions."""
+    _set_b(baseline, None)
+    _one_closed_failure(baseline.verify())
+
+
+@pytest.mark.parametrize("value", ["not a date", "2026-09-28", "2026-10-19"])
+def test_wrong_B_always_fails_even_with_no_post_cutoff_action(plain, value):
+    """Unparseable; B < cutoff; B > L (L = 2026-10-16 here: price files have disappeared)."""
+    _set_b(plain, value)
+    _one_closed_failure(plain.verify())
+
+
+def test_wrong_B_in_a_matching_correction_file_always_fails(plain, monkeypatch, tmp_path):
+    _legacy(plain, monkeypatch, tmp_path, last_price_date="2026-09-01")
+    _one_closed_failure(plain.verify())
+
+
+def test_unreadable_correction_file_always_fails(plain, monkeypatch, tmp_path):
+    path = _legacy(plain, monkeypatch, tmp_path)
+    path.write_text("{not json", encoding="utf-8")
+    _one_closed_failure(plain.verify())
+
+
+def test_correction_file_for_another_snapshot_is_unknown_not_wrong(plain, monkeypatch, tmp_path):
+    _legacy(plain, monkeypatch, tmp_path, created="2026-12-08T00:00:00+00:00")
+    assert plain.verify().failures == []
+
+
+def test_wrong_B_with_unknown_L_still_fails(plain):
+    _set_b(plain, "2026-09-28")
+    _one_closed_failure(plain.verify(raw=False))
+
+
+# ---------------------------------------------------------------------------------------------------------------- snapshot without a date
+def test_snapshot_without_a_bhavcopy_directory_writes_null(tmp_path):
+    g = W.G(tmp_path)
+    g.build(W.ALL)
+    hg.snapshot(W.CUTOFF, g.sources(raw=False))
+    assert "last_price_date" in _index(g) and _index(g)["last_price_date"] is None
+
+
+@pytest.mark.parametrize("how", ["empty", "missing", "no EQ rows"])
+def test_snapshot_with_a_bhavcopy_directory_giving_no_date_refuses_and_writes_nothing(tmp_path, how):
+    g = W.G(tmp_path)
+    g.build(W.ALL)
+    for f in g.bhav.glob("*"):
+        if how == "no EQ rows":
+            df = pd.read_parquet(f)
+            df[df["SERIES"] != "EQ"].to_parquet(f)
+        else:
+            f.unlink()
+    if how == "missing":
+        g.bhav.rmdir()
+    with pytest.raises(ValueError, match="last price date"):
+        hg.snapshot(W.CUTOFF, g.sources())
+    assert list(g.out.glob("*.json")) == []
+    assert hg.main(["snapshot", "--cutoff", W.CUTOFF], sources=g.sources()) == 1
+    assert list(g.out.glob("*.json")) == []
