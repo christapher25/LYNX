@@ -345,3 +345,110 @@ def test_XFAIL_R25_ROUND2_a_pip_failure_still_leaves_a_log_record(tmp_path):
             return super().__call__(cmd, cwd=cwd, env=env)
     assert _run(env, R()) == 1
     assert list(env["log_dir"].glob("*.txt"))
+
+
+# ================================================================================================================ round 3: the skip check
+LISTED = {"tests/invariants/test_a.py::test_one", "tests/invariants/test_a.py::test_two", "tests/invariants/test_b.py::test_three[1]"}
+
+
+def _skip_run(tmp_path, out, *, listed=LISTED, rc=0, name="r"):
+    from tests_helpers_r25 import ci_env
+    env = ci_env(tmp_path / name)
+    real = CI.expected_skips
+    CI.expected_skips = lambda clone: (set(listed), set())
+    try:
+        code = _run(env, D.FakeRunner(pytest_rc=rc, pytest_out=out, collect_out="867 tests collected in 2s"))
+    finally:
+        CI.expected_skips = real
+    return code, env
+
+
+def _lines(ids, status="SKIPPED", reason="(no data)"):
+    return "\n".join(f"{i} {status} {reason} [ 50%]" for i in sorted(ids))
+
+
+def test_a_run_whose_skips_are_exactly_the_listed_ones_passes_and_xfail_xpass_are_not_skips(tmp_path):
+    out = _lines(LISTED) + "\ntests/invariants/test_c.py::test_x XFAIL (known)\ntests/invariants/test_c.py::test_y XPASS\n=== 864 passed, 3 skipped, 1 xfailed, 1 xpassed in 20s ==="
+    code, _ = _skip_run(tmp_path, out)
+    assert code == 0
+
+
+def test_a_reason_that_contains_double_colon_and_the_word_skipped_does_not_hide_an_unlisted_skip(tmp_path):
+    out = (_lines(LISTED) + "\ntests/invariants/test_new.py::test_hidden SKIPPED (see tests/invariants/test_a.py::test_one SKIPPED here) [ 60%]"
+           "\n=== 863 passed, 4 skipped in 20s ===")
+    code, env = _skip_run(tmp_path, out)
+    assert code == 1 and "unexpected skip: tests/invariants/test_new.py::test_hidden" in next(env["log_dir"].glob("*.txt")).read_text(encoding="utf-8")
+
+
+def test_a_listed_id_quoted_inside_the_reason_of_a_listed_skip_is_not_counted_twice(tmp_path):
+    out = _lines(LISTED - {"tests/invariants/test_a.py::test_two"}) + (
+        "\ntests/invariants/test_a.py::test_two SKIPPED (copy of tests/invariants/test_a.py::test_one SKIPPED) [ 70%]\n=== 864 passed, 3 skipped in 20s ===")
+    assert _skip_run(tmp_path, out)[0] == 0
+
+
+def test_a_summary_with_skips_and_no_per_test_lines_fails_as_when_minus_v_is_cancelled_by_a_minus_q(tmp_path):
+    rs_only = "\n".join(f"SKIPPED [1] {i.split('::')[0]}:12: no data" for i in sorted(LISTED)) + "\n=== 864 passed, 3 skipped in 20s ==="
+    assert _skip_run(tmp_path, rs_only)[0] == 1
+
+
+def test_a_module_level_skip_has_no_double_colon_and_is_caught_by_the_count(tmp_path):
+    out = _lines(LISTED) + "\ntests/invariants/test_x.py SKIPPED (could not import 'yaml') [ 80%]\n=== 863 passed, 4 skipped in 20s ==="
+    code, env = _skip_run(tmp_path, out)
+    assert code == 1 and "not named by any line" in next(env["log_dir"].glob("*.txt")).read_text(encoding="utf-8")
+
+
+@pytest.mark.xfail(strict=True, reason="R25-1 round 3 TESTER finding (LOW): duplicates in the named lines hide unnamed skips")
+def test_XFAIL_R25_ROUND4_a_repeated_line_naming_a_listed_skip_does_not_hide_a_module_level_skip(tmp_path):
+    """The unnamed-skip count is `summary count - len(named lines)`, and `len` counts duplicates. One stray repeated line (a test that prints to
+    the real stdout, a rerun plugin, a retry) lets an unnamed module-level skip through. Fix: dedupe, and require the summary count to equal
+    the number of distinct named lines (or read `--junitxml`, where every skip is a structured testcase)."""
+    dup = "tests/invariants/test_a.py::test_one SKIPPED (stray) [ 90%]"
+    out = _lines(LISTED) + "\n" + dup + "\ntests/invariants/test_x.py SKIPPED (importorskip) [ 80%]\n=== 863 passed, 4 skipped in 20s ==="
+    assert _skip_run(tmp_path, out)[0] == 1
+
+
+@pytest.mark.xfail(strict=True, reason="R25-1 round 3 TESTER finding (INFO): the skipped count is read from the LAST '<n> skipped' anywhere in the output")
+def test_XFAIL_R25_ROUND4_a_clean_run_with_no_skips_is_not_failed_by_the_words_in_a_test_id_or_reason(tmp_path):
+    """With zero skips the final summary has no 'skipped', so the regex falls back to any earlier '<n> skipped' text, for example a
+    parametrize id or an xfail reason. A false FAIL (safe, but it will confuse): read the count from the final summary line only."""
+    out = "tests/invariants/test_c.py::test_x[3 skipped rows] PASSED [ 10%]\n=== 867 passed in 20s ==="
+    assert _skip_run(tmp_path, out, listed=set())[0] == 0
+
+
+def test_INFO_the_allowance_list_is_read_from_the_commit_under_test(tmp_path):
+    """INFO. `expected_skips(clone)` reads tests/invariants/ci_expected_skips.txt of the cloned commit, so a commit that adds its own skips to
+    the list passes its own check. Reviewing the list's diff is part of every merge; the script could print the list size (or compare it with
+    the base commit's) so that a growth is visible in the log."""
+    f = tmp_path / "tests" / "invariants"
+    f.mkdir(parents=True)
+    (f / "ci_expected_skips.txt").write_text("\n".join(f"tests/invariants/t.py::test_{i} | because" for i in range(500)) + "\nbad line without separator\n",
+                                             encoding="utf-8")
+    listed, may = CI.expected_skips(tmp_path)
+    assert len(listed) == 500 and not may                                    # no cap, and the malformed line is silently ignored
+
+
+def test_the_committed_skip_list_names_only_real_tests_that_exist_in_the_repository():
+    """A stale entry would silently widen the allowance: every non-docker id must be a test function that exists in the named file."""
+    import re as _re
+    listed, _ = CI.expected_skips(ROOT)
+    assert listed, "the list file is missing or empty"
+    for node in listed:
+        path, _, rest = node.partition("::")
+        name = _re.split(r"\[", rest)[0]
+        src = (ROOT / path).read_text(encoding="utf-8")
+        assert _re.search(rf"def {_re.escape(name)}\(", src), node
+
+
+def test_collect_only_with_collection_errors_fails_even_though_the_last_line_looks_normal(tmp_path):
+    """`pytest --collect-only -q` with an import error prints '875 tests collected, 1 error in 2.3s' and exits 2: only the exit code tells."""
+    from tests_helpers_r25 import ci_env
+    for rc in (1, 2, 4):
+        env = ci_env(tmp_path / str(rc))
+
+        class R(D.FakeRunner):
+            def __call__(self, cmd, *, cwd=None, env=None):
+                if "--collect-only" in cmd:
+                    self.calls.append((list(map(str, cmd)), cwd, env))
+                    return rc, "ERROR tests/invariants/test_x.py - ModuleNotFoundError\n875 tests collected, 1 error in 2.3s\n"
+                return super().__call__(cmd, cwd=cwd, env=env)
+        assert _run(env, R()) == 1, rc
