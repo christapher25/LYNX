@@ -87,6 +87,53 @@ def deadline_for(next_session) -> datetime:
     return datetime(d.year, d.month, d.day, DEADLINE_HOUR, 0, 0, tzinfo=IST)
 
 
+def load_holidays(path) -> tuple[set, set]:
+    """(holidays, special_sessions) of one year's committed list: {year, source, holidays: [dates], special_sessions: [dates]}. Refused when
+    the file is missing, malformed, its source is empty or still "TO FILL", or a date is not an ISO date inside its year."""
+    path = Path(path) if path is not None else None
+    if path is None or not path.is_file():
+        raise Refused(f"the NSE holiday list {path} is missing; commit it from the official circular first (nothing was written)")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        year = int(data["year"])
+        source = str(data["source"]).strip()
+        raw = {k: list(data[k]) for k in ("holidays", "special_sessions")}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"the NSE holiday list {path.name} is malformed ({exc!r})") from exc
+    if not source or source.upper() == "TO FILL":
+        raise Refused(f"the NSE holiday list {path.name} has source {source!r}: fill it from NSE's official circular first")
+    if path.stem != f"nse_holidays_{year}":
+        raise Refused(f"the NSE holiday list {path.name} states year {year}, which is not its file's year")
+    out = {}
+    for k, items in raw.items():
+        try:
+            days = {pd.Timestamp(str(x)).normalize() for x in items}
+        except (ValueError, TypeError) as exc:
+            raise Refused(f"the NSE holiday list {path.name}: {k} holds a bad date ({exc})") from exc
+        if any(d.year != year for d in days):
+            raise Refused(f"the NSE holiday list {path.name}: {k} holds a date outside {year}")
+        out[k] = days
+    return out["holidays"], out["special_sessions"]
+
+
+def extend_calendar(base, upto, path_for) -> pd.DatetimeIndex:
+    """The sessions of the data files (`base`, up to the newest file) plus, after it and through `upto`, every weekday that is not in that
+    year's holiday list, plus its special sessions. Every year the extension touches must have a usable list (Refused otherwise); when
+    `base` already reaches `upto` no list is read."""
+    base = pd.DatetimeIndex(base).sort_values()
+    upto = pd.Timestamp(upto).normalize()
+    start = base[-1] + pd.Timedelta(days=1)
+    if upto < start:
+        return base
+    days = []
+    for year in range(start.year, upto.year + 1):
+        holidays, special = load_holidays(path_for(year))
+        lo, hi = max(start, pd.Timestamp(year=year, month=1, day=1)), min(upto, pd.Timestamp(year=year, month=12, day=31))
+        weekdays = [d for d in pd.bdate_range(lo, hi) if d not in holidays]
+        days += weekdays + [d for d in special if lo <= d <= hi]
+    return base.append(pd.DatetimeIndex(sorted(set(days)))).sort_values().unique()
+
+
 def _week_key(d) -> tuple:
     iso = pd.Timestamp(d).isocalendar()
     return int(iso[0]), int(iso[1])
@@ -223,6 +270,7 @@ class ForwardLog:
         """Refuse (before anything is read or written) when the guard finds an unknown commit or dirty tracked code."""
         if self.guard is not None:
             self.guard.check()
+        self._settle()          # finish or set aside what a crash left pending, so no later read meets a missing file
 
     def _of(self, kind: str, week=None, horizon=None) -> list[dict]:
         return [b for b in self.blocks() if b["kind"] == kind and (week is None or b["week"] == _day(week))
@@ -242,6 +290,8 @@ class ForwardLog:
         today = pd.Timestamp(self.now().date())
         if d < today:
             raise Refused(f"go-live {d.date()} is before today ({today.date()}, IST); it is never backdated (nothing was written)")
+        if d > today + pd.Timedelta(days=60):
+            raise Refused(f"go-live {d.date()} is more than 60 days after today ({today.date()}, IST) (nothing was written)")
         if calendar is not None:
             cal = pd.DatetimeIndex(calendar)
             if len(cal) and d <= cal.max() and d not in cal:
@@ -721,13 +771,13 @@ def _refuse_inputs(X: pd.DataFrame, cols) -> None:
 
 def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Calibration) -> dict:
     """The weekly decision for decision date T (the last session of the week), on the published-by rule. `provider` supplies the data
-    side (sessions, last_price_date, inputs_fresh, universe_available, features(T, h), regime(T, h)); see scripts/run_forward_log.py for
+    side (sessions(upto), last_price_date, inputs_fresh, universe_available, features(T, h), regime(T, h)); see scripts/run_forward_log.py for
     the real one. Refuses (writing nothing) if the week is closed, the inputs are stale or empty, prices after T are on disk, the year's
     models or the calibration file fail their hashes, or the year's universe file is missing. After 09:00:00 IST of the next session the
     week is recorded as MISSED and LateRefused is raised."""
     log.require_clean()
     T = pd.Timestamp(T).normalize()
-    calendar = pd.DatetimeIndex(provider.sessions())
+    calendar = pd.DatetimeIndex(provider.sessions(upto=T + pd.Timedelta(days=14)))     # the files plus the holiday list; Refused if unusable
     if T not in calendar:
         raise Refused(f"{T.date()} is not a session in the calendar (nothing was written)")
     nxt = next_session_of(calendar, T)                     # a real session, never a guess; Refused when the calendar ends at T
