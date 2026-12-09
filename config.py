@@ -104,8 +104,18 @@ SIGNAL_SNAPSHOT_PATH = PROCESSED_DATA_DIR / "signal_snapshot" / "latest.json"
 
 
 def _api_token_hashes_path():
+    """The token-hash file. A path inside this repository must be under data/ (the only place .gitignore covers); anywhere outside the repository is fine.
+    The error names the variable, never the value."""
     raw = os.getenv("API_TOKEN_HASHES_PATH", "").strip()
-    return Path(raw) if raw else None
+    if not raw:
+        return None
+    path = Path(raw)
+    resolved = Path(os.path.normcase(str(path.resolve())))
+    root = Path(os.path.normcase(str(PROJECT_ROOT.resolve())))
+    if (resolved == root or root in resolved.parents) and (root / "data") != resolved and (root / "data") not in resolved.parents:
+        raise RuntimeError("API_TOKEN_HASHES_PATH points inside the repository but outside data/, where a token-hash file could be committed; "
+                           "put it under data/ or outside the repository")
+    return path
 
 
 def _api_allowed_origins() -> list[str]:
