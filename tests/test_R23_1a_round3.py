@@ -218,3 +218,44 @@ def test_a_costly_but_in_old_range_p_is_refused_before_any_derivation():
     with pytest.raises(crypto.KeyCustodyError):
         crypto.restore_master_key(_blob(p=4, n=2 ** 18), PW)                            # would take seconds and 1 GiB if it were derived
     assert time.time() - t0 < 0.5
+
+
+# ---------------------------------------------------------------------------------------------------------------- LEAD's INFOs after the security review
+def test_loguru_still_has_the_core_patcher_attribute_that_the_install_guard_reads():
+    assert hasattr(logger._core, "patcher")
+
+
+def test_install_fails_loudly_if_loguru_no_longer_has_a_core_patcher_attribute(monkeypatch):
+    class Core:
+        pass
+
+    class FakeLogger:
+        _core = Core()
+
+        def configure(self, **kw):
+            raise AssertionError("must not configure when the guard cannot be read")
+    monkeypatch.setattr(scrubber, "logger", FakeLogger())
+    with pytest.raises(RuntimeError, match="patcher"):
+        scrubber.install()
+
+
+def test_key_recovery_says_to_run_status_after_restore_store():
+    text = (ROOT / "docs" / "security" / "KEY_RECOVERY.md").read_text(encoding="utf-8")
+    after = text.split("restore-store", 1)[1]
+    assert "status" in after and "opens" in after
+
+
+def test_a_stored_value_with_changed_spare_base64_bits_is_refused_not_decrypted(tmp_path):
+    """The unpadded base64url form has spare bits in its last character; changing only those decodes to the same bytes, so a flipped bit used to
+    decrypt (found as a rare failure of the tester's every-byte test). Only the canonical encoding is accepted."""
+    v = crypto.Vault.create(tmp_path / "ks.json", bytes(32))
+    for i in range(200):
+        stored = v.encrypt("email", f"user{i}@example.com")
+        head, last = stored[:-1], stored[-1]
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        for c in alphabet:
+            if c != last and crypto._unb64(head + c) == crypto._unb64(stored):      # same bytes, different text
+                with pytest.raises(crypto.DecryptionError):
+                    v.decrypt("email", head + c)
+                return
+    pytest.fail("no spare-bit variant found in 200 values (the ciphertext length leaves no spare bits?)")

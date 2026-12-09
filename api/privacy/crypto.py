@@ -247,6 +247,8 @@ class Vault:
             raise DecryptionError(f"key {kid} is unknown or retired")
         try:
             _, _, nonce, ct = stored.split(".")
+            if _b64(_unb64(nonce)) != nonce or _b64(_unb64(ct)) != ct:          # a non-canonical encoding (spare trailing bits changed) is not the stored value
+                raise ValueError("not the canonical encoding")
             return AESGCM(key).decrypt(_unb64(nonce), _unb64(ct), self._aad(field, kid)).decode("utf-8")
         except (InvalidTag, ValueError) as exc:
             raise DecryptionError("the value is tampered or belongs to another field") from exc

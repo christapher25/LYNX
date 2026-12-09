@@ -78,7 +78,9 @@ def _patch(record) -> None:
 
 def install() -> None:
     """Install for every sink (existing and later ones). Refuses when another patcher is already configured (it would be replaced, silently)."""
-    current = getattr(logger._core, "patcher", None)
+    if not hasattr(logger._core, "patcher"):
+        raise RuntimeError("this loguru has no core patcher attribute: the scrubber cannot check for another patcher; update api/privacy/scrubber.py")
+    current = logger._core.patcher
     if current is not None and current is not _patch:
         raise RuntimeError("a loguru patcher is already configured; the scrubber will not replace it")
     logger.configure(patcher=_patch)

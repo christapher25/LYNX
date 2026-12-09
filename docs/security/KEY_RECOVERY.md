@@ -54,3 +54,6 @@ after it: it fails with "key kN is unknown or retired". So **back up the store a
 Both refuse a path inside any git checkout and never overwrite a file. The drill: back up the master key and the store, rotate, back up the store
 again, delete the live master key and store, restore both from the newest backups, read every value, retire the old key
 (`test_the_full_drill_with_a_store_backup_after_rotation`).
+
+After `restore-store`, run `python -m api.privacy status`: it proves the restored copy opens with the live master key and lists the key ids. A copy
+from before the last rotation lacks the newest key id; restore a newer backup before reading anything.

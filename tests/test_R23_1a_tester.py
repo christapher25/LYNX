@@ -131,18 +131,17 @@ def test_a_key_store_with_the_metadata_edited_to_hide_a_key_still_opens_only_wit
     assert reopened.key_ids() == ["k2"]
 
 
-def test_KNOWN_GAP_an_active_key_id_that_names_no_key_is_accepted_on_open_and_fails_later(vault):
+def test_an_active_key_id_that_names_no_key_is_refused_on_open(vault):                 # round 3: was KNOWN_GAP (accepted on open)
     """LOW. `active` and `highest` are plain JSON, not covered by the wraps. `active` naming no key opens fine, and the first encrypt raises a raw
     KeyError instead of a custody error. (Needs write access to the key store; fails closed.)"""
     doc = _doc(vault)
     doc["active"] = "k9"
     vault.path.write_text(json.dumps(doc), encoding="utf-8")
-    reopened = Vault.open(vault.path, vault.master_key)
-    with pytest.raises(KeyError):
-        reopened.encrypt("email", "x@example.com")
+    with pytest.raises(KeyCustodyError):
+        Vault.open(vault.path, vault.master_key)
 
 
-def test_KNOWN_GAP_a_lowered_highest_makes_the_next_key_version_overwrite_an_existing_key(vault):
+def test_a_lowered_highest_never_makes_the_next_key_version_overwrite_an_existing_key(vault):          # round 3: was KNOWN_GAP
     """LOW. `new_key_version` does not check that the new id is free: with `highest` edited down (or lost), it silently replaces an existing data
     key, and every value under that key becomes unreadable for good. Fix: refuse when the id exists (and bound `highest` by the keys present)."""
     vault.new_key_version()                                                         # k2 active
@@ -152,9 +151,9 @@ def test_KNOWN_GAP_a_lowered_highest_makes_the_next_key_version_overwrite_an_exi
     vault.path.write_text(json.dumps(doc), encoding="utf-8")
     reopened = Vault.open(vault.path, vault.master_key)
     assert reopened._highest == 1
-    reopened.new_key_version()                                                      # creates "k2" again: a NEW random key
-    with pytest.raises(DecryptionError):
-        reopened.decrypt("email", stored_k2)
+    with pytest.raises(KeyCustodyError):
+        reopened.new_key_version()                                                  # would have created "k2" again: refused
+    assert reopened.decrypt("email", stored_k2) == "keep@example.com"
 
 
 def test_a_retired_key_id_is_never_reused_and_values_under_it_are_refused(vault):
@@ -198,7 +197,7 @@ def test_a_key_store_or_master_key_inside_the_repository_is_refused_everywhere(t
     assert not inside.parent.exists()
 
 
-def test_KNOWN_GAP_a_key_store_in_another_checkout_of_the_same_repository_passes_the_inside_repo_check(tmp_path, monkeypatch):
+def test_a_key_store_in_another_checkout_of_the_same_repository_is_inside_a_checkout(tmp_path, monkeypatch):          # round 3: was KNOWN_GAP
     """LOW. `_inside_repo` compares with the folder of THIS checkout (`parents[2]` of crypto.py). A second worktree or clone of the same repository
     (the owner has several) is 'outside', so a key store put in the main checkout, next to the sources git can see, is accepted."""
     def git(cwd, *args):
@@ -215,7 +214,7 @@ def test_KNOWN_GAP_a_key_store_in_another_checkout_of_the_same_repository_passes
     git(main, "worktree", "add", "-q", str(wt))
     monkeypatch.setattr(crypto, "REPO_ROOT", wt)
     assert crypto._inside_repo(wt / "keys.json") is True
-    assert crypto._inside_repo(main / "keys.json") is False                         # the same repository, another working copy
+    assert crypto._inside_repo(main / "keys.json") is True                          # any parent with .git counts: the same repository, another copy
 
 
 def test_the_master_key_file_is_never_overwritten_and_a_bad_key_is_refused(tmp_path):
@@ -276,8 +275,8 @@ def fast_scrypt(monkeypatch):
 def test_restore_accepts_only_the_declared_range_before_deriving(fast_scrypt):
     key = crypto.generate_master_key()
     blob = json.loads(crypto.backup_master_key(key, PASS))
-    for n, r, p, ok in ((2 ** 17, 8, 1, True), (2 ** 20, 8, 4, True), (2 ** 21, 8, 1, False), (2 ** 16, 8, 1, False), (2 ** 17, 1, 1, False),
-                        (2 ** 17, 8, 0, False), (2 ** 17, 8, 5, False), (2 ** 17 + 1, 8, 1, False), (-1, 8, 1, False), (0, 8, 1, False)):
+    for n, r, p, ok in ((2 ** 17, 8, 1, True), (2 ** 18, 8, 1, True), (2 ** 20, 8, 4, False), (2 ** 19, 8, 1, False), (2 ** 17, 8, 2, False), (2 ** 21, 8, 1, False), (2 ** 16, 8, 1, False), (2 ** 17, 1, 1, False),
+                        (2 ** 17, 8, 0, False), (2 ** 17, 8, 4, False), (2 ** 17, 8, 5, False), (2 ** 17 + 1, 8, 1, False), (-1, 8, 1, False), (0, 8, 1, False)):
         fast_scrypt.calls.clear()
         d = {**blob, "n": n, "r": r, "p": p}
         if ok and (n, r, p) == (2 ** 17, 8, 1):
@@ -293,7 +292,7 @@ def test_restore_accepts_only_the_declared_range_before_deriving(fast_scrypt):
             assert fast_scrypt.calls == [] or (n, r, p) not in fast_scrypt.calls or n == 2 ** 17 + 1
 
 
-def test_KNOWN_GAP_restore_accepts_a_cost_of_one_gibibyte_and_four_times_the_time(fast_scrypt):
+def test_restore_refuses_a_cost_of_one_gibibyte_and_four_times_the_time_before_deriving(fast_scrypt):          # round 3: was KNOWN_GAP
     """LOW. The upper bound n = 2**20 with r = 8 needs 128 * n * r = 1 GiB of memory, and p = 4 multiplies the time: 'a hostile file cannot
     exhaust memory' holds only on a machine with more than a gibibyte free (this laptop often has 2). 2**18 (256 MiB) would still be twice the
     minimum."""
@@ -302,7 +301,7 @@ def test_KNOWN_GAP_restore_accepts_a_cost_of_one_gibibyte_and_four_times_the_tim
     fast_scrypt.calls.clear()
     with pytest.raises(KeyCustodyError):
         crypto.restore_master_key(json.dumps(blob).encode(), PASS)
-    assert fast_scrypt.calls == [(2 ** 20, 8, 4)]                                    # it got as far as deriving at that cost
+    assert fast_scrypt.calls == []                                                    # refused before any derivation
     assert 128 * 2 ** 20 * 8 == 2 ** 30
 
 
@@ -314,10 +313,10 @@ def test_a_damaged_backup_is_a_custody_error_never_another_exception(fast_scrypt
         crypto.restore_master_key(blob, PASS)
 
 
-def test_KNOWN_GAP_a_backup_with_an_infinite_cost_raises_overflow_error_not_a_custody_error(fast_scrypt):
+def test_a_backup_with_an_infinite_cost_raises_a_custody_error(fast_scrypt):                   # round 3: was KNOWN_GAP (OverflowError)
     """LOW. `json.loads` accepts 1e400 as infinity and `int(inf)` raises OverflowError, which `restore_master_key` does not catch (it catches
     ValueError, KeyError and TypeError). Nothing is derived and nothing leaks, but the caller gets a raw exception instead of KeyCustodyError."""
-    with pytest.raises(OverflowError):
+    with pytest.raises(KeyCustodyError):
         crypto.restore_master_key(b'{"n": 1e400, "r": 8, "p": 1}', PASS)
 
 
@@ -356,7 +355,7 @@ def test_the_backup_holds_no_plaintext_key_and_uses_a_fresh_salt_and_nonce_each_
     assert da["salt"] != db["salt"] and da["nonce"] != db["nonce"]
 
 
-def test_KNOWN_GAP_the_same_passphrase_typed_in_another_unicode_form_does_not_restore(fast_scrypt):
+def test_the_same_passphrase_typed_in_another_unicode_form_restores(fast_scrypt):                # round 3: was KNOWN_GAP (NFC for both sides)
     """INFO. The passphrase is used as raw UTF-8. A passphrase with an accented letter typed on another system or keyboard (NFC on one, NFD on the
     other) gives a different key, so a recovery on a fresh machine can fail for a passphrase the owner types correctly. NFKC-normalising both
     sides fixes new backups (old ones would need a fallback), or the doc can say 'use ASCII only'."""
@@ -366,8 +365,7 @@ def test_KNOWN_GAP_the_same_passphrase_typed_in_another_unicode_form_does_not_re
     assert nfc != nfd
     blob = crypto.backup_master_key(key, nfc)
     assert crypto.restore_master_key(blob, nfc) == key
-    with pytest.raises(KeyCustodyError):
-        crypto.restore_master_key(blob, nfd)
+    assert crypto.restore_master_key(blob, nfd) == key
 
 
 def test_a_real_cost_backup_round_trips_and_is_what_the_cli_default_makes():
@@ -396,7 +394,7 @@ def test_INFO_the_blind_index_only_trims_and_lowercases_so_unicode_variants_do_n
     differently from the plain ASCII address, so the same mailbox typed differently can be two accounts."""
     base = vault.blind_index("a@example.com")
     assert vault.blind_index("ａ@example.com") != base
-    assert vault.blind_index("é@example.com") != vault.blind_index(unicodedata.normalize("NFD", "é@example.com"))
+    assert vault.blind_index("é@example.com") == vault.blind_index(unicodedata.normalize("NFD", "é@example.com"))          # round 3: NFC first
     assert vault.blind_index("A@EXAMPLE.COM") == base
 
 
@@ -409,7 +407,7 @@ def sink():
     scrubber.install()
     yield buf
     logger.remove(hid)
-    logger.configure(patcher=lambda record: None)
+    logger._core.patcher = None                                                      # round 3: install() refuses a foreign patcher, so reset to none
     logger.add(lambda m: None)
 
 
@@ -457,24 +455,23 @@ def test_a_sink_added_after_install_and_a_json_sink_are_both_covered(sink):
     ("bob%40example.com", "bob%40example.com"), ("user@münchen.de", "user@münchen.de"), ("josé@example.com", "josé@example.com"),
     ('"john doe"@example.com', "john doe"), ("alice&#64;example.com", "alice&#64;example.com"),
 ])
-def test_KNOWN_GAP_email_shapes_the_scrubber_misses(sink, text, secret):
+def test_email_shapes_that_used_to_slip_through_are_now_redacted(sink, text, secret):                      # round 3: was KNOWN_GAP
     """MEDIUM for the first (a URL-encoded address in a logged query string: access logs and redirect URLs carry exactly this) and LOW for the
     rest: the email pattern is ASCII-only, needs a literal '@', and has no quoted local part. Fix: also match `%40` / `&#64;`, use \\w for the
     local part and the domain."""
     logger.info(text)
-    assert secret in sink.getvalue()
+    assert secret not in sink.getvalue() and "REDACTED" in sink.getvalue()
 
 
-def test_KNOWN_GAP_an_unquoted_device_label_with_spaces_is_only_redacted_up_to_its_first_space(sink):
+def test_an_unquoted_device_label_with_spaces_is_redacted_to_the_end_of_the_value(sink):                  # round 3: was KNOWN_GAP
     """LOW-MEDIUM. `device_label=Alice's iPhone 15 Pro` becomes `device_label=[REDACTED] iPhone 15 Pro`: the rest of the label (the part that
     names the device, and often the person) is logged. Values with spaces are only handled when quoted."""
     logger.info("registered device_label=Alice's iPhone 15 Pro today")
-    assert "iPhone 15 Pro" in sink.getvalue() and "Alice's" not in sink.getvalue()
+    assert "iPhone 15 Pro" not in sink.getvalue() and "Alice's" not in sink.getvalue()
 
 
 @pytest.mark.parametrize("text,secret", [
-    ("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "eyJhbGciOiJIUzI1NiJ9"),
-    ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="), ("password=hunter2", "hunter2"), ("token=abcdef123456", "abcdef123456"),
+    ("token=abcdef123456", "abcdef123456"),                                          # `token=` was not on LEAD's round-3 list (password / passwd / secret)
     ("call +1-415-555-2671", "415-555-2671"), ("(415) 555-2671", "555-2671"), ("+44 20 7946 0958", "7946 0958"),
 ])
 def test_KNOWN_GAP_secret_and_phone_shapes_outside_the_spec_list_are_not_scrubbed(sink, text, secret):
@@ -485,7 +482,16 @@ def test_KNOWN_GAP_secret_and_phone_shapes_outside_the_spec_list_are_not_scrubbe
     assert secret in sink.getvalue()
 
 
-def test_KNOWN_GAP_objects_sets_and_exceptions_bound_in_extra_are_not_scrubbed(sink):
+@pytest.mark.parametrize("text,secret", [
+    ("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U", "eyJhbGciOiJIUzI1NiJ9"),
+    ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "dXNlcjpwYXNzd29yZA=="), ("password=hunter2", "hunter2"),
+])
+def test_jwts_basic_credentials_and_password_pairs_are_now_redacted(sink, text, secret):          # round 3: these cases were KNOWN_GAP
+    logger.info(text)
+    assert secret not in sink.getvalue()
+
+
+def test_objects_sets_and_exceptions_bound_in_extra_are_now_scrubbed(sink):                    # round 3: was KNOWN_GAP
     """LOW. `_scrub_value` handles str, dict, list and tuple only: a set, a custom object with a repr, a pydantic model or an exception bound as
     extra reaches every sink unscrubbed."""
     class User:
@@ -493,7 +499,7 @@ def test_KNOWN_GAP_objects_sets_and_exceptions_bound_in_extra_are_not_scrubbed(s
             return "User(email='obj@example.com')"
     logger.bind(obj=User(), s={"set@example.com"}, exc=ValueError("exc@example.com")).info("x")
     out = sink.getvalue()
-    assert "obj@example.com" in out and "set@example.com" in out and "exc@example.com" in out
+    assert "obj@example.com" not in out and "set@example.com" not in out and "exc@example.com" not in out
 
 
 def test_INFO_a_later_logger_configure_with_another_patcher_silently_switches_the_scrubber_off(sink):
