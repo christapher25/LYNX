@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import sys
 import threading
@@ -23,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from loguru import logger
 
@@ -125,12 +127,22 @@ class StepResult:
     seconds: float
     peak_rss_mb: float
     tail: str
+    peak_wset_mb: float = float("nan")      # the OS's own peak working set (Windows), beside the sampler's value
 
 
 def _rss_mb() -> float:
     try:
         import psutil
         return psutil.Process().memory_info().rss / 2 ** 20
+    except Exception:
+        return float("nan")
+
+
+def _peak_wset_mb() -> float:
+    """psutil's peak_wset of this process in MB (Windows: the true peak); nan where the field does not exist."""
+    try:
+        import psutil
+        return psutil.Process().memory_info().peak_wset / 2 ** 20
     except Exception:
         return float("nan")
 
@@ -161,7 +173,7 @@ def run_step(name: str, argv: list, clock, provider) -> StepResult:
         th.join()
     peak[0] = max([peak[0], _rss_mb()], key=lambda v: -1 if v != v else v)
     tail = "\n".join(out.getvalue().strip().splitlines()[-12:])
-    res = StepResult(name, argv, int(code), time.time() - t0, peak[0], tail)
+    res = StepResult(name, argv, int(code), time.time() - t0, peak[0], tail, _peak_wset_mb())
     logger.info("rehearsal step {}: exit {} in {:.1f}s, peak RSS {:.0f} MB", name, res.code, res.seconds, res.peak_rss_mb)
     return res
 
@@ -222,15 +234,22 @@ def week_section(sub: Path, weeks, provider, m4_rows) -> list[str]:
 def write_report(sub: Path, header: dict, results: list[StepResult], stopped: str | None, weeks, provider, m4_rows, extra: list[str]) -> Path:
     L = ["# Forward-log rehearsal report", "", f"Folder: `{sub}`", f"Started: {header['started']}", f"Weeks: " + ", ".join(
         str(w[0].date()) for w in weeks), f"Go-live (rehearsal clock): {header.get('go_live')}", f"Holiday crossed: {header.get('holiday')}", "",
-         "## Steps", "", "| # | step | exit | wall s | peak RSS MB |", "|---|---|---|---|---|"]
+         "## Steps", "", "| # | step | exit | wall s | peak RSS MB (sampled) | peak working set MB (OS) |", "|---|---|---|---|---|---|"]
     for i, r in enumerate(results, 1):
-        L.append(f"| {i} | {r.name} | {r.code} | {r.seconds:.1f} | {r.peak_rss_mb:.0f} |")
+        L.append(f"| {i} | {r.name} | {r.code} | {r.seconds:.1f} | {r.peak_rss_mb:.0f} | "
+                 + (f"{r.peak_wset_mb:.0f}" if r.peak_wset_mb == r.peak_wset_mb else "n/a") + " |")
     L.append("")
-    L.append(f"**STOPPED at step {len(results)} ({stopped}): later steps did not run.**" if stopped else "All steps ran and exited 0.")
+    if stopped and stopped.startswith("INTERRUPTED"):
+        L.append(f"**{stopped}: the steps above ran before it; later steps did not run.**")
+    else:
+        L.append(f"**STOPPED at step {len(results)} ({stopped}): later steps did not run.**" if stopped else "All steps ran and exited 0.")
     L.append("")
     for r in results:
         L += [f"### {r.name}", "```", " ".join(map(str, r.argv)), "```", "```", r.tail or "(no output)", "```", ""]
-    L += week_section(sub, weeks, provider, m4_rows)
+    try:
+        L += week_section(sub, weeks, provider, m4_rows)
+    except Exception as exc:                                              # a damaged chain must not cost the report
+        L += ["## Decided weeks", "", f"could not be read: {type(exc).__name__}: {exc}", ""]
     L += extra
     path = sub / "rehearsal_report.md"
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
@@ -245,7 +264,68 @@ def _model_hash(sub: Path, name="models", year=2027):
         return None
 
 
-def rehearse(sub: Path, *, provider, weeks, crosses: bool, go_live, args, m4_rows=m4_scored_rows, started: str = "") -> int:
+PROBE_ROWS = 200
+
+
+def probe_matrix(panel: pd.DataFrame, cols, n: int = PROBE_ROWS) -> tuple[np.ndarray, str]:
+    """(float64 matrix, description): the first n rows of the training panel ordered by (decision_date, symbol), columns `cols` in that order."""
+    d = panel.sort_values(["decision_date", "symbol"], kind="mergesort").head(n)
+    return d[list(cols)].to_numpy("float64"), f"first {len(d)} rows of the training panel ordered by (decision_date, symbol)"
+
+
+def _default_probe(year: int):
+    _, panel, cols = rfl.m4_training(year)
+    return probe_matrix(panel, cols)
+
+
+def prediction_fingerprint(models_root, year: int, X, loader=None):
+    """(sha256 hex, [prediction arrays]) of every saved model of the year in (horizon, run, seed) order on the probe matrix X. The hash is over the
+    float64 bytes of the predictions, nothing rounded. File bytes are not used: CatBoost writes a timestamp and a random model_guid into each file."""
+    store = fl.ModelStore(Path(models_root), loader=loader)
+    preds = []
+    for h in fl.HORIZONS:
+        for r in fl.RUNS:
+            for m in store.load(year, h, r):
+                preds.append(np.asarray(m.predict(X), dtype="float64"))
+    return hashlib.sha256(b"".join(p.tobytes() for p in preds)).hexdigest(), preds
+
+
+def compare_predictions(a: list, b: list) -> tuple[float, bool]:
+    """(max |difference|, identical) over two equally ordered lists of prediction arrays."""
+    if len(a) != len(b):
+        return float("inf"), False
+    diff = max((float(np.max(np.abs(x - y))) if len(x) else 0.0 for x, y in zip(a, b)), default=0.0)
+    return diff, all(np.array_equal(x, y) for x, y in zip(a, b))
+
+
+def _determinism_lines(sub: Path, args, probe_factory, model_loader) -> list[str]:
+    out = ["## Models", "", f"{args.model_year} integrity hash (SHA-256 of the manifest of file hashes; it differs between fits of the same data because "
+           f"CatBoost writes a timestamp and a random model_guid into each file): {_model_hash(sub, year=args.model_year) or 'not written'}"]
+    if not fl.ModelStore(sub / "models").exists(args.model_year):
+        out.append("Prediction fingerprint: not computed (no models were written).")
+        if not args.check_determinism:
+            out.append("Determinism: not tested in this run.")
+        return out
+    try:
+        X, note = (probe_factory or _default_probe)(args.model_year)
+        fa, pa = prediction_fingerprint(sub / "models", args.model_year, X, loader=model_loader)
+        out += [f"Probe matrix: {note}", f"Prediction fingerprint (SHA-256 of the float64 predictions of every h, run and seed, in that order): {fa}"]
+        if args.check_determinism:
+            if not fl.ModelStore(sub / "models_b").exists(args.model_year):
+                out.append("Second fit: not written; determinism not decided.")
+            else:
+                fb, pb = prediction_fingerprint(sub / "models_b", args.model_year, X, loader=model_loader)
+                diff, same = compare_predictions(pa, pb)
+                out.append(f"Second fit fingerprint: {fb}; max |diff|: {diff!r}; identical: {'YES' if same else 'NO'}")
+        else:
+            out.append("Determinism: not tested in this run (use --check-determinism, or compare the fingerprint with the real fit at the same commit).")
+    except Exception as exc:
+        out.append(f"Prediction check failed: {type(exc).__name__}: {exc}")
+    return out
+
+
+def rehearse(sub: Path, *, provider, weeks, crosses: bool, go_live, args, m4_rows=m4_scored_rows, started: str = "", probe_factory=None,
+             model_loader=None) -> int:
     root = ["--root", str(sub)]
     cal_args = ["--from", args.calibration_from, "--to", args.calibration_to, "--model-year", str(args.model_year)]
     steps = [("fit-models", [*root, "fit-models", "--year", str(args.model_year)], None)]
@@ -262,18 +342,18 @@ def rehearse(sub: Path, *, provider, weeks, crosses: bool, go_live, args, m4_row
                   holiday=("; ".join(f"after {w[0].date()}: {', '.join(str(d.date()) for d in w[2])}" for w in weeks if w[2]) if crosses
                            else "NONE of the chosen weeks crosses a holiday (the requirement is not met)"))
     results, stopped = [], None
-    for name, argv, clock in steps:
-        res = run_step(name, argv, clock, provider)
-        results.append(res)
-        if res.code != 0:
-            stopped = f"{name}: exit code {res.code}"
-            break
-    extra = ["## Models", "", f"2027 model hash: {_model_hash(sub) or 'not written'}"]
-    if args.check_determinism:
-        a, b = _model_hash(sub), _model_hash(sub, "models_b")
-        extra.append(f"Second fit hash: {b or 'not written'}; deterministic: {'YES' if a and a == b else 'NO or not tested to the end'}")
-    else:
-        extra.append("Determinism: not tested in this run (use --check-determinism, or compare this hash with the real fit at the same commit).")
+    try:
+        for name, argv, clock in steps:
+            res = run_step(name, argv, clock, provider)
+            results.append(res)
+            if res.code != 0:
+                stopped = f"{name}: exit code {res.code}"
+                break
+    except BaseException as exc:                                        # Ctrl-C and the like: the report of what ran, then the interrupt again
+        write_report(sub, header, results, f"INTERRUPTED at step {len(results) + 1} ({name}: {type(exc).__name__})", weeks, provider, m4_rows,
+                     ["## Models", "", "not examined (the run was interrupted)."])
+        raise
+    extra = _determinism_lines(sub, args, probe_factory, model_loader)
     extra += ["", "The provider's caches are in `work/` of this folder; fit-models may keep M4's own content-keyed caches under the M4 and M1B folders."]
     path = write_report(sub, header, results, stopped, weeks, provider, m4_rows, extra)
     print(f"report: {path}")
@@ -289,11 +369,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--calibration-from", default="2026-01-02")
     p.add_argument("--calibration-to", default="2026-01-30")
     p.add_argument("--model-year", type=int, default=2027)
-    p.add_argument("--check-determinism", action="store_true", help="fit the models a second time into models_b and compare the hashes")
+    p.add_argument("--check-determinism", action="store_true", help="fit the models a second time into models_b and compare the PREDICTIONS of every saved model on a fixed probe matrix")
     return p
 
 
-def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=m4_scored_rows) -> int:
+def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=m4_scored_rows, probe_factory=None, model_loader=None) -> int:
     args = _parser().parse_args(argv)
     now = now or datetime.now()
     base = Path(args.out_base) if args.out_base else config.FORWARD_LOG_REHEARSAL_DIR
@@ -311,7 +391,7 @@ def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     return rehearse(sub, provider=provider, weeks=weeks, crosses=crosses, go_live=live, args=args, m4_rows=m4_rows,
-                    started=now.isoformat(timespec="seconds"))
+                    started=now.isoformat(timespec="seconds"), probe_factory=probe_factory, model_loader=model_loader)
 
 
 if __name__ == "__main__":

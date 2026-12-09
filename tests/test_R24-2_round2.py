@@ -56,7 +56,7 @@ def write_models(root, year=2027, coef=2.0, nudge=0.0):
     for h in fl.HORIZONS:
         for r in fl.RUNS:
             for s in fl.seeds(r):
-                (d / f"h{h}_r{r}_s{s}.model").write_text(f"{coef + (nudge if (h, r, s) == (fl.HORIZONS[-1], fl.RUNS[-1], fl.seeds(fl.RUNS[-1])[-1]) else 0.0)!r}|guid-{np.random.rand()}")
+                (d / f"h{h}_r{r}_s{s}.model").write_text(f"{float(coef + (nudge if (h, r, s) == (fl.HORIZONS[-1], fl.RUNS[-1], fl.seeds(fl.RUNS[-1])[-1]) else 0.0))!r}|guid-{np.random.rand()}")
 
 
 class Writer(D.Recorder):
