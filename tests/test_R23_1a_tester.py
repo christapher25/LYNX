@@ -514,3 +514,18 @@ def test_the_scrubber_never_raises_on_odd_messages(sink):
     for msg in ("", "\x00\x01", "é" * 10_000, "{}", "%s %d", "<red>tag</red>", "a@" * 5000, "4" * 5000, "+" * 5000):
         logger.opt(raw=False).info("{}", msg)
     assert "[REDACTED]" in sink.getvalue() or sink.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 3: cost of the scrubber
+@pytest.mark.xfail(strict=True, reason="R23-1a round 3 TESTER finding (MEDIUM): the scrubber's regexes are quadratic on long strings")
+@pytest.mark.parametrize("text", ["a" * 20_000 + "@", "%40" * 8_000, "4" * 20_000, "@" + "a." * 8_000])
+def test_XFAIL_R23_ROUND4_scrubbing_a_long_message_takes_a_bounded_time(text):
+    """MEDIUM. The email, URL-encoded-email and digit patterns rescan from every start position: 20 000 characters take 2 to 6 seconds, 50 000
+    take about 14 s and 100 000 digits take over a minute (round 2 was already quadratic, about 8 times faster). The scrubber runs inside the
+    logging patcher on every record, so one logged request body or URL of that size stalls the thread (a denial of service on attacker-controlled
+    text). Fix: scrub only the first N characters of a message or field (for example 8 000) and replace the rest with a marker, and/or bound the
+    quantifiers and anchor the patterns."""
+    import time
+    t = time.perf_counter()
+    scrubber.scrub(text)
+    assert time.perf_counter() - t < 0.5
