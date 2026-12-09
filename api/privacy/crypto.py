@@ -9,6 +9,7 @@ The backup of the master key is passphrase-encrypted (scrypt, then AES-256-GCM) 
 from __future__ import annotations
 
 import base64
+import unicodedata
 import hashlib
 import hmac
 import json
@@ -23,7 +24,7 @@ from api.privacy.register import PERSONAL_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 17, 8, 1                  # OWASP scrypt minimum (128 MiB)
-MAX_SCRYPT_N, MAX_SCRYPT_P = 2 ** 20, 4                         # what restore accepts from a backup file (a hostile file cannot exhaust memory)
+MAX_SCRYPT_N, MAX_SCRYPT_P = 2 ** 18, 1                         # what restore accepts from a backup file (a hostile file cannot exhaust memory)
 MIN_PASSPHRASE = 12
 # The steps docs/security/KEY_RECOVERY.md must name (a test checks each appears there).
 RECOVERY_STEPS = ("python -m api.privacy init", "python -m api.privacy backup", "python -m api.privacy restore", "python -m api.privacy status",
@@ -59,17 +60,20 @@ def generate_master_key() -> bytes:
 
 
 def normalise_email(email: str) -> str:
-    """Trim and lowercase the whole address (DATA-4)."""
-    return email.strip().lower()
+    """NFC-normalise, trim and lowercase the whole address (DATA-4), so two spellings of one character give one blind index."""
+    return unicodedata.normalize("NFC", email).strip().lower()
 
 
 # ------------------------------------------------------------------------------------------------------------------ master-key custody
 def _inside_repo(path: Path) -> bool:
+    """True when the path is inside this repository or inside ANY git checkout (a parent with a `.git` file or folder, a worktree's included)."""
+    p = Path(path).resolve()
     try:
-        Path(path).resolve().relative_to(REPO_ROOT)
+        p.relative_to(REPO_ROOT)
         return True
     except ValueError:
-        return False
+        pass
+    return any((q / ".git").exists() for q in (p, *p.parents))
 
 
 def write_master_key_file(path, key: bytes) -> None:
@@ -118,6 +122,7 @@ def backup_master_key(key: bytes, passphrase: str, *, scrypt_n: int = SCRYPT_N) 
     """A passphrase-encrypted copy of the master key for offline storage off the laptop and apart from any database backup."""
     if len(passphrase) < MIN_PASSPHRASE:
         raise KeyCustodyError(f"the backup passphrase must be at least {MIN_PASSPHRASE} characters")
+    passphrase = unicodedata.normalize("NFC", passphrase)
     salt, nonce = os.urandom(16), os.urandom(12)
     kek = Scrypt(salt=salt, length=32, n=scrypt_n, r=SCRYPT_R, p=SCRYPT_P).derive(passphrase.encode("utf-8"))
     ct = AESGCM(kek).encrypt(nonce, key, b"lynx-master-key-backup-v1")
@@ -125,16 +130,23 @@ def backup_master_key(key: bytes, passphrase: str, *, scrypt_n: int = SCRYPT_N) 
                            ct=_b64(ct)), sort_keys=True).encode("utf-8")
 
 
+def _whole(x) -> int:
+    """A JSON number that is a whole, finite int; anything else (inf, nan, a float with a fraction, a string, a bool) is refused."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or (isinstance(x, float) and (x != x or x in (float("inf"), float("-inf")) or x != int(x))):
+        raise ValueError("not a whole finite number")
+    return int(x)
+
+
 def restore_master_key(blob: bytes, passphrase: str) -> bytes:
     try:
         d = json.loads(blob)
-        n, r, p = int(d["n"]), int(d["r"]), int(d["p"])
-    except (ValueError, KeyError, TypeError) as exc:
+        n, r, p = (_whole(d["n"]), _whole(d["r"]), _whole(d["p"]))
+    except (ValueError, KeyError, TypeError, OverflowError) as exc:
         raise KeyCustodyError("the backup cannot be opened: wrong passphrase or a damaged file") from exc
-    if not (SCRYPT_N <= n <= MAX_SCRYPT_N and r == SCRYPT_R and 1 <= p <= MAX_SCRYPT_P):         # before any derivation
+    if not (SCRYPT_N <= n <= MAX_SCRYPT_N and r == SCRYPT_R and p == MAX_SCRYPT_P):         # before any derivation
         raise KeyCustodyError(f"the backup's scrypt cost (n={n}, r={r}, p={p}) is outside the accepted range; refusing to derive")
     try:
-        kek = Scrypt(salt=_unb64(d["salt"]), length=32, n=n, r=r, p=p).derive(passphrase.encode("utf-8"))
+        kek = Scrypt(salt=_unb64(d["salt"]), length=32, n=n, r=r, p=p).derive(unicodedata.normalize("NFC", passphrase).encode("utf-8"))
         key = AESGCM(kek).decrypt(_unb64(d["nonce"]), _unb64(d["ct"]), b"lynx-master-key-backup-v1")
     except (InvalidTag, ValueError, KeyError, TypeError) as exc:
         raise KeyCustodyError("the backup cannot be opened: wrong passphrase or a damaged file") from exc
@@ -159,6 +171,8 @@ class Vault:
         except InvalidTag as exc:
             raise KeyCustodyError("the master key does not open this key store") from exc
         self.active_key_id = doc["active"]
+        if self.active_key_id not in self._data_keys:
+            raise KeyCustodyError(f"the key store's active key {self.active_key_id} is not among its keys")
         self._highest = int(doc.get("highest", max(int(k[1:]) for k in self._data_keys)))      # key ids are never reused, even after a retire
 
     # ---- construction
@@ -244,8 +258,10 @@ class Vault:
 
     # ---- rotation
     def new_key_version(self) -> str:
+        kid = f"k{self._highest + 1}"
+        if kid in self._data_keys:
+            raise KeyCustodyError(f"{kid} already exists; a key is never overwritten (the key counter is damaged)")
         self._highest += 1
-        kid = f"k{self._highest}"
         self._data_keys[kid] = os.urandom(32)
         self.active_key_id = kid
         self._save()

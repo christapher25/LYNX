@@ -12,14 +12,18 @@ from loguru import logger
 from api.privacy.register import PERSONAL_FIELDS
 
 REDACTED = "[REDACTED]"
-_EMAIL = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_AT = r"(?:@|%40|&#0*64;|&#x0*40;|&commat;)"
+_EMAIL = re.compile(r"""(?:"[^"\r\n]+"|[\w.%+'-]+)""" + _AT + r"""[\w.-]+\.\w{2,}""", re.IGNORECASE)         # \w is Unicode: local parts and IDN domains
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
+_BASIC = re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=_-]{6,}")
+_SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^\s,;}&]+)""")
 _BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
 _PAYMENT_ID = re.compile(r"(?<![A-Za-z0-9])(?:pay|order|rzp|txn|cust)_[A-Za-z0-9]{6,}")      # payment-provider references (Razorpay style)
 _HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 _CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 _PHONE = re.compile(r"(?<![\d.])(?:\+\d{1,3}[ -]?)?\d{5}[ -]?\d{5}(?![\d.])|(?<![\d.])\+\d{1,3}[ -]?\d{8,12}(?![\d.])")
 _FIELDS = "|".join(sorted(PERSONAL_FIELDS, key=len, reverse=True))
-_FIELD_KV = re.compile(rf"""(?ix)(?P<k>["']?\b(?:{_FIELDS})["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^\s,;}}\]]+)""")
+_FIELD_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:""" + _FIELDS + r""")["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^,;}&\r\n]+)""")
 
 
 def _luhn(digits: str) -> bool:
@@ -40,6 +44,9 @@ def _card(match: re.Match) -> str:
 
 def scrub(text: str) -> str:
     text = _FIELD_KV.sub(lambda m: m.group("k") + REDACTED, text)
+    text = _SECRET_KV.sub(lambda m: m.group("k") + REDACTED, text)
+    text = _JWT.sub(REDACTED, text)
+    text = _BASIC.sub(f"Basic {REDACTED}", text)
     text = _BEARER.sub(f"Bearer {REDACTED}", text)
     text = _HEX64.sub(REDACTED, text)
     text = _PAYMENT_ID.sub(REDACTED, text)
@@ -51,7 +58,11 @@ def scrub(text: str) -> str:
 def _scrub_value(key: str, value):
     if key in PERSONAL_FIELDS or key.endswith("_email") or key in ("email", "phone", "token", "authorization"):
         return REDACTED
-    return scrub(value) if isinstance(value, str) else (scrub(repr(value)) if isinstance(value, (dict, list, tuple)) else value)
+    if isinstance(value, str):
+        return scrub(value)
+    shown = repr(value)
+    cleaned = scrub(shown)
+    return value if cleaned == shown else cleaned                          # any type: scrubbed through its repr, kept as is when nothing is found
 
 
 def _patch(record) -> None:
@@ -66,5 +77,14 @@ def _patch(record) -> None:
 
 
 def install() -> None:
-    """Install for every sink (existing and later ones)."""
+    """Install for every sink (existing and later ones). Refuses when another patcher is already configured (it would be replaced, silently)."""
+    current = getattr(logger._core, "patcher", None)
+    if current is not None and current is not _patch:
+        raise RuntimeError("a loguru patcher is already configured; the scrubber will not replace it")
     logger.configure(patcher=_patch)
+
+
+def uninstall() -> None:
+    """Removes the scrubber's patcher (tests); another patcher is left alone."""
+    if getattr(logger._core, "patcher", None) is _patch:
+        logger._core.patcher = None

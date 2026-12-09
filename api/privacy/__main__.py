@@ -24,6 +24,11 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("backup", help="write the passphrase-encrypted master-key backup for offline storage")
     s.add_argument("--out", required=True)
     s.add_argument("--scrypt-n", type=int, default=crypto.SCRYPT_N)
+    s = sub.add_parser("backup-store", help="copy the wrapped key store for offline storage (back it up after EVERY init or rotation)")
+    s.add_argument("--out", required=True)
+    s = sub.add_parser("restore-store", help="write a backed-up key store to a new file")
+    s.add_argument("--backup", required=True)
+    s.add_argument("--out", required=True)
     s = sub.add_parser("restore", help="read the backup into a fresh master key file")
     s.add_argument("--backup", required=True)
     s.add_argument("--out", required=True)
@@ -45,6 +50,19 @@ def main(argv=None) -> int:
     try:
         if key_file and store is not None and Path(key_file).resolve().parent == store.resolve().parent:
             raise crypto.KeyCustodyError("the key store must not sit in the same folder as the master key file (one stolen folder would hold both)")
+        if args.command in ("backup-store", "restore-store"):
+            src = store if args.command == "backup-store" else Path(args.backup)
+            if src is None or not Path(src).is_file():
+                raise crypto.KeyCustodyError(f"{src} does not exist")
+            out = Path(args.out)
+            if crypto._inside_repo(out):
+                raise crypto.KeyCustodyError(f"{out} is inside a git checkout; the key store copy must live outside git")
+            data = Path(src).read_bytes()
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with open(out, "xb") as fh:
+                fh.write(data)
+            print(f"key store {'backup written to' if args.command == 'backup-store' else 'restored to'} {out}")
+            return 0
         if args.command == "restore":
             pw = os.environ.get(PASSPHRASE_ENV, "")
             key = crypto.restore_master_key(Path(args.backup).read_bytes(), pw)

@@ -42,3 +42,15 @@ again. That is why step 2 and the drill matter.
 never in OneDrive or any other synced folder: a synced copy leaves the laptop. The key store must sit in a different folder from the key file, and
 neither may be inside the repository (the commands refuse such paths). The scrypt cost of a backup cannot be lowered from the command line, and a
 restore refuses a backup whose cost is outside the accepted range.
+
+## Back up the key store, too
+
+The master key opens nothing without the key store (the wrapped data keys). A copy of the store made before a rotation cannot read values written
+after it: it fails with "key kN is unknown or retired". So **back up the store after EVERY init and EVERY rotation**:
+
+    python -m api.privacy backup-store --out <offline folder>/keystore.<date>.bak
+    python -m api.privacy restore-store --backup <file> --out <new store path>
+
+Both refuse a path inside any git checkout and never overwrite a file. The drill: back up the master key and the store, rotate, back up the store
+again, delete the live master key and store, restore both from the newest backups, read every value, retire the old key
+(`test_the_full_drill_with_a_store_backup_after_rotation`).

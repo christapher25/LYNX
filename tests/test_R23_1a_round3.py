@@ -82,12 +82,13 @@ def test_the_full_drill_with_a_store_backup_after_rotation(tmp_path, monkeypatch
 
 def test_key_recovery_says_to_back_up_the_store_after_every_init_or_rotation():
     text = (ROOT / "docs" / "security" / "KEY_RECOVERY.md").read_text(encoding="utf-8")
-    assert "backup-store" in text and "restore-store" in text and "every init" in text.replace("\n", " ") or "after every" in text
+    assert "backup-store" in text and "restore-store" in text and "every init and every rotation" in text.lower()
 
 
 # ---------------------------------------------------------------------------------------------------------------- LOWs: custody
 def test_inside_any_git_checkout_means_any_parent_with_a_dot_git(tmp_path):
     other = tmp_path / "elsewhere"
+    other.mkdir()
     (other / ".git").write_text("gitdir: x")                                         # a worktree's .git FILE counts
     assert crypto._inside_repo(other / "a" / "b" / "key") is True
     assert crypto._inside_repo(tmp_path / "plain" / "key") is False
