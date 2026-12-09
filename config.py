@@ -54,6 +54,12 @@ FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R
 CI_PYTHON = os.getenv("LYNX_CI_PYTHON") or None
 
 
+# R23-1a (DATA-9): master-key custody. The key itself is never in the repo, the database or this file: only where to find it.
+MASTER_KEY_FILE = os.getenv("LYNX_MASTER_KEY_FILE") or None          # path of a file holding the base64 master key (outside the repo), or None
+MASTER_KEY_ENV = "LYNX_MASTER_KEY"                                   # else the environment variable with the base64 master key
+KEY_STORE_FILE = os.getenv("LYNX_KEY_STORE_FILE") or None            # the wrapped data keys (never the master key)
+
+
 def nse_holidays_path(year: int) -> Path:
     """R24-1 round 4: the committed NSE holiday list of a year (future sessions = weekdays minus these plus the special sessions)."""
     return PROJECT_ROOT / "docs" / "vanta" / f"nse_holidays_{int(year)}.json"
