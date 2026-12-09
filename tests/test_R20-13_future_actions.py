@@ -430,8 +430,10 @@ def test_wrong_adj_volume_carried_consistently_into_the_feature_fails(g):
 
 
 def test_missing_raw_input_fails(g):
+    """The delivery and F&O inputs are not configured (the bhavcopy, which gives L, still is: R20-15)."""
+    import dataclasses
     _split(g)
-    rep = g.verify(raw=False)
+    rep = hg.verify(dataclasses.replace(g.sources(), delivery_dir=None, fno_bhavcopy_dir=None, fno_ban_dir=None))
     assert any("raw inputs not configured" in f for f in _fails(rep, "features_fno:SPLT")) and rep.kinds[NEW_DERIVED] == 0
 
 

@@ -1,0 +1,6 @@
+{
+ "purpose": "R20-15: the last price date (B) when the 2026-12-08 history-guard baseline was taken; its _index.json has no last_price_date. Used by scripts/history_guard.py only if created and cutoff both equal the index's.",
+ "created": "2026-12-08T14:58:11.828546+00:00",
+ "cutoff": "2026-09-29",
+ "last_price_date": "2026-12-07"
+}

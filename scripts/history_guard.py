@@ -11,16 +11,20 @@ Datasets (snapshot file logs/history_guard/<name>.json): corporate_actions (one 
 adjusted (Stage 4), universe (Stage 5, one file per year <= the cutoff year), features_<block> (one entry per Parquet),
 indicators (Postgres, rows with date <= cutoff, read-only SELECTs).
 
-The single exemption: in `adjusted`, the backward-adjusted columns (ADJ_* and ADJUSTMENT_APPLIED, as produced by
-data/adjust_prices.py) of a symbol that has a corporate action with ex_date after the cutoff AND a usable adjustment_factor
-(only those change adjusted prices). Such differences are reported as ALLOWED. Anything else fails: unadjusted columns of
-that symbol, any other symbol, added or removed rows, universe, features, indicators.
+NEW action (R20-15): a usable adjustment_factor and B < ex_date <= L as calendar days, where B is the last price date on disk when
+the snapshot was taken (_index.json last_price_date; for the 2026-12-08 baseline, BASELINE_CORRECTION) and L the last price date
+now. The baseline's adjusted prices already hold every action with ex_date <= B (also one NSE published late: that is a changed
+history), and one after L has not taken effect. A missing or unreadable B, an unknown L, B < cutoff or B > L: one failure line and
+no action counts as new (never a fallback to the cutoff).
 
-R20-13 (owner order G): in features_delivery and features_fno, the FACTOR_DERIVED_COLUMNS of a symbol with a new split or bonus
-that has been reached (ex_date after the cutoff and on or before the last price date) may differ, and only if they are REPRODUCED
-from raw inputs with the production feature code: without the post-cutoff actions they give exactly the snapshot digest, with
-every reached action exactly the current digest, and the adjusted history is rebuilt exactly on both sides (see DerivedChecker).
-Reported as ALLOWED "new-action derived (reproduced)". No flag: always on.
+The single exemption: in `adjusted`, the backward-adjusted columns (ADJ_* and ADJUSTMENT_APPLIED, as produced by
+data/adjust_prices.py) of a symbol with a NEW action. Such differences are reported as ALLOWED. Anything else fails: unadjusted
+columns of that symbol, any other symbol, added or removed rows, universe, features, indicators.
+
+R20-13 (owner order G): in features_delivery and features_fno, the FACTOR_DERIVED_COLUMNS of a symbol with a NEW split or bonus
+may differ, and only if they are REPRODUCED from raw inputs with the production feature code: with every action ex_date <= B they
+give exactly the snapshot digest, with every reached action exactly the current digest, and the adjusted history is rebuilt
+exactly on both sides (see DerivedChecker). Reported as ALLOWED "new-action derived (reproduced)". No flag: always on.
 
 Universe status columns (LAST_DATE, IS_DELISTED, TERMINAL_VALUE) are compared only for symbols already delisted at
 snapshot time (LAST_DATE before the cutoff); for still-active symbols they legitimately move with the data end.
@@ -47,6 +51,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 DEFAULT_CUTOFF = "2026-09-29"
 INDEX_NAME = "_index"
 NEW_ACTION_LABEL = "(symbol has a new corporate action; derived from adjusted columns?)"
+# R20-15: B (the last price date when the snapshot was taken) for the 2026-12-08 baseline, whose index has no last_price_date. Used
+# only if its created and cutoff both equal the index's.
+BASELINE_CORRECTION = Path(__file__).resolve().parent.parent / "docs" / "agent-team" / "corrections" / "2026-12-08_guard_baseline.json"
 DATE_COLUMNS = ("DATE", "date", "ex_date")
 UNIVERSE_KEY_COLUMNS = ["SYMBOL", "RANK", "AVG_TURNOVER", "FIRST_DATE"]
 UNIVERSE_STATUS_COLUMNS = ["LAST_DATE", "IS_DELISTED", "TERMINAL_VALUE"]
@@ -256,6 +263,13 @@ def snapshot(cutoff: str, src: Sources, force: bool = False) -> list[str]:
     if existing and not force:
         raise FileExistsError(f"snapshot already exists in {src.out_dir} ({existing[:6]}); refusing to re-baseline. "
                               "Pass --force only if you mean to accept the current history as the new baseline.")
+    last = None
+    if src.bhavcopy_dir is not None:  # R20-15: B; a configured directory that gives no date refuses the snapshot, nothing written
+        try:
+            last = str(_market_last_date(src.bhavcopy_dir).date())
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"cannot read the last price date from {src.bhavcopy_dir} ({type(exc).__name__}: {exc}); "
+                             "snapshot refused, nothing written") from exc
     src.out_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for name in names:
@@ -265,7 +279,7 @@ def snapshot(cutoff: str, src: Sources, force: bool = False) -> list[str]:
         logger.info("snapshot {}: {:,} unit(s), {:,} row(s) <= {}", name, len(units), sum(u["rows"] for u in units.values()), cutoff)
         written.append(name)
     index = {"cutoff": cutoff, "created": datetime.now(timezone.utc).isoformat(), "datasets": written,
-             "skipped": [] if src.indicator_reader is not None else ["indicators"]}
+             "skipped": [] if src.indicator_reader is not None else ["indicators"], "last_price_date": last}
     (src.out_dir / f"{INDEX_NAME}.json").write_text(json.dumps(index, indent=1, sort_keys=True), encoding="utf-8")
     return written
 
@@ -291,16 +305,99 @@ class Report:
             self.kinds[k] += v
 
 
-def new_action_symbols(actions_dir: Path, cutoff: pd.Timestamp) -> set[str]:
-    """Symbols with an action dated after the cutoff and a usable adjustment_factor (the only kind that changes adjusted prices)."""
+def _is_new(ex_date: pd.Series, b: pd.Timestamp, last: pd.Timestamp) -> pd.Series:
+    """R20-15: B < ex_date <= L as calendar days (as data.adjust_prices.split_reached_actions decides reached); NaT is never new."""
+    ex = pd.to_datetime(ex_date, errors="coerce").dt.normalize()
+    return (ex.notna() & (ex > pd.Timestamp(b).normalize()) & (ex <= pd.Timestamp(last).normalize())).astype(bool)
+
+
+def new_action_symbols(actions_dir: Path, b: pd.Timestamp, last: pd.Timestamp) -> set[str]:
+    """Symbols with a NEW action: a usable adjustment_factor (the only kind that changes adjusted prices) and B < ex_date <= L. The
+    baseline's adjusted prices already hold every action with ex_date <= B; one after L has not taken effect."""
     out = set()
     if not actions_dir.is_dir():
         return out
     for path in sorted(actions_dir.glob("*.parquet")):
         df = pd.read_parquet(path, columns=["ex_date", "adjustment_factor"])
-        if ((pd.to_datetime(df["ex_date"]) > cutoff) & df["adjustment_factor"].notna()).any():
+        if (_is_new(df["ex_date"], b, last) & df["adjustment_factor"].notna()).any():
             out.add(path.stem)
     return out
+
+
+def _post_cutoff_factor_symbols(actions_dir: Path, cutoff: pd.Timestamp) -> set[str]:
+    """Symbols with a usable factor dated after the cutoff: the ones a new-action allowance could matter for."""
+    out = set()
+    if not actions_dir.is_dir():
+        return out
+    for path in sorted(actions_dir.glob("*.parquet")):
+        df = pd.read_parquet(path, columns=["ex_date", "adjustment_factor"])
+        if ((pd.to_datetime(df["ex_date"], errors="coerce") > cutoff) & df["adjustment_factor"].notna()).any():
+            out.add(path.stem)
+    return out
+
+
+def _date_text(value) -> pd.Timestamp:
+    if not isinstance(value, str):
+        raise ValueError(f"not a date: {value!r}")
+    t = pd.Timestamp(value)
+    if pd.isna(t):
+        raise ValueError(f"not a date: {value!r}")
+    return t.normalize()
+
+
+def snapshot_price_date(index: dict) -> tuple[pd.Timestamp | None, str, bool]:
+    """(B, source, False) from the index's last_price_date, or (no such key) from BASELINE_CORRECTION when its created and cutoff equal
+    the index's. (None, reason, wrong) when it cannot be established, never the cutoff. wrong: a value is present but bad (unparseable,
+    or an unreadable correction file); otherwise B is just unknown (null, no key and no matching file)."""
+    if "last_price_date" in index:
+        if index["last_price_date"] is None:
+            return None, "the snapshot was taken without a last price date (null)", False
+        try:
+            return _date_text(index["last_price_date"]), "snapshot index", False
+        except (ValueError, TypeError) as exc:
+            return None, f"the snapshot index's last_price_date is unreadable ({exc})", True
+    path = Path(BASELINE_CORRECTION)
+    if not path.exists():
+        return None, f"the snapshot index has no last_price_date and there is no correction file {path.name}", False
+    try:
+        corr = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(corr, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as exc:
+        return None, f"the correction file {path.name} is unreadable ({exc})", True
+    if corr.get("created") != index.get("created") or corr.get("cutoff") != index.get("cutoff"):
+        return None, (f"the snapshot index has no last_price_date and the correction file {path.name} is for another snapshot "
+                      "(created and cutoff must both be equal)"), False
+    try:
+        return _date_text(corr.get("last_price_date")), f"correction file {path.name}", False
+    except (ValueError, TypeError) as exc:
+        return None, f"the correction file's last_price_date is unreadable ({exc})", True
+
+
+def new_action_window(index: dict, src: Sources) -> tuple[tuple[pd.Timestamp, pd.Timestamp] | None, str, bool]:
+    """((B, L), "", False) or (None, reason, wrong). wrong (always a failure): B unparseable, B < cutoff, or B > L with both known
+    (price files have disappeared). Otherwise B or L is unknown (a failure only if a post-cutoff factor action exists)."""
+    b, why, wrong = snapshot_price_date(index)
+    if wrong:
+        return None, why, True
+    cutoff = pd.Timestamp(index["cutoff"]).normalize()
+    if b is not None and b < cutoff:
+        return None, f"the snapshot's last price date (B) {b.date()} is before the cutoff {cutoff.date()}", True
+    last, why_l = None, ""
+    if src.bhavcopy_dir is None:
+        why_l = "the last price date now (L) is unknown: no bhavcopy directory"
+    else:
+        try:
+            last = _market_last_date(src.bhavcopy_dir).normalize()
+        except Exception as exc:  # noqa: BLE001 - any failure to read L fails closed
+            why_l = f"the last price date now (L) is unknown ({type(exc).__name__}: {exc})"
+    if b is not None and last is not None and b > last:
+        return None, f"the snapshot's last price date (B) {b.date()} is after the last price date now (L) {last.date()}", True
+    if b is None:
+        return None, why, False
+    if last is None:
+        return None, why_l, False
+    return (b, last), "", False
 
 
 def _compare_units(name: str, key: str, old: dict | None, new: dict | None, allowed_adj: set[str], adj_cols: frozenset[str],
@@ -725,19 +822,18 @@ def _price_panel(adjusted: pd.DataFrame) -> pd.DataFrame:
 class DerivedChecker:
     """The R20-13 rule for one verify run. A unit of features_delivery / features_fno whose only differences are FACTOR_DERIVED_COLUMNS
     is admitted iff ALL hold (any exception, missing input or empty result: not admitted, with the reason):
-      a. the symbol has at least one factor-bearing action dated after the cutoff and reached (ex-date on or before the last price
-         date, exactly as data/adjust_prices.py decides), and every such action is a split or bonus;
+      a. the symbol has at least one NEW factor-bearing action (B < ex_date <= L), and every such action is a split or bonus;
       raw: the adjusted file's unadjusted columns over the history rows equal the snapshot's adjusted unit (rows, keys, digests);
-      c. apply_backward_adjustment(raw, actions dated <= cutoff) reproduces the snapshot adjusted unit exactly;
+      c. apply_backward_adjustment(raw, actions dated <= B) reproduces the snapshot adjusted unit exactly;
       f. apply_backward_adjustment(raw, every reached action) reproduces the current ADJ_ columns over the history rows exactly;
       d. the production feature code on raw inputs with the (c) factors gives exactly the snapshot digest of each differing column;
       e. the same with the (f) factors gives exactly the current digest.
     The factors always come from the rebuilds, never from the current ADJ_ columns."""
 
-    def __init__(self, src: Sources, cutoff: pd.Timestamp):
-        self.src, self.cutoff = src, cutoff
+    def __init__(self, src: Sources, cutoff: pd.Timestamp, window: tuple[pd.Timestamp, pd.Timestamp] | None = None):
+        """window: (B, L) from new_action_window; None: the rule admits nothing."""
+        self.src, self.cutoff, self.window = src, cutoff, window
         self.wanted: dict[str, set[str]] = {}
-        self._last: pd.Timestamp | None = None
         self._adj_snap: dict | None = None
         self._raw: dict[str, object] = {}
 
@@ -751,11 +847,6 @@ class DerivedChecker:
             return False, f"not reproduced ({type(exc).__name__}: {exc})"
 
     # ---- inputs, each loaded once per run
-    def last_date(self) -> pd.Timestamp:
-        if self._last is None:
-            self._last = _market_last_date(self.src.bhavcopy_dir)
-        return self._last
-
     def adjusted_snapshot(self) -> dict:
         if self._adj_snap is None:
             self._adj_snap = json.loads((self.src.out_dir / "adjusted.json").read_text(encoding="utf-8"))["units"]
@@ -784,6 +875,9 @@ class DerivedChecker:
     def _check(self, name, key, changed, old, new) -> tuple[bool, str]:
         from data.adjust_prices import apply_backward_adjustment, split_reached_actions
         src, cutoff = self.src, self.cutoff
+        if self.window is None:
+            return False, "not checked: no valid B / L for the new-action rule"
+        b, last = self.window
         needed = {"bhavcopy_dir": src.bhavcopy_dir,
                   **({"delivery_dir": src.delivery_dir} if name == "features_delivery"
                      else {"fno_bhavcopy_dir": src.fno_bhavcopy_dir, "fno_ban_dir": src.fno_ban_dir})}
@@ -795,17 +889,15 @@ class DerivedChecker:
             return False, "no corporate-actions file"
         acts = pd.read_parquet(path)
         usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
-        ex = pd.to_datetime(usable["ex_date"], errors="coerce")
-        last = self.last_date()
+        ex = pd.to_datetime(usable["ex_date"], errors="coerce").dt.normalize()
         reached, _ = split_reached_actions(usable, last)
-        reached_ex = pd.to_datetime(reached["ex_date"], errors="coerce")
-        new_reached = reached[(reached_ex > cutoff).to_numpy(dtype=bool)]
+        new_reached = usable[_is_new(usable["ex_date"], b, last).to_numpy(dtype=bool)]
         # a
         if new_reached.empty:
-            return False, f"(a) no factor-bearing action after the cutoff reached by the last price date {last.date()}"
+            return False, f"(a) no factor-bearing action with ex-date after {b.date()} (B) and on or before {last.date()} (L)"
         types = new_reached["action_type"].astype(str).str.strip().str.lower()
         if not types.isin(QUALIFYING_TYPES).all():
-            return False, f"(a) a reached post-cutoff factor action is not a split or bonus: {sorted(set(types) - QUALIFYING_TYPES)}"
+            return False, f"(a) a new factor action is not a split or bonus: {sorted(set(types) - QUALIFYING_TYPES)}"
         desc = "; ".join(f"{pd.Timestamp(r.ex_date).date()} {r.action_type} factor={r.adjustment_factor}" for r in new_reached.itertuples())
         # the adjusted file's raw columns, checked against the snapshot
         snap = self.adjusted_snapshot().get(key)
@@ -819,10 +911,10 @@ class DerivedChecker:
                 or any(now["columns"][c] != snap["columns"][c] for c in raw_cols):
             return False, "the adjusted file's unadjusted history differs from the snapshot"
         prices = adjusted[raw_cols]
-        # c
-        before = apply_backward_adjustment(prices, usable[(ex <= cutoff).to_numpy(dtype=bool)])
+        # c: the snapshot state holds every action with ex_date <= B
+        before = apply_backward_adjustment(prices, usable[(ex.notna() & (ex <= b)).to_numpy(dtype=bool)])
         if _digest_frame(*_history(before, cutoff)) != {k: snap[k] for k in ("rows", "columns", "keys")}:
-            return False, "(c) without the post-cutoff action(s) the adjusted history does not reproduce the snapshot"
+            return False, "(c) without the new action(s) the adjusted history does not reproduce the snapshot"
         # f
         after = apply_backward_adjustment(prices, reached)
         rebuilt = _digest_frame(*_history(after, cutoff))
@@ -842,7 +934,7 @@ class DerivedChecker:
                 what = "snapshot" if side == "d" else "current"
                 return False, f"({side}) column(s) {bad} rebuilt from raw inputs do not equal the {what} digest"
         return True, (f"factor-derived column(s) {changed} reproduced exactly from raw inputs, both without and with "
-                      f"the post-cutoff action(s): {desc}")
+                      f"the new action(s): {desc}")
 
 
 def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, expected: dict | None = None,
@@ -892,7 +984,18 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             else:
                 fills_by_ds[f["dataset"]] = f
     adj_cols = adjusted_columns()
-    new_actions = new_action_symbols(src.actions_dir, pd.Timestamp(index["cutoff"]))
+    window, why, wrong = new_action_window(index, src)
+    if window is None:
+        new_actions: set[str] = set()
+        candidates = _post_cutoff_factor_symbols(src.actions_dir, pd.Timestamp(index["cutoff"]))
+        if wrong:
+            report.failures.append(f"new-action rule: the last price date window B..L is wrong ({why}); no action counted as new")
+        elif candidates:
+            report.failures.append(f"new-action rule: the last price date window B..L cannot be established ({why}); no action "
+                                   f"counted as new, {len(candidates)} symbol(s) with a "
+                                   f"post-cutoff factor action ({', '.join(sorted(candidates)[:5])}) get no allowance")
+    else:
+        new_actions = new_action_symbols(src.actions_dir, *window)
     by_symbol: dict[str, list[dict]] = {}
     approved_adj: set[str] = set()
     if expected is not None:
@@ -916,7 +1019,7 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             report.failures.append("expected-reparse given but corporate_actions is not being verified")
             return report
         reparse_by_sym, rp = _reparse_symbols(src.actions_dir, reparse, pd.Timestamp(index["cutoff"]), report)
-    checker = DerivedChecker(src, pd.Timestamp(index["cutoff"]))
+    checker = DerivedChecker(src, pd.Timestamp(index["cutoff"]), window)
     for name in names:
         path = src.out_dir / f"{name}.json"
         if name not in indexed or name not in now_names or not path.exists() or name in exempt_ok:
@@ -997,7 +1100,7 @@ def main(argv=None, sources: Sources | None = None) -> int:
     if args.command == "snapshot":
         try:
             snapshot(args.cutoff, src, force=args.force)
-        except FileExistsError as exc:
+        except (FileExistsError, ValueError) as exc:
             logger.error("{}", exc)
             return 1
         return 0
