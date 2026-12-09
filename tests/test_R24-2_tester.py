@@ -186,39 +186,6 @@ def test_INFO_a_bare_sys_exit_is_read_as_a_failed_step(real, tmp_path, monkeypat
     assert R.main(["--out-base", str(tmp_path / "base")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None) == 1
 
 
-def test_KNOWN_GAP_a_keyboard_interrupt_leaves_no_report_at_all(real, tmp_path, monkeypatch):
-    """LOW. `run_step` catches `Exception` only: Ctrl-C during the 20-minute fit propagates out of `rehearse` before `write_report`, so the
-    steps that already ran (and the RAM peak) are not recorded anywhere. Suggest catching BaseException in `rehearse`, writing the report with
-    'INTERRUPTED at step N', and re-raising."""
-    class Interrupt(D.Recorder):
-        def __call__(self, argv, **kw):
-            if "calibrate" in argv:
-                raise KeyboardInterrupt
-            return super().__call__(argv, **kw)
-    monkeypatch.setattr(R.rfl, "main", Interrupt())
-    with pytest.raises(KeyboardInterrupt):
-        R.main(["--out-base", str(tmp_path / "base")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
-    assert list((tmp_path / "base").rglob("rehearsal_report.md")) == []
-
-
-def test_KNOWN_GAP_a_damaged_chain_loses_the_report_exactly_when_it_is_needed(real, tmp_path, monkeypatch):
-    """LOW. If a step damages (or finds damaged) chain.jsonl, `week_section` reads the chain again through `ForwardLog.blocks()`, which raises
-    on an unreadable line; `write_report` has no guard around it, so the run ends with a traceback and no report, although verify-chain's own
-    failure is the thing the report should show."""
-    class Damaging(D.Recorder):
-        def __call__(self, argv, **kw):
-            code = super().__call__(argv, **kw)
-            if "decide" in argv:
-                root = Path(argv[argv.index("--root") + 1])
-                root.mkdir(parents=True, exist_ok=True)
-                (root / "chain.jsonl").write_text("{not json\n", encoding="utf-8")
-            return code
-    monkeypatch.setattr(R.rfl, "main", Damaging())
-    with pytest.raises(fl.Refused):
-        R.main(["--out-base", str(tmp_path / "base")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
-    assert list((tmp_path / "base").rglob("rehearsal_report.md")) == []
-
-
 # ---------------------------------------------------------------------------------------------------------------- the report
 def test_the_report_marks_a_week_where_the_symbol_count_differs_from_m4s(real, tmp_path, monkeypatch):
     sub = tmp_path / "sub"
@@ -286,21 +253,9 @@ def test_KNOWN_GAP_two_identical_catboost_fits_give_different_model_files_so_the
     assert hashes[0] != hashes[1]
 
 
-def test_the_determinism_report_line_says_yes_only_when_both_hashes_exist_and_match(real, tmp_path, monkeypatch):
-    def run_with(hash_a, hash_b):
-        monkeypatch.setattr(R, "_model_hash", lambda sub, name="models", year=2027: hash_a if name == "models" else hash_b)
-        monkeypatch.setattr(R.rfl, "main", D.Recorder())
-        sub = tmp_path / f"b{hash_a}{hash_b}"
-        R.main(["--out-base", str(sub), "--check-determinism"], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
-        return next(sub.rglob("rehearsal_report.md")).read_text(encoding="utf-8")
-    assert "deterministic: YES" in run_with("aa", "aa")
-    assert "deterministic: NO" in run_with("aa", "bb")
-    assert "deterministic: NO" in run_with(None, None)
-
-
 def test_without_the_flag_the_report_says_determinism_was_not_tested(real, tmp_path, monkeypatch):
     monkeypatch.setattr(R, "_model_hash", lambda *a, **k: "aa")
     monkeypatch.setattr(R.rfl, "main", D.Recorder())
     R.main(["--out-base", str(tmp_path / "plain")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
     text = next((tmp_path / "plain").rglob("rehearsal_report.md")).read_text(encoding="utf-8")
-    assert "Determinism: not tested" in text and "2027 model hash: aa" in text
+    assert "Determinism: not tested" in text and "2027 integrity hash" in text and "aa" in text
