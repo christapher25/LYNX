@@ -396,15 +396,6 @@
       "log_dir": "logs/jobs",
       "parallel_ok": true
     },
-    "paper_log_weekly": {
-      "description": "Forward paper log (row 19): append the latest decision week's B1 hold-to-horizon candidates and the three arms' publications (h=20, h=60) to the append-only files under data/processed/paper_log/; fills matured outcomes in a separate append-only file. Resumable, idempotent; refuses if input data is stale. Writes only data/processed/paper_log/ and models/. Run Sunday or Monday before the open. Owner 2026-11-02.",
-      "module": "scripts.run_paper_log",
-      "args": [],
-      "resume_args": [],
-      "max_hours": 3,
-      "log_dir": "logs/jobs",
-      "parallel_ok": true
-    },
     "history_guard_snapshot": {
       "description": "Row 20 history guard (owner 2026-11-10 item 5): fingerprint every output row dated <= 2026-09-29 BEFORE any rebuild. Read-only on data; writes logs/history_guard/ only; refuses to overwrite an existing snapshot (needs --force, never used by the lead). Re-runnable.",
       "module": "scripts.history_guard",
