@@ -123,29 +123,6 @@ def _orphan(log, week="2027-01-08"):
     return log._write_file(f"{seq:05d}_decision_{week}.parquet", A.week_frame(week).to_parquet(index=False))
 
 
-def test_KNOWN_GAP_a_half_written_block_makes_the_retry_of_that_week_refuse_and_verify_chain_fail_for_good(tmp_path):
-    """LOW. After a crash between writing the file and appending the chain line, the same week cannot be retried (the file name is taken) and
-    the orphan file stays: verify-chain reports it even after the week is later recorded as MISSED. Fails closed, but it needs a hand fix."""
-    log = A.mklog(tmp_path, A.Clock("2027-01-09 12:00:00"))
-    _orphan(log)
-    with pytest.raises(fl.Refused, match="already exists"):
-        A.add_week(log, "2027-01-08", "2027-01-11")
-    assert log.blocks() == [] and any("not in the chain" in p for p in log.verify_chain())
-    log.clock.set("2027-01-11 09:00:01")
-    with pytest.raises(fl.LateRefused):                                    # a file-less MISSED block is still written
-        A.add_week(log, "2027-01-08", "2027-01-11")
-    assert [b["kind"] for b in log.blocks()] == ["missed"]
-    assert any("not in the chain" in p for p in log.verify_chain())        # the orphan is still reported
-
-
-def test_an_orphan_file_never_reaches_a_later_block_or_its_hash(tmp_path):
-    log = A.mklog(tmp_path)
-    _orphan(log, "2027-01-08")
-    A.add_week(log, "2027-01-15", "2027-01-18")                           # another week is not blocked
-    assert [list(b["files"]) for b in log.blocks()] == [["00000_decision_2027-01-15.parquet"]]
-    assert any("00000_decision_2027-01-08" in p for p in log.verify_chain())
-
-
 # ---------------------------------------------------------------------------------------------------------------- the deadline
 @pytest.mark.parametrize("stamp,ok", [
     ("2027-01-11T09:00:00+05:30", True),
@@ -186,35 +163,7 @@ def test_a_missed_week_cannot_be_filled_by_any_door(tmp_path):
         A.add_week(w["log"], str(T.date()), str(NEXT.date()))
     with pytest.raises(fl.Refused):
         w["log"].append_outcome(T, 20, A.outcome_frame(str(T.date()), 20).assign(matured_at=pd.Timestamp("2027-01-05")))
-    assert [b["kind"] for b in w["log"].blocks()] == ["missed"]
-
-
-def test_KNOWN_GAP_decide_for_any_past_date_after_its_deadline_writes_a_permanent_missed_block(tmp_path):
-    """MEDIUM. decide(T) never checks that T is the last session of its week, that the log has gone live, or that T is not in the past.
-    A mistyped past date writes MISSED for a week that was never a decision week; it can never be removed and interim counts it."""
-    class Daily(A.FakeProvider):
-        def next_session(self, d):
-            return pd.Timestamp(d) + pd.Timedelta(days=1)
-    w = A.make_world(tmp_path)
-    wednesday = pd.Timestamp("2027-01-06")
-    with pytest.raises(fl.LateRefused):
-        fl.decide(wednesday, log=w["log"], provider=Daily(), models=w["store"], calibration=w["cal"])
-    (b,) = w["log"].blocks()
-    assert b["kind"] == "missed" and b["week"] == "2027-01-06"
-    assert "missed weeks: 1" in fl.interim(w["log"]).lower()
-
-
-def test_KNOWN_GAP_the_providers_next_session_guesses_the_next_business_day_when_the_calendar_ends(tmp_path):
-    """MEDIUM (provider, needs LEAD's call). When the session calendar does not hold the next session, M4Provider.next_session returns T +
-    1 business day. If that Monday is an exchange holiday, the deadline is computed one day early, and the irreversible MISSED block is
-    written on the real next session before 09:00 IST."""
-    from scripts.run_forward_log import M4Provider
-    p = M4Provider(work_dir=tmp_path)
-    p._sessions = pd.DatetimeIndex(["2027-01-05", "2027-01-06", "2027-01-07", "2027-01-08"])
-    assert p.next_session(pd.Timestamp("2027-01-08")) == pd.Timestamp("2027-01-11")        # a guess, not a calendar fact
-    log = A.mklog(tmp_path / "log", A.Clock("2027-01-12 08:00:00"))                         # Tuesday 08:00: the real next session if Monday is a holiday
-    with pytest.raises(fl.LateRefused):
-        A.add_week(log, "2027-01-08", str(p.next_session(pd.Timestamp("2027-01-08")).date()))
+    assert [b["kind"] for b in A.after_go_live(w["log"])] == ["missed"]
 
 
 # ---------------------------------------------------------------------------------------------------------------- outcomes and corrections
@@ -305,19 +254,6 @@ def test_a_repeated_identical_correction_is_listed_once(tmp_path):
     assert [b["kind"] for b in log.blocks()].count("correction") == 2          # one per horizon, not one per recheck
 
 
-def test_KNOWN_GAP_a_revision_that_flips_back_to_the_original_is_not_listed(tmp_path):
-    """LOW. Data 0.01 (outcome), revised to 0.5 (correction listed), revised back to 0.01: recheck compares with the first outcome as well
-    as the last correction, finds a match and lists nothing, so the corrections list ends on 0.5 while the data say 0.01."""
-    log = _decided_log(tmp_path)
-    log.clock.set("2027-03-01 12:00:00")
-    fl.mature(log, _Prov(0.01))
-    fl.recheck(log, _Prov(0.5))
-    out = fl.recheck(log, _Prov(0.01))
-    assert out == {"corrections": 0, "same": 2}
-    last = [b for b in log.blocks() if b["kind"] == "correction" and b["horizon"] == 20][-1]
-    assert float(log._read_block_file(last)["y_net"].iloc[0]) == 0.5
-
-
 # ---------------------------------------------------------------------------------------------------------------- interim and judge
 def test_interim_never_opens_an_outcome_file_even_if_it_is_garbage_or_gone(tmp_path):
     log = A.mklog(tmp_path)
@@ -372,33 +308,6 @@ def test_a_missed_week_among_52_is_never_a_counted_week(tmp_path):
     assert len(log.counted_weeks()) == 51
 
 
-# ---------------------------------------------------------------------------------------------------------------- the calibration file
-def test_KNOWN_GAP_calibration_outcome_batches_are_not_covered_by_any_hash_in_the_chain(tmp_path):
-    """LOW. The blocks carry only the hash of the calibration SCORES. The outcome batches that feed the gate are protected only by
-    outcomes.jsonl, which Calibration.verify() trusts: removing the last line, or editing a batch file and its line together, verifies
-    clean while the gate would see different calibration outcomes."""
-    w = A.make_world(tmp_path)
-    cal = w["cal"]
-    assert cal.verify() == [] and len(cal._batches()) == 1
-    scores_hash = cal.hash()
-    full = cal.frame()
-    cal.index_path.write_text("", encoding="utf-8")                      # the only outcome batch dropped from the index
-    assert cal.verify() == [] and cal.hash() == scores_hash
-    assert cal.frame()["y_net"].isna().all() and full["y_net"].notna().any()
-
-
-def test_calibration_outcome_batch_edited_with_its_index_line_passes_verify(tmp_path):
-    w = A.make_world(tmp_path)
-    cal = w["cal"]
-    (batch,) = cal._batches()
-    path = cal.root / batch["file"]
-    df = pd.read_parquet(path).assign(y_net=9.0)
-    df.to_parquet(path)
-    batch["sha256"] = fl.sha256_file(path)
-    cal.index_path.write_text(json.dumps(batch) + "\n", encoding="utf-8")
-    assert cal.verify() == []                                            # KNOWN_GAP, same finding
-
-
 def test_a_calibration_outcome_batch_changed_alone_is_detected(tmp_path):
     w = A.make_world(tmp_path)
     cal = w["cal"]
@@ -408,36 +317,10 @@ def test_a_calibration_outcome_batch_changed_alone_is_detected(tmp_path):
     assert cal.verify()
 
 
-# ---------------------------------------------------------------------------------------------------------------- decide: the gate sees only what matured by T
-def test_a_log_outcome_that_matured_after_T_does_not_change_the_next_decision(tmp_path):
-    """Week 1 (2027-01-01) is decided, its h20 outcome (huge y_net, matured_at 2027-01-09, after week 2's T = 2027-01-08) is appended
-    on the weekend, then week 2 is decided on time. The gate must ignore that outcome: the decision equals the one made without it."""
-    frames = []
-    for with_outcome in (False, True):
-        w = A.make_world(tmp_path / str(with_outcome))
-        w["clock"].set("2027-01-02 12:00:00")
-        wk1 = pd.Timestamp("2027-01-01")
-
-        class P(A.FakeProvider):
-            def next_session(self, d):
-                return pd.Timestamp(d) + pd.Timedelta(days=3)
-        feats = A.FakeProvider().features(wk1, 20)
-        fl.decide(wk1, log=w["log"], provider=P(last_price=wk1, features=feats), models=w["store"], calibration=w["cal"])
-        if with_outcome:
-            w["clock"].set("2027-01-10 12:00:00")
-            out = pd.DataFrame({"decision_date": wk1, "symbol": feats["symbol"], "horizon": 20, "y_net": 50.0, "fill_status": "FILLED",
-                                "matured_at": pd.Timestamp("2027-01-09")})
-            w["log"].append_outcome(wk1, 20, out)
-        w["clock"].set("2027-01-10 13:00:00")
-        fl.decide(T, log=w["log"], provider=A.FakeProvider(features=feats), models=w["store"], calibration=w["cal"])
-        frames.append(w["log"].read_decision(T).drop(columns=["decision_date"]).reset_index(drop=True))
-    pd.testing.assert_frame_equal(frames[0], frames[1])
-
-
 def test_the_regime_and_the_models_are_part_of_the_chain_not_only_the_week(tmp_path):
     w = A.make_world(tmp_path)
     A.run_decide(w)
-    (b,) = w["log"].blocks()
+    (b,) = A.after_go_live(w["log"])
     assert b["model_hash"] == w["store"].model_hash(2027) and b["calibration_hash"] == w["cal"].hash()
     assert b["model_hash"] != b["calibration_hash"] and len(b["model_hash"]) == 64
 
@@ -508,3 +391,245 @@ def test_every_writing_path_of_the_log_proves_the_code_and_writes_nothing_when_i
     with pytest.raises(fl.Refused):
         log._append("missed", T, None, None, {})
     assert not (tmp_path / "log" / "chain.jsonl").exists() and not (tmp_path / "log" / "files").exists()
+
+
+# ================================================================================================================ round 2 and 3 (re-review)
+def _tree(root):
+    return {p: p.read_bytes() for p in Path(root).rglob("*") if p.is_file()} if Path(root).exists() else {}
+
+
+WEEK2 = pd.Timestamp("2027-01-15")
+
+
+def _decide(w, date, **kw):
+    return fl.decide(pd.Timestamp(date), log=w["log"], provider=kw.pop("provider", None) or A.FakeProvider(last_price=date),
+                     models=w["store"], calibration=w["cal"])
+
+
+# ---- which week: decide refuses, writing nothing
+@pytest.mark.parametrize("date,match", [("2027-01-06", "last session of its week"), ("2027-01-07", "last session of its week"),
+                                        ("2027-01-09", "not a session"), ("2027-01-01", "before the go-live"),
+                                        ("2026-12-25", "before the go-live")])
+def test_decide_for_a_wrong_date_refuses_and_writes_nothing_even_long_after_its_deadline(tmp_path, date, match):
+    w = A.make_world(tmp_path)
+    w["clock"].set("2027-03-01 12:00:00")
+    before = _tree(tmp_path / "log")
+    with pytest.raises(fl.Refused, match=match):
+        _decide(w, date)
+    assert _tree(tmp_path / "log") == before and not [b for b in w["log"].blocks() if b["kind"] in ("decision", "missed")]
+
+
+def test_decide_refuses_without_a_recorded_go_live(tmp_path):
+    w = A.make_world(tmp_path)
+    log = fl.ForwardLog(tmp_path / "other_log", clock=w["clock"], commit="c0ffee")
+    with pytest.raises(fl.Refused, match="no go-live"):
+        fl.decide(T, log=log, provider=A.FakeProvider(), models=w["store"], calibration=w["cal"])
+    assert not (tmp_path / "other_log").exists()
+
+
+def test_a_calendar_that_ends_at_T_refuses_even_after_the_deadline_and_writes_no_missed_block(tmp_path):
+    w = A.make_world(tmp_path)
+    w["clock"].set("2027-01-12 08:00:00")
+    short = A.FakeProvider(calendar=pd.bdate_range("2026-12-01", T))
+    before = _tree(tmp_path / "log")
+    with pytest.raises(fl.Refused, match="no next session"):
+        fl.decide(T, log=w["log"], provider=short, models=w["store"], calibration=w["cal"])
+    assert _tree(tmp_path / "log") == before
+
+
+def test_the_weekly_picker_on_a_holiday_shortened_week_and_on_the_edges():
+    cal = pd.bdate_range("2027-01-04", "2027-01-22").drop([pd.Timestamp("2027-01-08")])     # Friday 01-08 is a holiday
+    assert fl.is_week_last_session(cal, pd.Timestamp("2027-01-07")) and not fl.is_week_last_session(cal, pd.Timestamp("2027-01-06"))
+    assert fl.last_completed_week_session(cal, pd.Timestamp("2027-01-12")) == pd.Timestamp("2027-01-07")
+    assert fl.last_completed_week_session(cal, pd.Timestamp("2027-01-15")) == pd.Timestamp("2027-01-15")
+    with pytest.raises(fl.Refused):
+        fl.last_completed_week_session(cal, pd.Timestamp("2027-01-05"))                    # no completed week yet
+    with pytest.raises(fl.Refused):
+        fl.is_week_last_session(cal, pd.Timestamp("2027-01-22"))                             # the calendar's last session: next unknown
+
+
+def test_HIGH_the_real_calendar_is_built_from_the_files_on_disk_so_it_never_holds_the_next_session_in_time(tmp_path):
+    """HIGH (go-live blocker). M4Provider.sessions() is data.trading_calendar.trading_sessions(): the days for which a bhavcopy FILE exists.
+    At decide time (after Friday's 19:00 run, before Monday 09:00 IST) the newest file is Friday's, so `next_session_of` refuses; after
+    Monday's file arrives (Monday evening) the deadline has passed and decide writes MISSED. With this calendar EVERY week is refused or
+    MISSED; the tests' FakeProvider calendar runs to 2028 and hides it. Needs a forward session list (a committed holiday list)."""
+    from data.trading_calendar import trading_sessions
+    d = tmp_path / "bhav"
+    d.mkdir()
+    for day in pd.bdate_range("2026-12-01", T):
+        pd.DataFrame({"x": [1]}).to_parquet(d / f"{day.date()}.parquet")
+    real = pd.DatetimeIndex(pd.to_datetime(trading_sessions([d])))
+    assert real.max() == T
+    with pytest.raises(fl.Refused, match="no next session"):
+        fl.next_session_of(real, T)
+    assert fl.last_completed_week_session(real, T) != T                                      # --auto cannot pick Friday either
+    w = A.make_world(tmp_path / "w")
+    w["clock"].set("2027-01-10 12:00:00")                                                    # Sunday: well inside the deadline
+    with pytest.raises(fl.Refused, match="no next session"):
+        fl.decide(T, log=w["log"], provider=A.FakeProvider(calendar=real), models=w["store"], calibration=w["cal"])
+    withmon = real.append(pd.DatetimeIndex([NEXT]))                                          # Monday's file lands in the evening
+    w["clock"].set("2027-01-11 19:30:00")
+    with pytest.raises(fl.LateRefused):
+        fl.decide(T, log=w["log"], provider=A.FakeProvider(calendar=withmon), models=w["store"], calibration=w["cal"])
+
+
+# ---- go-live
+def test_go_live_is_set_once_never_backdated_and_must_be_a_session_inside_the_calendar(tmp_path):
+    log = fl.ForwardLog(tmp_path / "log", clock=A.Clock("2027-01-04 08:00:00"), commit="c0ffee")
+    cal = pd.bdate_range("2026-12-01", "2028-02-29")
+    with pytest.raises(fl.Refused, match="backdated"):
+        log.record_go_live(pd.Timestamp("2027-01-03"), calendar=cal)
+    with pytest.raises(fl.Refused, match="not a session"):
+        log.record_go_live(pd.Timestamp("2027-01-09"), calendar=cal)                         # a Saturday
+    assert not (tmp_path / "log" / "chain.jsonl").exists()
+    log.record_go_live(pd.Timestamp("2027-01-04"), calendar=cal)                             # today: allowed
+    with pytest.raises(fl.Refused, match="set once"):
+        log.record_go_live(pd.Timestamp("2027-01-11"), calendar=cal)
+    assert log.go_live() == pd.Timestamp("2027-01-04") and log.verify_chain() == []
+
+
+def test_LOW_a_go_live_date_far_in_the_future_is_accepted_and_cannot_be_corrected(tmp_path):
+    """LOW. Past the end of the calendar nothing can be checked, and the date is set once: a typo (2072 for 2027) is recorded for good
+    and decide refuses until then. Fails closed; recovery is a new log folder."""
+    log = fl.ForwardLog(tmp_path / "log", clock=A.Clock("2027-01-04 08:00:00"), commit="c0ffee")
+    log.record_go_live(pd.Timestamp("2072-01-04"), calendar=pd.bdate_range("2026-12-01", "2028-02-29"))
+    with pytest.raises(fl.Refused, match="set once"):
+        log.record_go_live(pd.Timestamp("2027-01-04"))
+
+
+def test_go_live_is_the_first_golive_block_and_interim_prints_it(tmp_path):
+    w = A.make_world(tmp_path)
+    assert "go-live: 2027-01-04" in fl.interim(w["log"]).lower()
+    assert [b["kind"] for b in w["log"].blocks()] == ["golive"]
+
+
+# ---- the pending area after a crash
+def test_a_crash_before_the_chain_line_leaves_a_pending_file_that_the_retry_sets_aside(tmp_path):
+    log = A.mklog(tmp_path, A.Clock("2027-01-09 12:00:00"))
+    _orphan(log)                                                                              # now in pending/
+    assert (log.root / "pending").is_dir() and not (log.root / "files").exists()
+    problems, warnings = log.verify_chain_report()
+    assert problems == [] and any("no chain line" in x for x in warnings)
+    A.add_week(log, "2027-01-08", "2027-01-11")                                              # the retry now works
+    assert [b["kind"] for b in log.blocks()] == ["decision"]
+    problems, warnings = log.verify_chain_report()
+    assert problems == [] and any("abandoned" in x for x in warnings)
+    kept = list((log.root / "abandoned").rglob("*.parquet"))
+    assert len(kept) == 1 and kept[0].read_bytes() == A.week_frame("2027-01-08").to_parquet(index=False)     # kept, never deleted
+
+
+def test_a_crash_after_the_chain_line_is_completed_by_the_next_write(tmp_path):
+    log = A.mklog(tmp_path, A.Clock("2027-01-09 12:00:00"))
+    A.add_week(log, "2027-01-08", "2027-01-11")
+    name = next((log.root / "files").iterdir()).name
+    (log.root / "pending").mkdir(exist_ok=True)
+    os.replace(log.root / "files" / name, log.root / "pending" / name)                       # promote never ran
+    problems, warnings = log.verify_chain_report()
+    assert problems == [] and any("not yet moved" in x for x in warnings)
+    A.add_week(log, "2027-01-15", "2027-01-18")
+    assert (log.root / "files" / name).exists() and not (log.root / "pending" / name).exists()
+    assert log.verify_chain_report() == ([], [])
+
+
+def test_a_pending_file_listed_in_the_chain_with_the_wrong_bytes_is_a_problem_and_blocks_the_next_write(tmp_path):
+    log = A.mklog(tmp_path, A.Clock("2027-01-09 12:00:00"))
+    A.add_week(log, "2027-01-08", "2027-01-11")
+    name = next((log.root / "files").iterdir()).name
+    (log.root / "pending").mkdir(exist_ok=True)
+    os.replace(log.root / "files" / name, log.root / "pending" / name)
+    (log.root / "pending" / name).write_bytes(b"tampered")
+    assert log.verify_chain()
+    with pytest.raises(fl.Refused, match="fails its hash"):
+        A.add_week(log, "2027-01-15", "2027-01-18")
+
+
+def test_LOW_a_decision_still_pending_makes_the_next_decide_crash_on_reading_it_instead_of_refusing(tmp_path):
+    """LOW. After a crash between the chain line and the move, the file is still in pending/. The next decide reads the earlier week's
+    file (the gate's own-log rows) BEFORE its first write settles the pending area, so it raises FileNotFoundError, not Refused, until
+    another write (mature, a MISSED block) settles it. Fails closed with a traceback."""
+    w = A.make_world(tmp_path)
+    w["clock"].set("2027-01-09 12:00:00")
+    _decide(w, "2027-01-08")
+    name = next(f for f in (w["log"].root / "files").iterdir() if "decision" in f.name).name
+    (w["log"].root / "pending").mkdir(exist_ok=True)
+    os.replace(w["log"].root / "files" / name, w["log"].root / "pending" / name)
+    w["clock"].set("2027-01-17 12:00:00")
+    with pytest.raises(FileNotFoundError):
+        _decide(w, "2027-01-15")
+
+
+# ---- calibration outcome batches
+def _cal_with_two_batches(tmp_path):
+    w = A.make_world(tmp_path)
+    cal = w["cal"]
+    assert len(cal._batches()) == 1
+    return w, cal
+
+
+def test_a_dropped_calibration_index_line_or_an_edited_batch_with_its_line_is_now_detected(tmp_path):
+    w, cal = _cal_with_two_batches(tmp_path)
+    assert cal.verify() == []
+    good_index = cal.index_path.read_text(encoding="utf-8")
+    cal.index_path.write_text("", encoding="utf-8")
+    assert any("not in the index" in p for p in cal.verify())
+    cal.index_path.write_text(good_index, encoding="utf-8")
+    (batch,) = cal._batches()
+    path = cal.root / batch["file"]
+    pd.read_parquet(path).assign(y_net=9.0).to_parquet(path)
+    batch["sha256"] = fl.sha256_file(path)                                                   # the attacker fixes the batch hash but not the line hash
+    cal.index_path.write_text(json.dumps(batch) + "\n", encoding="utf-8")
+    assert any("hash does not match" in p for p in cal.verify())
+    batch["line_hash"] = fl._line_hash(batch)                                                # and fixes the line hash too: the anchor still shows it
+    cal.index_path.write_text(json.dumps(batch, sort_keys=True) + "\n", encoding="utf-8")
+    assert cal.verify() == []
+    A.run_decide(w)                                                                          # a decision anchors the index head ...
+    good_head = w["log"].blocks()[-1]["meta"]["calibration_outcomes_head"]
+    assert good_head == cal.outcomes_head()
+    batch["rows"] += 1                                                                       # ... later the newest line is rewritten again
+    batch["line_hash"] = fl._line_hash(batch)
+    cal.index_path.write_text(json.dumps(batch, sort_keys=True) + "\n", encoding="utf-8")
+    problems = w["log"].verify_chain(calibration=cal)
+    assert any("anchor" in p for p in problems), problems
+
+
+def test_a_calibration_batch_dropped_with_its_file_after_a_decision_is_caught_by_the_anchor(tmp_path):
+    w, cal = _cal_with_two_batches(tmp_path)
+    A.run_decide(w)
+    assert w["log"].verify_chain(calibration=cal) == []
+    (batch,) = cal._batches()
+    cal.index_path.write_text("", encoding="utf-8")
+    (cal.root / batch["file"]).unlink()
+    assert cal.verify() == []                                                                # the calibration folder alone is consistent again
+    assert any("anchor" in p for p in w["log"].verify_chain(calibration=cal))
+
+
+# ---- corrections
+def test_a_revision_that_flips_back_is_now_listed(tmp_path):
+    log = _decided_log(tmp_path)
+    log.clock.set("2027-03-01 12:00:00")
+    fl.mature(log, _Prov(0.01))
+    fl.recheck(log, _Prov(0.5))
+    assert fl.recheck(log, _Prov(0.01)) == {"corrections": 2, "same": 0}
+    last = [b for b in log.blocks() if b["kind"] == "correction" and b["horizon"] == 20][-1]
+    assert float(log._read_block_file(last)["y_net"].iloc[0]) == 0.01
+    assert fl.recheck(log, _Prov(0.01)) == {"corrections": 0, "same": 2}                      # and then it settles
+
+
+# ---- the gate still sees only what matured by T (week 2 decided after week 1's outcome arrived over the weekend)
+def test_a_log_outcome_that_matured_after_T_does_not_change_the_next_decision(tmp_path):
+    frames = []
+    wk1 = pd.Timestamp("2027-01-08")
+    feats = A.FakeProvider().features(wk1, 20)
+    for with_outcome in (False, True):
+        w = A.make_world(tmp_path / str(with_outcome))
+        w["clock"].set("2027-01-09 12:00:00")
+        fl.decide(wk1, log=w["log"], provider=A.FakeProvider(last_price=wk1, features=feats), models=w["store"], calibration=w["cal"])
+        if with_outcome:
+            w["clock"].set("2027-01-17 12:00:00")
+            out = pd.DataFrame({"decision_date": wk1, "symbol": feats["symbol"], "horizon": 20, "y_net": 50.0, "fill_status": "FILLED",
+                                "matured_at": pd.Timestamp("2027-01-16")})                    # after week 2's T (2027-01-15)
+            w["log"].append_outcome(wk1, 20, out)
+        w["clock"].set("2027-01-17 13:00:00")
+        fl.decide(WEEK2, log=w["log"], provider=A.FakeProvider(last_price=WEEK2, features=feats), models=w["store"], calibration=w["cal"])
+        frames.append(w["log"].read_decision(WEEK2).drop(columns=["decision_date"]).reset_index(drop=True))
+    pd.testing.assert_frame_equal(frames[0], frames[1])
