@@ -36,6 +36,10 @@ class FakeRunner:
         c = " ".join(map(str, cmd))
         if "rev-parse" in c:
             return 0, self.sha + chr(10)
+        if "merge-base" in c:                                                     # R25-6: an unresolvable base fails closed, so the fake resolves one
+            return 0, "c" * 40 + chr(10)
+        if " show " in c:                                                         # and has no committed files at that base (git says "not found")
+            return 128, "fatal: path not found" + chr(10)
         if "-m pip install" in c:
             return self.pip_rc, ("ERROR: could not install" if self.pip_rc else "ok")
         if "freeze" in c:
