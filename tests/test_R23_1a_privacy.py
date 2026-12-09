@@ -198,7 +198,7 @@ def test_rotation_drill_restores_from_backup_and_reads_every_value(tmp_path, mas
     crypto.write_master_key_file(keyfile, master)
     vault = crypto.Vault.create(tmp_path / "store" / "keystore.json", crypto.load_master_key(file=keyfile))
     rec = _filled(vault, tmp_path)
-    blob = crypto.backup_master_key(master, "correct horse battery staple", **FAST)           # 1 back up
+    blob = crypto.backup_master_key(master, "correct horse battery staple")           # 1 back up (the real cost: restore refuses less)
     (tmp_path / "offline").mkdir()
     (tmp_path / "offline" / "master.backup").write_bytes(blob)
     old = vault.active_key_id
@@ -220,7 +220,7 @@ def test_rotation_drill_restores_from_backup_and_reads_every_value(tmp_path, mas
 
 # ---------------------------------------------------------------------------------------------------------------- DATA-9 custody
 def test_key_backup_is_encrypted(master):
-    blob = crypto.backup_master_key(master, "pass phrase one", **FAST)
+    blob = crypto.backup_master_key(master, "pass phrase one")
     assert crypto.SCRYPT_N >= 2 ** 17 and crypto.SCRYPT_R == 8                                  # OWASP scrypt cost for the real default
     for needle in (master, master.hex().encode(), base64.b64encode(master), base64.urlsafe_b64encode(master), b"pass phrase one"):
         assert needle not in blob
@@ -394,14 +394,14 @@ def test_no_password_field_in_any_model():
 
 def test_cli_init_backup_rotate_restore_cycle(tmp_path, monkeypatch, capsys):
     from api.privacy import __main__ as cli
-    keyfile, store, rows, backup = tmp_path / "m.key", tmp_path / "ks.json", tmp_path / "rows.json", tmp_path / "off" / "m.backup"
+    keyfile, store, rows, backup = tmp_path / "keys" / "m.key", tmp_path / "store" / "ks.json", tmp_path / "rows.json", tmp_path / "off" / "m.backup"
     monkeypatch.setenv("LYNX_BACKUP_PASSPHRASE", "a long passphrase for the test")
     base = ["--master-key-file", str(keyfile), "--key-store", str(store)]
     assert cli.main([*base, "init"]) == 0 and keyfile.exists() and store.exists()
     vault = crypto.Vault.open(store, crypto.load_master_key(file=keyfile))
     rec = records.EncryptedRecords(vault, rows)
     rec.put("u1", email="a@b.com", payment_reference="p1", device_label="d1")
-    assert cli.main([*base, "backup", "--out", str(backup), "--scrypt-n", "4096"]) == 0 and backup.exists()
+    assert cli.main([*base, "backup", "--out", str(backup)]) == 0 and backup.exists()
     assert cli.main([*base, "rotate", "--new-key", "--records", str(rows)]) == 0
     assert records.EncryptedRecords(crypto.Vault.open(store, crypto.load_master_key(file=keyfile)), rows).key_ids_in_use() == {"k2"}
     assert cli.main([*base, "rotate", "--records", str(rows)]) == 0                                # idempotent: nothing more to rewrite
