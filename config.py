@@ -45,6 +45,8 @@ PIT_FEATURE_STORE = PROCESSED_DATA_DIR / "pit_features.parquet"
 # one file per year) live as Parquet, not in Postgres.
 ADJUSTED_PRICES_DIR = PROCESSED_DATA_DIR / "adjusted"
 UNIVERSE_DIR = PROCESSED_DATA_DIR / "universe"
+FORWARD_LOG_DIR = PROCESSED_DATA_DIR / "forward_log"          # R24-1: the forward paper log (its own folder; the old paper_log is untouched)
+FORWARD_LOG_HEAD_FILE = PROJECT_ROOT / "docs" / "vanta" / "forward_log_head.txt"     # the latest block hash; the owner commits it
 INDICATORS_CHECKPOINT = PROCESSED_DATA_DIR / "indicators_checkpoint.json"
 
 # Stage 10 feature blocks: one Parquet file per symbol per block, row-aligned to that symbol's

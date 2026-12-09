@@ -62,6 +62,10 @@ class WeekClosed(Refused):
     """The week already has a decision or a MISSED block; it can never be written again."""
 
 
+class NotMatured(Refused):
+    """An outcome offered before its maturity session."""
+
+
 class LateRefused(Refused):
     """Past 09:00:00 IST of the next session: the week was recorded as MISSED instead."""
 
@@ -254,7 +258,7 @@ class ForwardLog:
         self._check_outcome_frame(week, horizon, frame)
         due = pd.to_datetime(frame["matured_at"]).max()
         if pd.isna(due) or self.now().date() < due.date():
-            raise Refused(f"the outcome of {_day(week)} h{horizon} has not matured (matured at {due}); written only on or after that session")
+            raise NotMatured(f"the outcome of {_day(week)} h{horizon} has not matured (matured at {due}); written only on or after that session")
         return self._append("outcome", week, int(horizon), _parquet_bytes(frame),
                             dict(n_rows=int(len(frame)), matured_at=_day(due)), b["model_hash"], b["calibration_hash"])
 
@@ -513,6 +517,15 @@ def _log_rows(log: ForwardLog, T: pd.Timestamp, h: int, r: int) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
+def _score(models: ModelStore, year: int, h: int, r: int, X: pd.DataFrame) -> np.ndarray:
+    """Run r's B1: the mean of its five seed models; a row with every input missing scores NaN (never a model output on an all-NaN vector)."""
+    cols = models.cols
+    preds = np.array([np.asarray(m.predict(X[cols].to_numpy(float)), float) for m in models.load(year, h, r)])
+    b1 = preds.mean(axis=0)
+    b1[X[cols].isna().all(axis=1).to_numpy()] = np.nan
+    return b1
+
+
 def _refuse_inputs(X: pd.DataFrame, cols) -> None:
     miss = [c for c in cols if c not in X.columns]
     if miss:
@@ -561,11 +574,8 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
         _refuse_inputs(X, cols)
         pi, version = provider.regime(T, h)
         symbols = X["symbol"].to_numpy()
-        nan_rows = X[cols].isna().all(axis=1).to_numpy()
         for r in RUNS:
-            preds = np.array([np.asarray(m.predict(X[cols].to_numpy(float)), float) for m in models.load(year, h, r)])
-            b1 = preds.mean(axis=0)
-            b1[nan_rows] = np.nan
+            b1 = _score(models, year, h, r, X)
             today = pd.DataFrame({"decision_date": T, "symbol": symbols, "horizon": h, "b1": b1, "y_net": np.nan,
                                   "fill_status": "PENDING", "matured_at": pd.NaT, "hmm_version": version})
             today["regime_posterior"] = [list(pi)] * len(today)
@@ -589,6 +599,109 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
                 out.append(f)
     frame = pd.concat(out, ignore_index=True)
     return log.append_decision(T, frame, nxt, model_hash=models.model_hash(year), calibration_hash=calibration.hash())
+
+
+# ------------------------------------------------------------------------------------------------------------------ calibrate, mature
+def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_year: int) -> str:
+    """Score the weeks (2026-01-02 up to the last week before go-live) with the `model_year` models (the 2027 models) into the calibration
+    folder, under the published-by rule the provider applies. Refuses if the file exists or the models fail their hashes. Writes nothing to
+    the log. Computes no FDR, return or publication figure."""
+    if cal.manifest_path.exists() or cal.scores_path.exists():
+        raise Refused("the calibration file already exists; it is never rebuilt")
+    if not models.exists(model_year):
+        raise Refused(f"no models for {model_year}")
+    bad = models.verify(model_year)
+    if bad:
+        raise Refused(f"the {model_year} model files fail their hashes (model check): {bad[:3]}")
+    weeks = [pd.Timestamp(w).normalize() for w in weeks]
+    if not weeks:
+        raise Refused("no weeks to score")
+    parts = []
+    for T in weeks:
+        for h in HORIZONS:
+            X = provider.features(T, h).reset_index(drop=True)
+            _refuse_inputs(X, models.cols)
+            pi, version = provider.regime(T, h)
+            for r in RUNS:
+                parts.append(pd.DataFrame({"decision_date": T, "symbol": X["symbol"].to_numpy(), "horizon": h, "run": r,
+                                           "b1": _score(models, model_year, h, r, X), "regime_posterior": [list(pi)] * len(X),
+                                           "hmm_version": version}))
+    return cal.build(pd.concat(parts, ignore_index=True), last_week=max(weeks))
+
+
+def mature_calibration(cal: Calibration, provider) -> dict:
+    """Append the calibration weeks' outcomes as they mature (never revised): one batch per (week, horizon) the data can give now."""
+    s = pd.read_parquet(cal.scores_path, columns=["decision_date", "horizon"]).drop_duplicates()
+    have = cal._existing_keys()
+    done = {(pd.Timestamp(d), int(h)) for d, h in zip(have["decision_date"], have["horizon"])} if len(have) else set()
+    written = not_yet = already = 0
+    for d, h in sorted((pd.Timestamp(d), int(h)) for d, h in zip(s["decision_date"], s["horizon"])):
+        if (d, h) in done:
+            already += 1
+            continue
+        frame = provider.outcomes(d, h)
+        if frame is None:
+            not_yet += 1
+            continue
+        try:
+            cal.append_outcomes(frame)
+            written += 1
+        except Refused as exc:
+            if "matured" not in str(exc):
+                raise
+            not_yet += 1
+    return {"written": written, "not_yet": not_yet, "already": already}
+
+
+def mature(log: ForwardLog, provider) -> dict:
+    """Write each decided week's outcome once it has matured, from the data the provider reads now. Never rewrites one, never asks about a
+    MISSED week."""
+    out = {"written": 0, "not_yet": 0, "already": 0}
+    for b in log._of("decision"):
+        w = pd.Timestamp(b["week"])
+        for h in HORIZONS:
+            if log._of("outcome", w, h):
+                out["already"] += 1
+                continue
+            frame = provider.outcomes(w, h)
+            if frame is None:
+                out["not_yet"] += 1
+                continue
+            try:
+                log.append_outcome(w, h, frame)
+                out["written"] += 1
+            except NotMatured:
+                out["not_yet"] += 1
+    return out
+
+
+def recheck(log: ForwardLog, provider) -> dict:
+    """Re-read the data for outcomes already on file. A difference goes to the corrections list (once per distinct content); the outcome
+    itself is never changed and corrections are never judged."""
+    out = {"corrections": 0, "same": 0}
+    for b in log._of("outcome"):
+        w, h = pd.Timestamp(b["week"]), int(b["horizon"])
+        new = provider.outcomes(w, h)
+        if new is None:
+            continue
+        cols = [c for c in OUTCOME_COLUMNS if c not in ("matured_at",)]
+        prior = [log.read_outcome(w, h)] + [log._read_block_file(c) for c in log._of("correction", w, h)]
+        if any(_same_outcome(new, p, cols) for p in {0: prior[0], len(prior) - 1: prior[-1]}.values()):
+            out["same"] += 1
+            continue
+        log.append_correction(w, h, new, note="re-read after the outcome was written; differs from the last version on file")
+        out["corrections"] += 1
+    return out
+
+
+def _same_outcome(a: pd.DataFrame, b: pd.DataFrame, cols) -> bool:
+    key = ["decision_date", "symbol", "horizon"]
+    m = a[cols].merge(b[cols], on=key, how="outer", suffixes=("_a", "_b"), indicator=True)
+    if (m["_merge"] != "both").any():
+        return False
+    ya, yb = m["y_net_a"].to_numpy(float), m["y_net_b"].to_numpy(float)
+    return bool(np.array_equal(np.isnan(ya), np.isnan(yb)) and np.allclose(np.nan_to_num(ya), np.nan_to_num(yb), atol=1e-12, rtol=0)
+                and (m["fill_status_a"] == m["fill_status_b"]).all())
 
 
 # ------------------------------------------------------------------------------------------------------------------ interim, judge

@@ -136,7 +136,7 @@ def test_cli_verify_chain_interim_and_judge_on_a_tmp_log(tmp_path, capsys):
     out = capsys.readouterr().out
     assert out.lower().count("interim, not a verdict") == 1 and "Weeks on file: 1" in out
     assert cli.main(["--root", str(tmp_path / "log"), "judge", "--horizon", "20"]) == 2
-    assert "1 of 52" in capsys.readouterr().err + out
+    assert "0 of 52" in capsys.readouterr().err + out
     next((tmp_path / "log" / "files").iterdir()).write_bytes(b"tampered")
     assert cli.main(["--root", str(tmp_path / "log"), "verify-chain"]) == 1
 
@@ -204,3 +204,33 @@ def test_config_has_the_forward_log_paths_and_they_sit_outside_the_old_paper_log
     assert config.FORWARD_LOG_DIR == config.PROCESSED_DATA_DIR / "forward_log"
     assert "paper_log" not in str(config.FORWARD_LOG_DIR)
     assert config.FORWARD_LOG_HEAD_FILE.name == "forward_log_head.txt"
+
+
+def test_mature_calibration_appends_each_week_once_after_it_matured(tmp_path):
+    clock = A.Clock("2027-01-03 12:00:00")
+    store = fl.ModelStore(tmp_path / "models", cols=A.COLS, loader=A.load_linear)
+    store.fit(2027, lambda h, r, s, d: d.write_text(json.dumps({"w": [(s + 1) * 0.1, 0.05]}), encoding="utf-8"), A.good_panel())
+    cal = fl.Calibration(tmp_path / "cal", clock=clock)
+    weeks = [pd.Timestamp("2026-01-02"), pd.Timestamp("2026-01-09")]
+    fl.calibrate(cal, store, A.FakeProvider(), weeks, model_year=2027)
+    prov = OutcomeProvider()
+    clock.set("2027-02-01 12:00:00")
+    assert fl.mature_calibration(cal, prov) == {"written": 0, "not_yet": 4, "already": 0}
+    clock.set("2027-03-02 12:00:00")
+    assert fl.mature_calibration(cal, prov) == {"written": 4, "not_yet": 0, "already": 0}
+    assert fl.mature_calibration(cal, prov) == {"written": 0, "not_yet": 0, "already": 4}
+    assert cal.verify() == [] and len(cal.frame().dropna(subset=["y_net"])) > 0
+
+
+def test_the_log_s_own_weeks_reach_the_gate_only_with_their_matured_outcomes(tmp_path):
+    w = A.make_world(tmp_path)
+    A.run_decide(w)
+    later = pd.Timestamp("2027-04-01")
+    before = fl._log_rows(w["log"], later, 20, 0)
+    assert len(before) == 30 and before["y_net"].isna().all() and before["matured_at"].isna().all()
+    w["clock"].set("2027-03-01 20:00:00")
+    fl.mature(w["log"], OutcomeProvider())
+    after = fl._log_rows(w["log"], later, 20, 0)
+    assert len(after) == 30 and (after["y_net"] == 0.01).all() and (after["matured_at"] == pd.Timestamp("2027-03-01")).all()
+    assert all(len(p) == 3 for p in after["regime_posterior"])
+    assert len(fl._log_rows(w["log"], T, 20, 0)) == 0          # a week is never its own calibration
