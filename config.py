@@ -7,6 +7,7 @@ itself.
 
 from pathlib import Path
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()  # reads .env if present; never commits secrets
@@ -124,9 +125,21 @@ def _require_env(name: str) -> str:
     return value
 
 
+def _port_env(name: str, default: int) -> int:
+    """An integer 1..65535 from the environment (unset: `default`). Anything else, empty included, raises and names the variable, never its value:
+    a port is pasted into a URL, so `1@evil.example` would otherwise move the host (and the password with it)."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    text = raw.strip()
+    if re.fullmatch(r"[0-9]{1,5}", text) and 1 <= int(text) <= 65535:
+        return int(text)
+    raise RuntimeError(f"{name} must be an integer from 1 to 65535")
+
+
 def _redis_url() -> str:
     from urllib.parse import quote
-    port = os.getenv("REDIS_HOST_PORT", "6379").strip() or "6379"
+    port = _port_env("REDIS_HOST_PORT", 6379)
     return f"redis://:{quote(_require_env('REDIS_PASSWORD'), safe='')}@127.0.0.1:{port}/0"
 
 
