@@ -279,7 +279,7 @@ def test_a_short_text_is_untouched_by_the_cap():
 
 
 def test_the_marker_counts_the_dropped_characters():
-    out = scrubber.scrub("y" * (scrubber.SCRUB_MAX + 123))
+    out = scrubber.scrub("ab " * ((scrubber.SCRUB_MAX + 123) // 3 + 1))
     n = int(out.rsplit("[TRUNCATED ", 1)[1].split(" ")[0])
     assert 123 <= n <= 123 + 300 and len(out) < scrubber.SCRUB_MAX + 60
 
