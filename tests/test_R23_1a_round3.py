@@ -259,3 +259,65 @@ def test_a_stored_value_with_changed_spare_base64_bits_is_refused_not_decrypted(
                     v.decrypt("email", head + c)
                 return
     pytest.fail("no spare-bit variant found in 200 values (the ciphertext length leaves no spare bits?)")
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 4: bounded cost (TESTER MEDIUM)
+def test_a_secret_after_the_cap_never_appears_in_the_output():
+    secret = "late.person@example.com"
+    out = scrubber.scrub("x " * 4500 + secret + " tail")
+    assert secret not in out and "late.person" not in out and "[TRUNCATED" in out
+
+
+def test_a_secret_split_by_the_cut_leaves_no_half_secret():
+    cap = scrubber.SCRUB_MAX
+    out = scrubber.scrub("a " * ((cap - 10) // 2) + "half.person@example.com" + "z" * 5000)
+    assert "half.person" not in out and "half.pers" not in out
+
+
+def test_a_short_text_is_untouched_by_the_cap():
+    assert scrubber.scrub("hello a@example.com") == "hello [REDACTED]" and "TRUNCATED" not in scrubber.scrub("x" * scrubber.SCRUB_MAX)
+
+
+def test_the_marker_counts_the_dropped_characters():
+    out = scrubber.scrub("y" * (scrubber.SCRUB_MAX + 123))
+    n = int(out.rsplit("[TRUNCATED ", 1)[1].split(" ")[0])
+    assert 123 <= n <= 123 + 300 and len(out) < scrubber.SCRUB_MAX + 60
+
+
+def test_exception_text_and_extra_values_are_capped_too(sink_buf):
+    from loguru import logger
+    big = "q" * 50_000 + "tail.secret@example.com"
+    try:
+        raise ValueError(big)
+    except ValueError:
+        logger.bind(blob=big).exception("boom")
+    out = sink_buf.getvalue()
+    assert "tail.secret" not in out and out.count("[TRUNCATED") >= 2 and len(out) < 40_000
+
+
+@pytest.fixture
+def sink_buf():
+    import io
+    from loguru import logger
+    buf = io.StringIO()
+    logger.remove()
+    hid = logger.add(buf, format="{message} | {extra}", level="DEBUG")
+    scrubber.install()
+    yield buf
+    logger.remove(hid)
+    scrubber.uninstall()
+    logger.add(lambda m: None)
+
+
+@pytest.mark.parametrize("text", ["a" * 100_000 + "@", "%40" * 40_000, "4" * 100_000, "@" + "a." * 40_000, "Bearer " + "a" * 100_000,
+                                  "eyJ" + "a" * 100_000, "basic " + "a" * 100_000],
+                         ids=["at", "pct40", "digits", "dots", "bearer", "jwt", "basic"])
+def test_every_pattern_is_linear_on_hundred_thousand_characters_when_called_through_the_cap_or_directly(text):
+    import time
+    t = time.perf_counter()
+    scrubber.scrub(text)
+    assert time.perf_counter() - t < 0.5
+    t = time.perf_counter()
+    for rx in (scrubber._EMAIL, scrubber._JWT, scrubber._BASIC, scrubber._BEARER, scrubber._CARD, scrubber._PHONE, scrubber._HEX64):
+        rx.sub("x", text[:scrubber.SCRUB_MAX])
+    assert time.perf_counter() - t < 1.0

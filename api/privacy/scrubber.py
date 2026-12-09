@@ -13,11 +13,11 @@ from api.privacy.register import PERSONAL_FIELDS
 
 REDACTED = "[REDACTED]"
 _AT = r"(?:@|%40|&#0*64;|&#x0*40;|&commat;)"
-_EMAIL = re.compile(r"""(?:"[^"\r\n]+"|[\w.%+'-]+)""" + _AT + r"""[\w.-]+\.\w{2,}""", re.IGNORECASE)         # \w is Unicode: local parts and IDN domains
-_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*")
-_BASIC = re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=_-]{6,}")
+_EMAIL = re.compile(r"""(?:"[^"\r\n]{1,64}"|[\w.%+'-]{1,64})""" + _AT + r"""[\w.-]{1,253}\.\w{2,}""", re.IGNORECASE)         # \w is Unicode: local parts and IDN domains
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{5,4096}\.[A-Za-z0-9_-]{0,4096}")
+_BASIC = re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=_-]{6,4096}")
 _SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*"|'[^']*'|[^\s,;}&]+)""")
-_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+")
+_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{1,4096}")
 _PAYMENT_ID = re.compile(r"(?<![A-Za-z0-9])(?:pay|order|rzp|txn|cust)_[A-Za-z0-9]{6,}")      # payment-provider references (Razorpay style)
 _HEX64 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 _CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
@@ -42,7 +42,25 @@ def _card(match: re.Match) -> str:
     return REDACTED if 13 <= len(digits) <= 19 and _luhn(digits) else match.group(0)
 
 
+SCRUB_MAX = 8000                                                           # characters of one message, exception text or extra value that are scrubbed
+_CUT_BACK = 300                                                            # the cut backs up to a separator within this many characters, so no half secret stays
+_SEPARATORS = " \t\r\n,;\"'=&?/<>()[]{}"
+
+
 def scrub(text: str) -> str:
+    """Scrub at most SCRUB_MAX characters; the rest is DROPPED and replaced by "[TRUNCATED n chars]", so nothing unscrubbed is ever logged and the cost is
+    bounded (the patterns are bounded too: an attacker-sized string cannot stall logging)."""
+    if len(text) > SCRUB_MAX:
+        cut = SCRUB_MAX
+        for i in range(SCRUB_MAX - 1, SCRUB_MAX - _CUT_BACK, -1):
+            if text[i] in _SEPARATORS:
+                cut = i
+                break
+        return _scrub(text[:cut]) + f"[TRUNCATED {len(text) - cut} chars]"
+    return _scrub(text)
+
+
+def _scrub(text: str) -> str:
     text = _FIELD_KV.sub(lambda m: m.group("k") + REDACTED, text)
     text = _SECRET_KV.sub(lambda m: m.group("k") + REDACTED, text)
     text = _JWT.sub(REDACTED, text)
