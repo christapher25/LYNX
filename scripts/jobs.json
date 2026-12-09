@@ -416,8 +416,8 @@
     "history_guard_verify": {
       "description": "Row 20 history guard: after a rebuild, verify every row dated <= the snapshot cutoff is unchanged (only ADJ_* price columns of symbols with a NEW factor-bearing corporate action may differ, listed as ALLOWED). Exit 1 on any other change: STOP and report, do not commit. Read-only.",
       "module": "scripts.history_guard",
-      "args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json", "--expected-fills", "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json"],
-      "resume_args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json", "--expected-fills", "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json"],
+      "args": ["verify", "--skip-db", "--expected-fills", "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"],
+      "resume_args": ["verify", "--skip-db", "--expected-fills", "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"],
       "max_hours": 2,
       "log_dir": "logs/jobs"
     },
@@ -603,6 +603,309 @@
       "args": ["--only", "announcements", "--start", "2026-10-25"],
       "resume_args": ["--only", "announcements", "--start", "2026-10-25"],
       "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "row21_apply": {
+      "description": "Row 21 (owner 2026-12-02 and 2026-12-08): apply ONLY the 297 owner-approved parser corrections (288 symbols) to data/raw/corporate_actions/. Parser-derived fields only, old values checked, atomic writes, a failed symbol is left untouched, rerun is a no-op. The 44 held lines are never applied. Deletes nothing. Then adjust_prices, build_universe, the feature blocks, then history_guard_verify_row21.",
+      "module": "scripts.apply_corp_action_reparse",
+      "args": ["apply", "--approved", "docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json"],
+      "resume_args": ["apply", "--approved", "docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_verify_row21": {
+      "description": "History guard after the row 21 apply and rebuilds: the standing guard plus the owner-approved list of 297 (--expected-reparse). No exemption. Any failure = stop and ask the owner. Read-only.",
+      "module": "scripts.history_guard",
+      "args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json", "--expected-fills", "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json", "--expected-reparse", "docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json"],
+      "resume_args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-11-10_precutoff_corporate_actions.json", "--expected-fills", "docs/agent-team/corrections/2026-11-12_guard_expected_fills.json", "--expected-reparse", "docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m4_mech_score": {
+      "description": "M4 mechanics check (LightGBM stand-in, 2020-2022, h=20): NOT a result. Writes data/processed/m4_mechanics/ only. RAM gate 3 GB.",
+      "module": "scripts.run_m4",
+      "args": ["--score", "--horizon", "20", "--mechanics-check"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m4_mech_cell": {
+      "description": "M4 mechanics check, cell h=20 floor: NOT a result.",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "20", "--impact", "floor", "--mechanics-check"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "m4_mech_report": {
+      "description": "M4 mechanics check, report under data/processed/m4_mechanics/: NOT a result.",
+      "module": "scripts.run_m4",
+      "args": ["--report", "--mechanics-check"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "m4_tune_h20": {
+      "description": "M4 (owner approved 2026-12-08, docs/vanta/M4_PREREG.md): tuning on fold 0's inner split only, h=20. Run FIRST (builds candidates and inputs). LEAD commits the values before any --score. RAM gate 3 GB.",
+      "module": "scripts.run_m4",
+      "args": ["--tune", "--horizon", "20"],
+      "max_hours": 4,
+      "log_dir": "logs/jobs"
+    },
+    "m4_tune_h60": {
+      "description": "M4 tuning on fold 0's inner split only, h=60.",
+      "module": "scripts.run_m4",
+      "args": ["--tune", "--horizon", "60"],
+      "max_hours": 4,
+      "log_dir": "logs/jobs"
+    },
+    "m4_tune_h5": {
+      "description": "M4 tuning on fold 0's inner split only, h=5.",
+      "module": "scripts.run_m4",
+      "args": ["--tune", "--horizon", "5"],
+      "max_hours": 4,
+      "log_dir": "logs/jobs"
+    },
+    "m4_score_h20": {
+      "description": "M4 scoring, 5 runs of 5 models, h=20. Only after the tuned values are committed. Resumable per run. RAM gate 3 GB.",
+      "module": "scripts.run_m4",
+      "args": ["--score", "--horizon", "20"],
+      "max_hours": 8,
+      "log_dir": "logs/jobs"
+    },
+    "m4_score_h60": {
+      "description": "M4 scoring, 5 runs of 5 models, h=60. Resumable per run.",
+      "module": "scripts.run_m4",
+      "args": ["--score", "--horizon", "60"],
+      "max_hours": 8,
+      "log_dir": "logs/jobs"
+    },
+    "m4_score_h5": {
+      "description": "M4 scoring, 5 runs of 5 models, h=5 (reported, not judged). Resumable per run.",
+      "module": "scripts.run_m4",
+      "args": ["--score", "--horizon", "5"],
+      "max_hours": 8,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h20_floor": {
+      "description": "M4 cell h=20 floor, all 5 runs (JUDGED).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "20", "--impact", "floor"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h60_floor": {
+      "description": "M4 cell h=60 floor, all 5 runs (JUDGED).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "60", "--impact", "floor"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h5_floor": {
+      "description": "M4 cell h=5 floor, all 5 runs (reported).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "5", "--impact", "floor"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h20_zero": {
+      "description": "M4 cell h=20 zero impact, all 5 runs (reported).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "20", "--impact", "zero"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h60_zero": {
+      "description": "M4 cell h=60 zero impact, all 5 runs (reported).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "60", "--impact", "zero"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_h5_zero": {
+      "description": "M4 cell h=5 zero impact, all 5 runs (reported).",
+      "module": "scripts.run_m4",
+      "args": ["--horizon", "5", "--impact", "zero"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m4_report": {
+      "description": "M4 report: logs/m4_report.md. Then STOP for the owner.",
+      "module": "scripts.run_m4",
+      "args": ["--report"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_snapshot_row21": {
+      "description": "Owner 2026-12-08 (K), ONE RUN ONLY: new history-guard baseline, cutoff 2026-09-29, of the data as it is after row 21. The old snapshot was first moved to logs/history_guard_20261110/ and is kept. No --force: refuses to overwrite. Read-only on data.",
+      "module": "scripts.history_guard",
+      "args": ["snapshot", "--cutoff", "2026-09-29", "--skip-db"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_verify_strict": {
+      "description": "History guard against the 2026-12-08 baseline with no expected changes or fills. Any failure = stop and ask the owner. Read-only.",
+      "module": "scripts.history_guard",
+      "args": ["verify", "--skip-db"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_verify_flows_fill": {
+      "description": "History guard against the 2026-12-08 baseline after the FII flows catch-up (owner C): only the declared late fill of FII flows for 2026-09-28 and 2026-09-29 is allowed. Any other failure = stop and ask the owner. Read-only.",
+      "module": "scripts.history_guard",
+      "args": ["verify", "--skip-db", "--expected-fills", "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "refresh_nsdl_fpi": {
+      "description": "Owner C (2026-12-08): NSDL FPI flows catch-up from September 2026 to now (R20-11 step). Writes data/raw only; deletes nothing. Then features_flows, then history_guard_verify_flows_fill. RAM gate 2 GB.",
+      "module": "scripts.run_data_refresh",
+      "args": ["--only", "nsdl_fpi", "--start", "2026-09-01"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "audit_nsdl_absent_sessions": {
+      "description": "Stage 10 flows: re-run the NSDL absence audit after the flows catch-up (new session without a figure: 2026-11-09). Re-fetches NSDL month pages; rewrites data/raw/nsdl_fpi/_absent_sessions.csv only.",
+      "module": "data.audit_nsdl_absent_sessions",
+      "args": [],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_score_h20": {
+      "description": "Data-corrected M3 re-run (owner 2026-12-02 step 3; M3_PREREG.md unchanged, committed tuned parameters, no tuning): B1 scoring, h=20. Run FIRST: builds the candidate table. Run only after history_guard_verify_row21 is accepted. Writes data/processed/m3_datafix/ only. RAM gate 3 GB.",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "20", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 5,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_score_h60": {
+      "description": "Data-corrected M3 re-run: B1 scoring, h=60. After m3fix_score_h20.",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "60", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_score_h5": {
+      "description": "Data-corrected M3 re-run: B1 scoring, h=5 (reported, not judged).",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "5", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h20_floor": {
+      "description": "Data-corrected M3 gate cell, h=20, floor (JUDGED cell of the original).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "20", "--impact", "floor", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h20_zero": {
+      "description": "Data-corrected M3 gate cell, h=20, zero impact (reported).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "20", "--impact", "zero", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h60_floor": {
+      "description": "Data-corrected M3 gate cell, h=60, floor (JUDGED cell of the original).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "60", "--impact", "floor", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h60_zero": {
+      "description": "Data-corrected M3 gate cell, h=60, zero impact (reported).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "60", "--impact", "zero", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h5_floor": {
+      "description": "Data-corrected M3 gate cell, h=5, floor (reported).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "5", "--impact", "floor", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_h5_zero": {
+      "description": "Data-corrected M3 gate cell, h=5, zero impact (reported).",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "5", "--impact", "zero", "--tag", "datafix", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3fix_report": {
+      "description": "Data-corrected M3 report: logs/m3_report_datafix.md (logs/m3_report.md untouched). Runs the invariant suite for criterion 1. Then STOP for the owner.",
+      "module": "scripts.run_m3",
+      "args": ["--report", "--tag", "datafix", "--data-end", "2026-09-30", "--approved", "docs/agent-team/corrections/2026-11-16_row21_approved_reparse.json"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_score_h20": {
+      "description": "NOT PRE-REGISTERED diagnostic (owner 2026-12-08, H): M3 without the raw fut_oi level. B1 scoring, h=20. Run FIRST, only after m3fix_report. RAM gate 3 GB.",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "20", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 5,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_score_h60": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): B1 scoring, h=60.",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "60", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_score_h5": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): B1 scoring, h=5.",
+      "module": "scripts.run_m3",
+      "args": ["--score", "--horizon", "5", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h20_floor": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=20, floor.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "20", "--impact", "floor", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h20_zero": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=20, zero impact.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "20", "--impact", "zero", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h60_floor": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=60, floor.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "60", "--impact", "floor", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h60_zero": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=60, zero impact.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "60", "--impact", "zero", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h5_floor": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=5, floor.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "5", "--impact", "floor", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_h5_zero": {
+      "description": "NOT PRE-REGISTERED diagnostic (no fut_oi level): cell h=5, zero impact.",
+      "module": "scripts.run_m3",
+      "args": ["--horizon", "5", "--impact", "zero", "--tag", "nofutoi", "--data-end", "2026-09-30", "--end", "2026-09-30"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "m3nofutoi_report": {
+      "description": "NOT PRE-REGISTERED diagnostic report (no fut_oi level). Then STOP for the owner with both M3 reports.",
+      "module": "scripts.run_m3",
+      "args": ["--report", "--tag", "nofutoi", "--data-end", "2026-09-30"],
+      "max_hours": 2,
       "log_dir": "logs/jobs"
     },
     "invariants": {
