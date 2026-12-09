@@ -109,6 +109,46 @@ def _git_commit() -> str:
         return "unknown"
 
 
+WATCHED_CODE = ("vanta", "scripts", "config.py")      # a tracked change here means the code that ran is not the commit named in the block
+
+
+class CodeGuard:
+    """Proves which code runs (FORWARD_PREREG section 5: each block carries the code commit; a code change that alters a score or a
+    publication needs the owner's approval). check() returns the HEAD commit, or raises Refused when the commit is unknown or
+    `git status --porcelain` shows a change to a tracked file under vanta/, scripts/ or config.py (staged or not). Untracked files and
+    changes elsewhere are allowed. The hook's GIT_* variables are dropped so they cannot point the check at another repository."""
+
+    def __init__(self, repo: Path | None = None):
+        self.repo = Path(repo) if repo else Path(__file__).resolve().parents[1]
+
+    def _git(self, *args: str) -> str:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        try:
+            got = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True, timeout=30, env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused(f"the code commit is unknown (git failed: {exc})") from exc
+        if got.returncode != 0:
+            raise Refused(f"the code commit is unknown (git {args[0]} failed in {self.repo}: {got.stderr.strip()[:200]})")
+        return got.stdout
+
+    def commit(self) -> str:
+        sha = self._git("rev-parse", "HEAD").strip()
+        if len(sha) != 40 or any(c not in "0123456789abcdef" for c in sha):
+            raise Refused(f"the code commit is unknown (git printed {sha[:60]!r})")
+        return sha
+
+    def dirty(self) -> list[str]:
+        out = self._git("status", "--porcelain", "--untracked-files=no", "--", *WATCHED_CODE)
+        return [line[3:].strip() for line in out.splitlines() if line.strip()]
+
+    def check(self) -> str:
+        sha = self.commit()
+        changed = self.dirty()
+        if changed:
+            raise Refused(f"tracked code changed since commit {sha[:10]}: {changed[:5]}; commit or revert it first (nothing was written)")
+        return sha
+
+
 def _block_hash(block: dict) -> str:
     return sha256_bytes(_json_bytes({k: v for k, v in block.items() if k != "block_hash"}))
 
@@ -117,10 +157,14 @@ def _block_hash(block: dict) -> str:
 class ForwardLog:
     """Append-only, hash-chained. There is deliberately no method that deletes, rewrites, updates or fills late."""
 
-    def __init__(self, root: Path, *, clock: Callable[[], datetime] | None = None, commit: str | None = None):
+    def __init__(self, root: Path, *, clock: Callable[[], datetime] | None = None, commit: str | None = None,
+                 guard: CodeGuard | None = None):
+        """guard: when given, every write first proves the code (CodeGuard.check) and the block carries that commit. Without a guard the
+        commit is the one passed in (tests) or `git rev-parse HEAD`."""
         self.root = Path(root)
         self.clock = clock or (lambda: datetime.now(IST))
-        self.commit = commit or _git_commit()
+        self.guard = guard
+        self.commit = commit or ("" if guard else _git_commit())
         self.chain_path = self.root / "chain.jsonl"
         self.files_dir = self.root / "files"
 
@@ -138,6 +182,11 @@ class ForwardLog:
 
     def now(self) -> datetime:
         return self.clock().astimezone(IST)
+
+    def require_clean(self) -> None:
+        """Refuse (before anything is read or written) when the guard finds an unknown commit or dirty tracked code."""
+        if self.guard is not None:
+            self.guard.check()
 
     def _of(self, kind: str, week=None, horizon=None) -> list[dict]:
         return [b for b in self.blocks() if b["kind"] == kind and (week is None or b["week"] == _day(week))
@@ -187,6 +236,7 @@ class ForwardLog:
         return sha256_bytes(data)
 
     def _append(self, kind: str, week, horizon, data: bytes | None, meta: dict, model_hash: str = "", calibration_hash: str = "") -> dict:
+        commit = self.guard.check() if self.guard is not None else self.commit
         blocks = self.blocks()
         seq = len(blocks)
         prev = blocks[-1]["block_hash"] if blocks else GENESIS
@@ -194,7 +244,7 @@ class ForwardLog:
         if data is not None:
             name = f"{seq:05d}_{kind}_{_day(week)}" + (f"_h{horizon}" if horizon is not None else "") + ".parquet"
             files[name] = self._write_file(name, data)
-        block = dict(seq=seq, kind=kind, week=_day(week), horizon=horizon, time_ist=self.now().isoformat(), commit=self.commit,
+        block = dict(seq=seq, kind=kind, week=_day(week), horizon=horizon, time_ist=self.now().isoformat(), commit=commit,
                      model_hash=model_hash, calibration_hash=calibration_hash, prev_hash=prev, files=files, meta=meta)
         block["block_hash"] = _block_hash(block)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -343,9 +393,12 @@ class ModelStore:
     def model_hash(self, year: int) -> str:
         return sha256_file(self.dir(year) / "manifest.json")
 
-    def fit(self, year: int, trainer: Callable[[int, int, int, Path], None], training_panel: pd.DataFrame) -> str:
+    def fit(self, year: int, trainer: Callable[[int, int, int, Path], None], training_panel: pd.DataFrame, *,
+            guard: CodeGuard | None = None) -> str:
         """trainer(horizon, run, seed, dest) writes one model file. Refuses if the year's models exist or any input is empty over the
         training panel. Written to a temporary folder and renamed, so a refusal or a failure leaves no half set."""
+        if guard is not None:
+            guard.check()
         if self.dir(year).exists():
             raise Refused(f"the {year} models already exist; they are never refitted")
         if not len(training_panel):
@@ -543,6 +596,7 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
     the real one. Refuses (writing nothing) if the week is closed, the inputs are stale or empty, prices after T are on disk, the year's
     models or the calibration file fail their hashes, or the year's universe file is missing. After 09:00:00 IST of the next session the
     week is recorded as MISSED and LateRefused is raised."""
+    log.require_clean()
     T = pd.Timestamp(T).normalize()
     nxt = provider.next_session(T)
     log._check_open(T)
@@ -602,10 +656,12 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
 
 
 # ------------------------------------------------------------------------------------------------------------------ calibrate, mature
-def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_year: int) -> str:
+def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_year: int, guard: CodeGuard | None = None) -> str:
     """Score the weeks (2026-01-02 up to the last week before go-live) with the `model_year` models (the 2027 models) into the calibration
     folder, under the published-by rule the provider applies. Refuses if the file exists or the models fail their hashes. Writes nothing to
     the log. Computes no FDR, return or publication figure."""
+    if guard is not None:
+        guard.check()
     if cal.manifest_path.exists() or cal.scores_path.exists():
         raise Refused("the calibration file already exists; it is never rebuilt")
     if not models.exists(model_year):
@@ -629,8 +685,10 @@ def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_ye
     return cal.build(pd.concat(parts, ignore_index=True), last_week=max(weeks))
 
 
-def mature_calibration(cal: Calibration, provider) -> dict:
+def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = None) -> dict:
     """Append the calibration weeks' outcomes as they mature (never revised): one batch per (week, horizon) the data can give now."""
+    if guard is not None:
+        guard.check()
     s = pd.read_parquet(cal.scores_path, columns=["decision_date", "horizon"]).drop_duplicates()
     have = cal._existing_keys()
     done = {(pd.Timestamp(d), int(h)) for d, h in zip(have["decision_date"], have["horizon"])} if len(have) else set()
@@ -656,6 +714,7 @@ def mature_calibration(cal: Calibration, provider) -> dict:
 def mature(log: ForwardLog, provider) -> dict:
     """Write each decided week's outcome once it has matured, from the data the provider reads now. Never rewrites one, never asks about a
     MISSED week."""
+    log.require_clean()
     out = {"written": 0, "not_yet": 0, "already": 0}
     for b in log._of("decision"):
         w = pd.Timestamp(b["week"])
@@ -678,6 +737,7 @@ def mature(log: ForwardLog, provider) -> dict:
 def recheck(log: ForwardLog, provider) -> dict:
     """Re-read the data for outcomes already on file. A difference goes to the corrections list (once per distinct content); the outcome
     itself is never changed and corrections are never judged."""
+    log.require_clean()
     out = {"corrections": 0, "same": 0}
     for b in log._of("outcome"):
         w, h = pd.Timestamp(b["week"]), int(b["horizon"])

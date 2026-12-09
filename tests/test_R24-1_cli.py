@@ -158,7 +158,7 @@ def test_cli_decide_refusal_is_a_nonzero_exit_and_writes_nothing(tmp_path):
     w = A.make_world(tmp_path)
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
                      "decide", "--date", str(T.date())], provider=A.FakeProvider(stale=True), loader=A.load_linear, cols=A.COLS,
-                    clock=w["clock"])
+                    clock=w["clock"], guard=None)
     assert code == 2 and w["log"].blocks() == []
 
 
@@ -166,7 +166,7 @@ def test_cli_decide_with_a_good_world_writes_the_week(tmp_path):
     cli = _cli()
     w = A.make_world(tmp_path)
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
-                     "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"])
+                     "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"], guard=None)
     assert code == 0 and [b["kind"] for b in w["log"].blocks()] == ["decision"]
 
 
@@ -175,7 +175,7 @@ def test_cli_decide_after_the_deadline_exits_3_and_records_missed(tmp_path):
     w = A.make_world(tmp_path)
     w["clock"].set("2027-01-11 09:00:01")
     code = cli.main(["--root", str(tmp_path / "log"), "--models", str(tmp_path / "models"), "--calibration", str(tmp_path / "cal"),
-                     "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"])
+                     "decide", "--date", str(T.date())], provider=A.FakeProvider(), loader=A.load_linear, cols=A.COLS, clock=w["clock"], guard=None)
     assert code == 3 and [b["kind"] for b in w["log"].blocks()] == ["missed"]
 
 
@@ -185,8 +185,8 @@ def test_cli_fit_models_has_no_force_option_and_refuses_a_second_fit(tmp_path):
     with pytest.raises(SystemExit):
         cli.main(["--models", str(tmp_path / "models"), "fit-models", "--year", "2027", "--force"])
     kw = dict(trainer=A.trainer, training_panel=A.good_panel(), cols=A.COLS)
-    assert cli.main(args, **kw) == 0
-    assert cli.main(args, **kw) == 2
+    assert cli.main(args, **kw, guard=None) == 0
+    assert cli.main(args, **kw, guard=None) == 2
     assert fl.ModelStore(tmp_path / "models", cols=A.COLS).verify(2027) == []
 
 

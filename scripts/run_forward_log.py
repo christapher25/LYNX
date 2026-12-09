@@ -196,10 +196,27 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, trainer=None, training_panel=None) -> int:
+_REAL_GUARD = object()
+WRITING = {"fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}
+
+
+def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, trainer=None, training_panel=None, guard=_REAL_GUARD) -> int:
+    """guard: the code guard of every writing command (default: the real one on this repository; tests pass None or a fake). Read-only
+    commands never use it."""
     args = _parser().parse_args(argv)
     root = Path(args.root) if args.root else config.FORWARD_LOG_DIR
-    log = fl.ForwardLog(root, clock=clock)
+    if args.command in WRITING:
+        guard = fl.CodeGuard() if guard is _REAL_GUARD else guard
+    else:
+        guard = None
+    try:
+        if guard is not None:
+            guard.check()          # before anything is built, read or written: an unknown commit or dirty tracked code stops here
+    except fl.Refused as exc:
+        logger.error("refused: {}", exc)
+        print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    log = fl.ForwardLog(root, clock=clock, guard=guard)
     models = fl.ModelStore(Path(args.models) if args.models else root / "models", cols=cols, loader=loader)
     cal = fl.Calibration(Path(args.calibration) if args.calibration else root / "calibration", clock=clock)
     cmd = args.command
@@ -225,15 +242,15 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             if trainer is None:
                 trainer, training_panel, real_cols = m4_training(args.year)
                 models.cols = list(real_cols)
-            h = models.fit(args.year, trainer, training_panel)
+            h = models.fit(args.year, trainer, training_panel, guard=guard)
             print(f"{args.year} models fitted; model hash {h}")
             return EXIT_OK
         provider = provider or M4Provider()
         if cmd == "calibrate":
             weeks = provider.calibration_weeks(args.start, args.end)
-            print(f"calibration hash {fl.calibrate(cal, models, provider, weeks, model_year=args.model_year)}")
+            print(f"calibration hash {fl.calibrate(cal, models, provider, weeks, model_year=args.model_year, guard=guard)}")
         elif cmd == "mature-calibration":
-            print(fl.mature_calibration(cal, provider))
+            print(fl.mature_calibration(cal, provider, guard=guard))
         elif cmd == "decide":
             b = fl.decide(pd.Timestamp(args.date), log=log, provider=provider, models=models, calibration=cal)
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
