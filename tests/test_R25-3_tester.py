@@ -36,15 +36,14 @@ def test_an_earlier_line_that_says_n_skipped_cannot_move_the_count(tmp_path):
     assert _skip_run(tmp_path, mid, name="b")[0] == 0
 
 
-def test_INFO_a_line_after_the_summary_from_stderr_fails_the_run_loudly(tmp_path):
+def test_a_line_after_the_summary_from_stderr_no_longer_changes_the_count(tmp_path):          # R25-5: was INFO (the run failed)
     """INFO. The runner concatenates stdout and stderr; any exit-time line after pytest's summary (a ResourceWarning, a plugin message) becomes the
     'final line', the count reads 0 and a run with listed skips fails. Safe, but it will confuse: take the last line that looks like a summary."""
     out = _lines(LISTED) + "\n=== 864 passed, 3 skipped in 20s ===\nException ignored in: <something>"
-    assert _skip_run(tmp_path, out)[0] == 1
+    assert _skip_run(tmp_path, out)[0] == 0
 
 
-@pytest.mark.xfail(strict=True, reason="R25-3 TESTER finding (LOW): no floor on the passed count; a run of only the listed skips passes")
-def test_XFAIL_R25_4_a_run_in_which_only_the_listed_skips_ran_does_not_pass(tmp_path):
+def test_a_run_in_which_only_the_listed_skips_ran_does_not_pass(tmp_path):
     """LOW. With every test but the listed skips removed (a deleted directory, a `collect_ignore`, an `-k` in the committed config) the run is
     '3 skipped', exit 0, collect-only '3 tests collected', and every check passes: nothing was tested. Require passed > 0 and passed + skipped +
     xfailed + xpassed = collected, or a committed minimum of collected tests."""
@@ -96,16 +95,16 @@ def test_a_merge_base_that_is_not_a_forty_hex_sha_is_never_used_and_no_show_call
     assert any("merge base unavailable" in l for l in out) and not any("show" in c for c in r.calls)
 
 
-def test_INFO_a_change_from_a_required_skip_to_may_skip_is_not_visible_in_the_diff(tmp_path):
+def test_a_change_from_a_required_skip_to_may_skip_is_shown_as_loosened(tmp_path):          # R25-5: was INFO (read as unchanged)
     """INFO. The diff compares node ids only, so loosening a required skip to `MAY-SKIP` (or editing its reason) reads as 'unchanged'."""
     clone = _clone_with(tmp_path, ["t.py::a | MAY-SKIP: anything"])
     out = CI.allowance_diff(tmp_path, SHA, clone, Runner((0, BASE), (0, "t.py::a | raw data not present\n")), {})
-    assert "  unchanged since the merge base" in out
+    assert "  loosened to MAY-SKIP: t.py::a" in out and "  unchanged since the merge base" not in out
 
 
 def test_the_diff_uses_the_validated_hashes_in_argv_and_only_reads(tmp_path):
     clone = _clone_with(tmp_path, ["t.py::a | r"])
     r = Runner((0, BASE), (0, "t.py::a | r\n"))
-    CI.allowance_diff(tmp_path, SHA, clone, r, {})
+    CI.allowance_diff(tmp_path, SHA, clone, r, {}, base="main")                       # R25-5: without --base a scripted fake looks like a merge commit
     assert r.calls[0][-2:] == [SHA, "main"] and r.calls[1][-1] == f"{BASE}:tests/invariants/ci_expected_skips.txt"
     assert all(c[0] == "git" and not set(c) & {"checkout", "reset", "clean", "push", "fetch", "rm"} for c in r.calls)
