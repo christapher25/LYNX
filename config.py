@@ -49,6 +49,10 @@ FORWARD_LOG_DIR = PROCESSED_DATA_DIR / "forward_log"          # R24-1: the forwa
 FORWARD_LOG_HEAD_FILE = PROJECT_ROOT / "docs" / "vanta" / "forward_log_head.txt"     # the latest block hash; the owner commits it
 
 
+# R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
+CI_PYTHON = os.getenv("LYNX_CI_PYTHON") or None
+
+
 def nse_holidays_path(year: int) -> Path:
     """R24-1 round 4: the committed NSE holiday list of a year (future sessions = weekdays minus these plus the special sessions)."""
     return PROJECT_ROOT / "docs" / "vanta" / f"nse_holidays_{int(year)}.json"
