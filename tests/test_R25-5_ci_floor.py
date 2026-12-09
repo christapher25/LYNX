@@ -177,3 +177,18 @@ def test_a_summary_like_text_earlier_in_the_output_is_not_the_summary(env):
 def test_no_summary_line_at_all_fails(env):
     r = Runner(passed=875, final="collected 875 items")
     assert go(env, r) == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------- LEAD's LOW: --base cannot be an option
+@pytest.mark.parametrize("bad", ["-x", "--output=/tmp/x", "-"])
+def test_a_base_that_starts_with_a_dash_is_refused_with_exit_2_before_any_command(env, bad):
+    r = Runner(passed=875)
+    assert go(env, r, base=bad) == 2
+    assert r.calls == []
+
+
+def test_merge_base_gets_end_of_options_before_the_commit(env):
+    r = Runner(passed=875)
+    go(env, r, base="release")
+    (mb,) = [c for c, _, _ in r.calls if "merge-base" in c]
+    assert mb[mb.index("merge-base") + 1:] == ["--end-of-options", SHA, "release"]

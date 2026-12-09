@@ -122,7 +122,7 @@ def resolve_base(repo, sha: str, base, runner, env) -> tuple[str, str]:
             if re.fullmatch(r"[0-9a-f]{40}", first):
                 return first, "first parent (merge commit)"
     ref = base or "main"
-    rc, out = runner(["git", "-C", str(repo), "merge-base", sha, ref], cwd=None, env=env)
+    rc, out = runner(["git", "-C", str(repo), "merge-base", "--end-of-options", sha, ref], cwd=None, env=env)
     found = out.strip().splitlines()[-1] if rc == 0 and out.strip() else ""
     return (found if re.fullmatch(r"[0-9a-f]{40}", found) else ""), f"merge base with {ref}"
 
@@ -203,6 +203,9 @@ def run(commit: str = "HEAD", *, repo=None, python=None, runner=None, tmp_parent
     environ = os.environ if environ is None else environ
     base_env = clean_env(environ)
     log_dir = Path(log_dir) if log_dir else config.LOG_DIR / "ci_equivalent"
+    if base is not None and str(base).startswith("-"):
+        print(f"--base {base!r} looks like an option, not a ref", file=sys.stderr)
+        return 2
     if commit.startswith("-"):
         print(f"{commit!r} looks like an option, not a commit", file=sys.stderr)
         return 2
