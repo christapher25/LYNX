@@ -242,7 +242,8 @@ def test_KNOWN_GAP_two_identical_catboost_fits_give_different_model_files_so_the
     y = X[:, 0] + rng.normal(size=300) * 0.1
     hashes, preds = [], []
     for k in range(2):
-        m = cb.CatBoostRegressor(iterations=20, depth=3, learning_rate=0.08, l2_leaf_reg=10, random_seed=3, verbose=0, thread_count=1)
+        m = cb.CatBoostRegressor(iterations=20, depth=3, learning_rate=0.08, l2_leaf_reg=10, random_seed=3, verbose=0, thread_count=1,
+                                  allow_writing_files=False, train_dir=str(tmp_path / f'cb{k}'))
         m.fit(X, y)
         path = tmp_path / f"m{k}.model"
         m.save_model(str(path))
@@ -259,3 +260,49 @@ def test_without_the_flag_the_report_says_determinism_was_not_tested(real, tmp_p
     R.main(["--out-base", str(tmp_path / "plain")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
     text = next((tmp_path / "plain").rglob("rehearsal_report.md")).read_text(encoding="utf-8")
     assert "Determinism: not tested" in text and "2027 integrity hash" in text and "aa" in text
+
+
+# ================================================================================================================ round 2
+def test_the_probe_is_one_narrow_slice_of_the_earliest_date_KNOWN_GAP():
+    """LOW. `probe_matrix` takes the first 200 rows ordered by (decision_date, symbol): on a real panel with about 500 candidates per date that
+    is 200 symbols (the alphabetically first) of ONE date, the earliest. Two fits that differ elsewhere (other dates, other symbols, other
+    regions of feature space) can give identical predictions on this slice, so `identical: YES` is weaker than it reads. Evenly spaced rows
+    across the whole panel cost nothing more."""
+    dates = pd.bdate_range("2022-01-03", periods=5)
+    panel = pd.DataFrame([(d, f"S{i:04d}", float(i)) for d in dates for i in range(400)], columns=["decision_date", "symbol", "f1"])
+    X, note = R.probe_matrix(panel.sample(frac=1, random_state=1), ["f1"])
+    assert len(X) == 200 and sorted(set(X[:, 0])) == [float(i) for i in range(200)]               # symbols S0000..S0199 only
+    first = panel.sort_values(["decision_date", "symbol"]).head(200)
+    assert first["decision_date"].nunique() == 1 and first["decision_date"].iloc[0] == dates[0]
+
+
+def test_identical_predictions_containing_nan_are_reported_as_not_identical_KNOWN_GAP():
+    """INFO. `np.array_equal` treats NaN as unequal, so two fits whose predictions are identical but contain NaN report `identical: NO` (and a
+    NaN max difference). CatBoost does not return NaN for NaN inputs, so this only matters for a loader that does; `equal_nan=True` fixes it."""
+    a = [np.array([0.1, np.nan, 0.3])]
+    diff, same = R.compare_predictions(a, [np.array([0.1, np.nan, 0.3])])
+    assert same is False
+
+
+def test_compare_predictions_flags_a_length_mismatch_and_an_empty_pair():
+    assert R.compare_predictions([np.zeros(3)], [np.zeros(3), np.zeros(3)]) == (float("inf"), False)
+    assert R.compare_predictions([], []) == (0.0, True)
+    d, same = R.compare_predictions([np.array([1.0, 2.0])], [np.array([1.0, 2.0 + 1e-15])])
+    assert same is False and 0 < d < 1e-14
+
+
+def test_INFO_an_interrupted_step_has_no_row_in_the_steps_table(real, tmp_path, monkeypatch):
+    """INFO. The report written on Ctrl-C lists the steps that finished; the interrupted step (the long fit, whose RAM peak is the number LEAD
+    is watching) has no row, because its StepResult is only built after `rfl.main` returns."""
+    class Interrupt(D.Recorder):
+        def __call__(self, argv, **kw):
+            if "calibrate" in argv:
+                raise KeyboardInterrupt
+            return super().__call__(argv, **kw)
+    monkeypatch.setattr(R.rfl, "main", Interrupt())
+    with pytest.raises(KeyboardInterrupt):
+        R.main(["--out-base", str(tmp_path / "base")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None, probe_factory=lambda y: (np.zeros((2, 1)), "x"))
+    text = next((tmp_path / "base").rglob("rehearsal_report.md")).read_text(encoding="utf-8")
+    assert "INTERRUPTED at step 2 (calibrate: KeyboardInterrupt)" in text
+    steps_table = text.split("## Steps")[1].split("###")[0]
+    assert "| fit-models |" in steps_table and "| calibrate |" not in steps_table
