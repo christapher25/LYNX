@@ -104,19 +104,22 @@ SIGNAL_SNAPSHOT_PATH = PROCESSED_DATA_DIR / "signal_snapshot" / "latest.json"
 
 
 def _api_token_hashes_path():
-    """The token-hash file. A path inside this repository must be under data/ (the only place .gitignore covers); anywhere outside the repository is fine.
-    The error names the variable, never the value."""
+    """The token-hash file. A path inside this repository must be one .gitignore covers: under data/processed/ or data/raw/, or under data/ with
+    `token_hashes` in the file name. Anywhere outside the repository is fine. The error names the variable, never the value."""
     raw = os.getenv("API_TOKEN_HASHES_PATH", "").strip()
     if not raw:
         return None
     path = Path(raw)
     resolved = Path(os.path.normcase(str(path.resolve())))
     root = Path(os.path.normcase(str(PROJECT_ROOT.resolve())))
-    if (resolved == root or root in resolved.parents) and (root / "data") != resolved and (root / "data") not in resolved.parents:
-        raise RuntimeError("API_TOKEN_HASHES_PATH points inside the repository but outside data/, where a token-hash file could be committed; "
-                           "put it under data/ or outside the repository")
+    if resolved == root or root in resolved.parents:
+        data = root / "data"
+        covered = (data / "processed" in resolved.parents or data / "raw" in resolved.parents
+                   or (data in resolved.parents and "token_hashes" in resolved.name))
+        if not covered:
+            raise RuntimeError("API_TOKEN_HASHES_PATH points inside the repository where a token-hash file could be committed; use a path under "
+                               "data/processed/, data/raw/ or data/ with 'token_hashes' in the file name, or a path outside the repository")
     return path
-
 
 def _api_allowed_origins() -> list[str]:
     origins = [o.strip() for o in os.getenv("API_ALLOWED_ORIGINS", "").split(",") if o.strip()]

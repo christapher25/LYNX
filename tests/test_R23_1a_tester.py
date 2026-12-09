@@ -534,8 +534,8 @@ def test_scrubbing_a_long_message_takes_a_bounded_time(text):          # round 4
 def test_the_cap_is_in_characters_a_message_of_exactly_the_cap_is_whole_and_one_more_is_cut_with_a_count():
     cap = scrubber.SCRUB_MAX
     assert scrubber.scrub("a b " * (cap // 4)) == "a b " * (cap // 4)                                      # exactly the cap: untouched
-    out = scrubber.scrub("a b " * (cap // 4) + "x")                                                         # the cut backs up to a separator: 2 dropped
-    assert out.endswith("chars]") and "[TRUNCATED 2 chars]" in out
+    out = scrubber.scrub("a b " * (cap // 4) + "x")                                                         # R23-1c round 5: the cut falls after whitespace, so only "x" is dropped
+    assert out.endswith("chars]") and "[TRUNCATED 1 chars]" in out
     uni = scrubber.scrub("é " * (cap // 2 + 5))                                                             # characters, not bytes
     assert "[TRUNCATED" in uni and len(uni) < cap + 40
 
@@ -544,7 +544,7 @@ def test_the_cut_backs_up_to_a_separator_and_the_dropped_count_is_exact():
     text = ("word " * 2000) + "tail"                                                                       # 10 004 characters
     out = scrubber.scrub(text)
     head, _, rest = out.partition("[TRUNCATED ")
-    assert rest.endswith(" chars]") and len(head) + int(rest.split()[0]) == len(text) and head.endswith("word") and len(head) <= scrubber.SCRUB_MAX
+    assert rest.endswith(" chars]") and len(head) + int(rest.split()[0]) == len(text) and head.rstrip().endswith("word") and len(head) <= scrubber.SCRUB_MAX     # R23-1c round 5: the cut after whitespace keeps it
 
 
 def test_worst_case_inputs_inside_the_cap_are_fast():

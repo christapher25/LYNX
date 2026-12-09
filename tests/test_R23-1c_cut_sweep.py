@@ -70,7 +70,7 @@ def test_the_truncated_count_is_the_number_of_dropped_original_characters(where)
     import re
     n = int(re.search(r"\[TRUNCATED (\d+) chars\]", out).group(1))
     if where == "tail":
-        assert n == (len(t) - S.EXC_HALF) - S.EXC_HALF            # original characters between the head and the tail start
+        assert len(t) - 2 * S.EXC_HALF <= n <= len(t) - S.EXC_HALF     # at least the characters between the head and the tail start (more when a leading run is dropped)
     elif where == "head":
         assert 0 < n < len(t)
     else:

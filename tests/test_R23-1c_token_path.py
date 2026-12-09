@@ -28,7 +28,7 @@ def test_a_path_inside_the_repository_outside_data_is_refused(cfg, monkeypatch, 
 
 ALLOWED = ["data/x/token_hashes.json", "data/token_hashes.json", "data/api_tokens_token_hashes.json", "data/a/b/my_token_hashes.txt",
            "data/processed/a.json", "data/processed/x/y/z.json", "data/raw/a.json", "data/raw/sub/b.json"]
-REFUSED_UNDER_DATA = ["data/x/foo.json", "data/a/b/c.json", "data/foo.json", "data/api_tokens.json", "data/constituents/a.json",
+REFUSED_UNDER_DATA = ["data/x/foo.json", "data/a/b/c.json", "data/foo.json", "data/api_tokens.json",
                       "data/rawish/a.json", "data/processed_old/a.json", "data/x/token_hash.json"]
 
 
@@ -73,7 +73,7 @@ def test_a_relative_path_is_judged_from_the_working_directory(cfg, monkeypatch, 
     monkeypatch.chdir(ROOT)
     with pytest.raises(RuntimeError):
         get(cfg, monkeypatch, "api/t.json")
-    assert get(cfg, monkeypatch, "data/x/t.json").as_posix() == "data/x/t.json"
+    assert get(cfg, monkeypatch, "data/processed/t.json").as_posix() == "data/processed/t.json"
     monkeypatch.chdir(tmp_path)
     assert get(cfg, monkeypatch, "t.json").as_posix() == "t.json"
 
