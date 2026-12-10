@@ -31,6 +31,8 @@ SHP_DIR = RAW_DATA_DIR / "shp"                       # per-symbol shareholding-p
 FII_DII_DIR = RAW_DATA_DIR / "fii_dii"
 DELIVERY_DIR = RAW_DATA_DIR / "delivery"
 ANNOUNCEMENTS_DIR = RAW_DATA_DIR / "announcements"
+# R27-L0: hand-labelling samples and labels (teammates' notes; ignored by git).
+LABELING_DIR = Path(os.getenv("LYNX_LABELING_DIR") or DATA_ROOT / "labeling")
 
 # Ingestion audit trail (one JSONL per dataset) and run logs.
 MANIFEST_DIR = RAW_DATA_DIR / "_manifests"
