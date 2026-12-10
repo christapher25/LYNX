@@ -34,6 +34,10 @@ the same key skip completed downstream steps; the guard is never skipped. --rest
 summary repeats every orphan line the children printed, per-step status and seconds, newest-on-disk per source and the guard's
 last line. The wrapper deletes nothing. --downstream cannot be combined with --only.
 
+R26: the weekly run and the daily run (scripts/run_data_refresh_daily.py) share one lock file and one state file in data/processed
+(LYNX_REFRESH_STATE_DIR overrides the folder; the tests use it). A second run that finds a live one exits 0 with "already running". The
+weekly run records `last_weekly` and a failure in the state file; `last_complete_day` belongs to the daily run.
+
 No point-in-time store step is included (pending a user decision). Logs go to the console and to
 LOG_DIR/data_refresh_<timestamp>.log so a detached run leaves a record.
 """
@@ -107,6 +111,45 @@ STEPS = [
     Step("nsdl_fpi", "data.ingest_nsdl_fpi", weekend_pass=False, monthly=True),
     Step("announcements", "data.ingest_announcements", weekend_pass=False, range_chunks=True),
 ]
+
+
+# ------------------------------------------------------------------------------------------ state (R26, shared with the daily run; the lock is RefreshLock in run_data_refresh_daily)
+STATE_NAME = "data_refresh_state.json"
+LOCK_NAME = "data_refresh.lock"
+_ACTIVE_LOCK = None
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("LYNX_REFRESH_STATE_DIR") or PROCESSED_DATA_DIR)
+
+
+def atomic_write_text(path, text: str) -> None:
+    """Write to a temp file in the same folder, then os.replace: a crash leaves the old file or the complete new one, never half of it."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(text.encode("utf-8"))
+    os.replace(tmp, path)
+
+
+def read_state() -> dict:
+    try:
+        data = json.loads((state_dir() / STATE_NAME).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def update_state(**changes) -> dict:
+    state = read_state()
+    state.update(changes)
+    atomic_write_text(state_dir() / STATE_NAME, json.dumps(state, indent=2, sort_keys=True, default=str))
+    return state
+
+
+def _heartbeat() -> None:
+    if _ACTIVE_LOCK is not None:
+        _ACTIVE_LOCK.touch()
 
 
 def _today() -> date:
@@ -185,19 +228,19 @@ def _run_child(cmd: list[str], timeout: int) -> tuple[int, list[str]]:
     return (124 if timed_out.is_set() else proc.returncode), kept
 
 
-def _read_checkpoint(key: dict) -> list[str]:
+def _read_checkpoint(key: dict, path=None) -> list[str]:
     try:
-        data = json.loads(Path(CHECKPOINT_PATH).read_text(encoding="utf-8"))
+        data = json.loads(Path(path or CHECKPOINT_PATH).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     done = data.get("completed") if isinstance(data, dict) and data.get("key") == key else None
     return [s for s in done if isinstance(s, str)] if isinstance(done, list) else []
 
 
-def _write_checkpoint(key: dict, completed: list[str]) -> None:
+def _write_checkpoint(key: dict, completed: list[str], path=None) -> None:
     """Atomic (tmp + os.replace): a crash leaves the previous valid file. A failed write is a warning, not a failed step. The fixed
     temp name is simply overwritten (and consumed by the replace) by the next write; this module deletes nothing."""
-    path = Path(CHECKPOINT_PATH)
+    path = Path(path or CHECKPOINT_PATH)
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,18 +267,22 @@ def _log_wrapup(rows: list[tuple[str, str, float]], orphans: list[str], guard_li
         logger.info("  guard last line: {}", guard_line)
 
 
-def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0: float) -> int:
-    key = {"start": start.isoformat(), "today": today.isoformat()}
-    completed = [] if args.restart_downstream else _read_checkpoint(key)
+def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0: float, *, commands=None, key=None, on_step=None, checkpoint=None) -> int:
+    """`commands`, `key` and `on_step` are for the daily run (R26): its own command list, its own checkpoint key, a callback before each child."""
+    key = key or {"start": start.isoformat(), "today": today.isoformat()}
+    completed = [] if args.restart_downstream else _read_checkpoint(key, checkpoint)
     if completed:
         logger.info("downstream checkpoint found for {}: skipping {}", key, completed)
     orphans: list[str] = []
     guard_line = ""
     rc_out = 0
-    for name, cmd in downstream_commands(start):
+    for name, cmd in (commands if commands is not None else downstream_commands(start)):
         if name != GUARD_STEP and name in completed:
             rows.append((name, "skipped (checkpoint)", 0.0))
             continue
+        _heartbeat()
+        if on_step is not None:
+            on_step(name)
         logger.info("downstream step {}: {}", name, " ".join(cmd[1:]))
         began = time.monotonic()
         rc, lines = _run_child(cmd, timeout)
@@ -257,7 +304,7 @@ def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0
         rows.append((name, "ok", secs))
         if name != GUARD_STEP:
             completed.append(name)
-            _write_checkpoint(key, completed)
+            _write_checkpoint(key, completed, checkpoint)
     _log_wrapup(rows, orphans, guard_line, time.monotonic() - t0)
     return rc_out
 
@@ -592,6 +639,7 @@ def _run(args) -> int:
     excusals: list[str] = []
     steps = [s for s in STEPS if args.only in (None, s.name)]
     for step in steps:
+        _heartbeat()
         began = time.monotonic()
         step_range_args = range_args
         check_start = start
@@ -671,12 +719,30 @@ def main(argv=None) -> int:
     Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
     log_path = Path(LOG_DIR) / f"data_refresh_{datetime.now(IST):%Y%m%d_%H%M%S}.log"
     sink = logger.add(log_path, level="INFO", encoding="utf-8")
+    from scripts.run_data_refresh_daily import RefreshLock          # the lock lives in the daily module: this module deletes nothing
+    lock = RefreshLock("weekly")
     try:
-        return _run(args)
-    except KeyboardInterrupt:
-        logger.error("data refresh interrupted (Ctrl-C); exiting nonzero")
-        return 130
+        if not lock.acquire(args.step_timeout_hours * 3600):
+            return 0
+        update_state(in_progress={"job": "weekly", "day": _today().isoformat(), "step": "running"})
+        rc = 1
+        try:
+            rc = _run(args)
+            return rc
+        except KeyboardInterrupt:
+            logger.error("data refresh interrupted (Ctrl-C); exiting nonzero")
+            rc = 130
+            return 130
+        finally:
+            changes = dict(in_progress=None, last_weekly={"day": _today().isoformat(), "rc": rc, "at": datetime.now(IST).isoformat()})
+            if rc != 0:
+                changes["last_failure"] = {"job": "weekly", "day": _today().isoformat(), "rc": rc}
+            try:
+                update_state(**changes)
+            except OSError as e:
+                logger.warning("could not write the refresh state file: {}", e)
     finally:
+        lock.release()
         logger.remove(sink)
 
 

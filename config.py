@@ -61,6 +61,10 @@ MASTER_KEY_ENV = "LYNX_MASTER_KEY"                                   # else the 
 KEY_STORE_FILE = os.getenv("LYNX_KEY_STORE_FILE") or None            # the wrapped data keys (never the master key)
 
 
+# R26: the owner's notes file; a failed daily data refresh puts a dated notice under its first line. No default: unset means the notice goes to logs/.
+OWNER_FILE = os.getenv("LYNX_OWNER_FILE") or None
+
+
 def nse_holidays_path(year: int) -> Path:
     """R24-1 round 4: the committed NSE holiday list of a year (future sessions = weekdays minus these plus the special sessions)."""
     return PROJECT_ROOT / "docs" / "vanta" / f"nse_holidays_{int(year)}.json"
