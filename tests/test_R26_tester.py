@@ -328,26 +328,37 @@ def test_the_secret_in_a_failing_steps_output_does_not_reach_the_owner_file(worl
     ("client_secret=GapValue123", "GapValue123"),
     ("AWS_SECRET_ACCESS_KEY=GapValue123", "GapValue123"),
     ("PGPASSWORD=GapValue123 psql", "GapValue123"),
+    ("db_password=GapValue123", "GapValue123"),
     ("Authorization: Bearer GapValue123", "GapValue123"),
     ('{"password": "GapValue123"}', "GapValue123"),
     ("user:GapValue123@host", "GapValue123"),
     ("redis://:GapValue123@127.0.0.1:6379/0", "GapValue123"),
 ])
-def test_KNOWN_GAP_scrub_misses_prefixed_names_headers_and_json_when_the_value_is_not_in_the_environment(line, secret):
-    """LOW: only `name=value` with the name right after a separator, URLs with a scheme, and values of sensitive ENVIRONMENT variables are cleaned.
-    A child that prints `client_secret=x`, `PGPASSWORD=x`, a Bearer header or a JSON password is not."""
-    assert secret in daily.scrub(line)
+def test_scrub_cleans_prefixed_names_headers_json_and_an_empty_user_even_when_the_value_is_not_in_the_environment(line, secret):
+    """R26 round 3 (was a known gap): these shapes are cleaned from the text itself."""
+    assert secret not in daily.scrub(line)
 
 
-def test_KNOWN_GAP_a_non_utf8_owner_file_crashes_the_notice_with_a_decode_error(world):
-    """LOW: `write_notice` decodes strictly; `_fail` catches OSError only, so a cp1252 OWNER.md turns a failed step into an unhandled UnicodeDecodeError
-    (the lock is still released and the state file already holds last_failure)."""
-    world.owner.write_bytes("# OWNER \u20b9\n- caf\xe9\n".encode("cp1252", errors="replace") + b"\x81\x8d\n")
+def test_scrub_keeps_ordinary_text_readable():
+    line = "step flows FAILED with exit code 3 at https://x.org/p?q=1 for 2026-12-08 in 12.5s"
+    assert daily.scrub(line) == line
+
+
+def test_a_non_utf8_owner_file_is_left_alone_and_the_notice_goes_to_the_logs_folder(world):
+    """R26 round 3 (was a crash): never rewrite the owner's file in another encoding; the real step is recorded."""
+    raw = b"# OWNER \x80\n- caf\xe9\n\x81\x8d\n"        # cp1252 bytes that are not valid UTF-8
+    world.owner.write_bytes(raw)
     world.late.add("indices")
-    with pytest.raises(UnicodeDecodeError):
-        world.run()
+    assert world.run() == 1
+    assert world.owner.read_bytes() == raw
+    fallback = world.tmp / "logs" / "data_refresh_daily_FAILED.md"
+    assert fallback.exists() and "indices" in fallback.read_text(encoding="utf-8")
+    assert world.state()["last_failure"]["step"] == "indices"
     assert not (world.state_dir / rdr.LOCK_NAME).exists()
-    assert world.state()["last_failure"]["step"] == "crash"          # the real step (indices) is lost: the crash handler's own notice fails the same way
+    world.late.clear()
+    world.now = datetime(2026, 12, 8, 22, 30, tzinfo=IST)
+    assert world.run() == 0 and world.owner.read_bytes() == raw
+    assert "resolved" in fallback.read_text(encoding="utf-8")
 
 
 # ------------------------------------------------------------------------------------------------------------------ the lock
@@ -499,18 +510,16 @@ def test_a_chunk_without_the_category_column_is_a_failure_with_a_notice_not_a_si
     assert world.run() == 1 and "crash" in world.owner_text() or "corporate" in world.owner_text()
 
 
-def test_known_gap_a_lower_case_ticker_in_the_announcement_is_left_to_the_weekly_scan(world):
-    """INFO: matching a corporate-actions file is case-sensitive."""
+def test_a_lower_case_ticker_matches_the_corporate_actions_file_case_insensitively(world):
     world.add_ca("TCS")
     _ann(world, [(f"{D} 10:00", "Dividend", "tcs")])
-    assert daily.ca_symbols(D) == ([], ["tcs"])
+    assert daily.ca_symbols(D) == (["TCS"], [])                       # the file's own spelling goes to the child
 
 
-def test_known_gap_a_category_with_stray_spaces_is_not_matched(world):
-    """INFO: ' Dividend ' (padding) is not in the list; NSE does not pad today."""
+def test_a_category_with_stray_spaces_is_matched(world):
     world.add_ca("A")
     _ann(world, [(f"{D} 10:00", " Dividend ", "A")])
-    assert daily.ca_symbols(D) == ([], [])
+    assert daily.ca_symbols(D) == (["A"], [])
 
 
 # ------------------------------------------------------------------------------------------------------------------ the command line
