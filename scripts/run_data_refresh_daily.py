@@ -120,7 +120,7 @@ class RefreshLock:
 
 
 # ------------------------------------------------------------------------------------------ scrubbing
-_URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*(?::[^\s/@]*)?@")        # the user part may be empty: redis://:pw@host
+_URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/@:]{0,256}(?::[^\s/@]{0,256})?@")        # the user part may be empty: redis://:pw@host
 _BARE_CRED = re.compile(r"(?<![\w/:.@-])([\w.-]{1,64}):[^\s/@:]{1,256}@(?=[\w.-])")                    # user:pw@host without a scheme
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,512}")                  # a token-like value only: "basic checks passed" stays
 _URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
@@ -130,20 +130,59 @@ _NAMED_SECRET = re.compile(
     r"""(?P<v>(?:(?:bearer|basic)\s+)?(?:"[^"]{0,512}"?|'[^']{0,512}'?|[^\s,;&}]{1,512}))""")
 _SENSITIVE_NAME = re.compile(r"(?i)(key|secret|token|pass|pwd|credential|auth|database_url|dsn|^lynx_)")
 REDACTED = "[REDACTED]"
+_SECRET_WORDS = ("token", "secret", "password", "passwd", "pwd", "apikey", "api_key", "access_key", "private_key", "credential", "authorization")
+_QS_WORDS = ("token", "key", "password", "passwd", "secret", "auth")
 LINE_CAP = 2000                                                           # characters of one line that are scrubbed; the rest is dropped ("[cut]")
+
+
+HARD_CAP = 100_000                                                        # characters worked on at all (bounds the work only)
+WITHHELD = "[line withheld: scrub failed]"
+_LAST_RUN = re.compile(r"\S+\Z")
+_BEARER_WORD = re.compile(r"(?i)(\b(?:bearer|basic)\s+)")
+
+
+def _cut_run(text: str, limit: int) -> str:
+    """`text` cut to `limit` characters with "[cut]" added. A cut that lands inside a run of non-whitespace drops that whole partial run, so no
+    part of a token survives the cut (R23-1c's rule)."""
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    if not text[limit].isspace() and not head[-1].isspace():
+        head = _LAST_RUN.sub("", head)
+    return head + "[cut]"
+
+
+def _hard_cut(text: str, limit: int = HARD_CAP) -> str:
+    return _cut_run(text, limit)
 
 
 def scrub(line: str) -> str:
     """A log line with credentials removed: URL credentials (the user may be empty), user:pw@host, Bearer and Basic tokens, name=value and JSON
     pairs whose name contains a secret word, secret query values, the value of any sensitive environment variable, and (when the API package
-    imports) everything api.privacy.scrubber removes (emails, phone numbers, payment ids, cards)."""
-    if len(line) > LINE_CAP:                                              # bounded input: the patterns below cannot be made to run long
-        line = line[:LINE_CAP] + "[cut]"
-    line = _URL_CRED.sub(r"\1" + REDACTED + "@", line)
-    line = _BARE_CRED.sub(r"\1:" + REDACTED + "@", line)
-    line = _BEARER.sub(lambda m: m.group(1) + " " + REDACTED, line)
-    line = _NAMED_SECRET.sub(lambda m: m.group("k") + REDACTED, line)
-    line = _URL_SECRET_QS.sub(r"\1" + REDACTED, line)
+    imports) everything api.privacy.scrubber removes (emails, phone numbers, payment ids, cards). Order: a hard bound for the WORK only, then
+    scrub the whole line, then cut to LINE_CAP (a partial run at the cut is dropped). Fails closed: any internal fault returns a fixed text,
+    never the unscrubbed line."""
+    try:
+        return _scrub_line(line)
+    except Exception:                                                     # noqa: BLE001 - fail closed
+        return WITHHELD
+
+
+def _scrub_line(line: str) -> str:
+    line = line.replace("\x00", "\\x00")                                 # a NUL is escaped as the text \x00 (no in-band markers are used)
+    line = _hard_cut(line)
+    if "://" in line:                                                     # plain substring tests first: most lines hold none of these shapes
+        line = _URL_CRED.sub(r"\1" + REDACTED + "@", line)
+    if "@" in line:
+        line = _BARE_CRED.sub(r"\1:" + REDACTED + "@", line)
+    low = line.lower()
+    if "bearer" in low or "basic" in low:
+        line = _BEARER.sub(lambda m: m.group(1) + " " + REDACTED, line)
+        low = line.lower()
+    if any(w in low for w in _SECRET_WORDS):
+        line = _NAMED_SECRET.sub(lambda m: m.group("k") + REDACTED, line)
+    if "=" in line and any(w in low for w in _QS_WORDS):
+        line = _URL_SECRET_QS.sub(r"\1" + REDACTED, line)
     for name, value in os.environ.items():
         if len(value) >= 6 and _SENSITIVE_NAME.search(name):
             line = line.replace(value, REDACTED)
@@ -156,15 +195,13 @@ def scrub(line: str) -> str:
                             line = line.replace(cred, REDACTED)
     try:
         from api.privacy.scrubber import scrub as _personal
-        held: list = []
-
-        def hold(m):                                                      # a Bearer/Basic word without a token-like value is ordinary text: the API
-            held.append(m.group(0))                                       # scrubber would take any next word, so the word is set aside for its pass
-            return f"\x00{len(held) - 1}\x00"
-        out = _personal(re.sub(r"(?i)\b(?:bearer|basic)\s+", hold, line))
-        return re.sub(r"\x00(\d+)\x00", lambda m: held[int(m.group(1))], out)
-    except Exception:                                                     # noqa: BLE001 - missing dependencies or any fault: this scrub stands alone, and never escapes
-        return line
+    except ImportError:                                                   # the scrubber needs the API's dependencies; this scrub stands alone
+        return _cut_run(line, LINE_CAP)
+    # The API scrubber takes ANY word after Bearer/Basic; those words (and what follows) are scrubbed as separate pieces, so the word itself
+    # stays ordinary text. A token after the word was already removed above when it looked like one.
+    pieces = _BEARER_WORD.split(line)
+    line = "".join(piece if _BEARER_WORD.fullmatch(piece) else _personal(piece) for piece in pieces)
+    return _cut_run(line, LINE_CAP)
 
 
 # ------------------------------------------------------------------------------------------ the notice

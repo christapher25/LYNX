@@ -717,7 +717,7 @@ def test_100k_hostile_characters_scrub_in_under_50_ms(hostile):
     t0 = time.perf_counter()
     out = daily.scrub(hostile)
     assert time.perf_counter() - t0 < 0.05
-    assert len(out) <= 2100 and out.endswith("[cut]")
+    assert len(out) <= 2100 and (out.endswith("[cut]") or "[TRUNCATED" in out)          # the cut marker, or the API scrubber's own truncation marker
 
 
 def test_a_line_is_cut_at_2000_characters_before_the_patterns_run():
@@ -856,7 +856,11 @@ def test_scrub_never_returns_its_input_after_an_internal_exception(monkeypatch):
 
 
 def test_a_failure_in_the_environment_pass_also_fails_closed(monkeypatch):
-    monkeypatch.setattr(daily.os, "environ", None)                       # .items() raises AttributeError
+    class Boom:
+        def search(self, name):
+            raise RuntimeError("fault in the environment pass")
+    monkeypatch.setenv("SOME_SECRET_VALUE", "abcdef123456")
+    monkeypatch.setattr(daily, "_SENSITIVE_NAME", Boom())
     assert daily.scrub("password=Abc123456789") == "[line withheld: scrub failed]"
 
 
@@ -890,3 +894,9 @@ def test_the_worst_100k_timing_figure(capsys):
     with capsys.disabled():
         print(f"\nworst 100k scrub: {worst * 1000:.1f} ms")
     assert worst < 0.05
+
+
+def test_scrub_keeps_the_scheme_and_the_user_name_of_a_credential():
+    assert daily.scrub("redis://:pw12345@h/0") == "redis://[REDACTED]@h/0"
+    assert daily.scrub("postgresql://usr:Sup3rSecretPw@host/db") == "postgresql://[REDACTED]@host/db"
+    assert daily.scrub("login bob:Secret99@host ok") == "login bob:[REDACTED]@host ok"
