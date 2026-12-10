@@ -508,3 +508,34 @@ def test_the_daily_module_reuses_the_weekly_functions_and_does_not_copy_them():
 def test_the_job_list_and_the_forward_log_are_untouched():
     jobs = (ROOT / "scripts" / "jobs.json").read_text(encoding="utf-8")
     assert "data_refresh_daily" not in jobs
+
+
+# ---------------------------------------------------------------------------------------------------------------- security round 1
+def test_an_unexpected_exception_is_a_failure_with_a_notice_and_a_state(world, monkeypatch):
+    world.ann([])
+
+    def boom(day):
+        raise ValueError("corrupt parquet at C:/x token=abc123secret")
+    monkeypatch.setattr(daily, "ca_symbols", boom)
+    assert world.run() == 1
+    st = world.state()
+    assert st["last_failure"]["step"] == "corporate_actions" and st["in_progress"] is None
+    text = world.owner_text()
+    assert "corporate_actions" in text and "Traceback" not in text and "abc123secret" not in text
+    assert not (world.state_dir / "data_refresh.lock").exists()
+
+
+def test_an_oserror_in_the_file_check_is_a_failure_too(world, monkeypatch):
+    monkeypatch.setattr(daily, "_has_file", lambda step, day: (_ for _ in ()).throw(OSError("disk")))
+    assert world.run() == 1
+    assert world.state()["last_failure"]["rc"] == 1 and "Data refresh failed" in world.owner_text()
+
+
+def test_a_daily_run_leaves_a_weekly_checkpoint_alone(world):
+    world.ann([])
+    weekly = rdr.CHECKPOINT_PATH
+    payload = json.dumps({"key": {"start": "2026-11-17", "today": "2026-12-08"}, "completed": ["corporate_actions", "adjust_prices"]})
+    weekly.write_text(payload, encoding="utf-8")
+    assert world.run() == 0
+    assert weekly.read_text(encoding="utf-8") == payload
+    assert (world.state_dir / "data_refresh_daily_checkpoint.json").exists()
