@@ -36,6 +36,12 @@ def serve(mode, gap=0.2, n=60):
                 for _ in range(n):
                     time.sleep(gap)
                     c.sendall(b"1\r\n \r\n")
+            elif mode == "keepalive":                                # one connection, two requests: the second one trickles its headers
+                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]")
+                c.recv(65536)
+                for b in b"HTTP/1.1 200 OK\r\nX-A: " + b"a" * 80 + b"\r\nContent-Length: 2\r\n\r\n[]":
+                    time.sleep(gap)
+                    c.sendall(bytes([b]))
             elif mode == "silent":                                   # accepts and never answers
                 time.sleep(n * gap)
         except OSError:
@@ -154,3 +160,17 @@ def test_through_fetch_symbol_year_a_trickled_body_fails_the_attempt_and_three_a
     finally:
         srv.close()
     assert time.monotonic() - t0 < 3 * 0.4 + 1.5
+
+
+def test_a_reused_keep_alive_connection_is_covered_too(monkeypatch):
+    monkeypatch.setattr(ing, "REQUEST_DEADLINE_S", DEADLINE)
+    port, srv = serve("keepalive")
+    s = requests.Session()
+    try:
+        assert ing._http_get(s, f"http://127.0.0.1:{port}/a") == b"[]"        # connects, and the pool keeps the connection
+        t0 = time.monotonic()
+        with pytest.raises(ing.RequestDeadlineError):
+            ing._http_get(s, f"http://127.0.0.1:{port}/b")                   # reuses it: no connect() happens, only getresponse()
+        assert time.monotonic() - t0 < DEADLINE + 1.0
+    finally:
+        srv.close()
