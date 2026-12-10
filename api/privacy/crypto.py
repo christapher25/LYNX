@@ -161,6 +161,15 @@ def restore_master_key(blob: bytes, passphrase: str) -> bytes:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the vault
+def _stamp(path: Path):
+    """(mtime_ns, size) of the key-store file: what a handle compares to see that another process changed the store."""
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _read_doc(path: Path) -> dict:
     """The key store document. A reader can meet the atomic replace of a writer (Windows refuses the read for a moment), so a refused read is retried."""
     last = None
@@ -223,7 +232,10 @@ class Vault:
     def open(cls, path, master_key: bytes) -> "Vault":
         if _inside_repo(Path(path)):
             raise KeyCustodyError(f"{path} is inside the repository; the key store must live outside git")
-        return cls(Path(path), master_key, _read_doc(Path(path)))
+        stamp = _stamp(Path(path))                                                           # taken before the read: a change in between is seen at the next check
+        v = cls(Path(path), master_key, _read_doc(Path(path)))
+        v._stamp = stamp
+        return v
 
     def _wrap(self, name: str, key: bytes) -> str:
         nonce = os.urandom(12)
@@ -256,10 +268,18 @@ class Vault:
                 if attempt == 49:
                     raise
                 time.sleep(0.01)
+        self._stamp = _stamp(self.path)
 
     # ---- several handles on one key store (the API process and the purge job): every change is made under a lock on the CURRENT file
     def _reload(self) -> None:
+        stamp = _stamp(self.path)
         self._load(_read_doc(self.path))
+        self._stamp = stamp
+
+    def _refresh_if_changed(self) -> None:
+        """A long-running handle (the API) keeps the keys it loaded; another process may have rotated or retired since. Cheap: one stat."""
+        if _stamp(self.path) != getattr(self, "_stamp", None):
+            self._reload()
 
     @contextlib.contextmanager
     def _locked(self):
@@ -307,6 +327,7 @@ class Vault:
     def encrypt(self, field: str, plaintext: str) -> str:
         if field not in PERSONAL_FIELDS:
             raise UnregisteredField(f"{field!r} is not a registered personal field")
+        self._refresh_if_changed()                               # the active key may have been rotated by another process
         nonce = os.urandom(12)                                   # 96 bits, fresh for every value
         kid = self.active_key_id
         ct = AESGCM(self._data_keys[kid]).encrypt(nonce, plaintext.encode("utf-8"), self._aad(field, kid))
@@ -324,6 +345,9 @@ class Vault:
             raise UnregisteredField(f"{field!r} is not a registered personal field")
         kid = self.key_id_of(stored)
         key = self._data_keys.get(kid)
+        if key is None:
+            self._reload()                                       # another process may have rotated: look once in the file
+            key = self._data_keys.get(kid)
         if key is None:
             raise DecryptionError(f"key {kid} is unknown or retired")
         try:
