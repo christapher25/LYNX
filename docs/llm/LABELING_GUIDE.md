@@ -219,4 +219,4 @@ python tools/labeling/label.py --labeller CD --double-only
 
 - Files live in `data/labeling/` (ignored by git), or in the folder named by `LYNX_LABELING_DIR` in `.env`.
 - Every finished item is saved at once; stop with `:q` or Ctrl+C and run the same command to resume.
-- **Do not edit the CSV files in a spreadsheet.** It can change quotes, dates and the rupee sign, and treats text beginning with `=` or `+` as a formula; the tool will then refuse the file.
+- **Open `items.csv` and `labels_*.csv` only in the tool or a text editor.** Never double-click them into Excel or another spreadsheet (if you must look at one there, use its import function with every column set to Text, and do not save). A spreadsheet reads text beginning with `=`, `+`, `-` or `@` as a formula, and can change quotes, dates and the rupee sign; the tool may then refuse the file. Never change the text of an announcement: source_span has to match it exactly.
