@@ -358,3 +358,12 @@ def test_a_sample_that_dies_while_being_written_leaves_nothing_in_the_way(tmp_pa
         with pytest.raises(OSError):
             draw(tmp_path, "a")
     assert not (tmp_path / "a.csv").exists() and not list(tmp_path.glob("a.csv*"))
+
+
+def test_every_linked_corpus_folder_is_protected_not_only_announcements(tmp_path, monkeypatch):
+    raw, elsewhere = tmp_path / "raw", tmp_path / "other_disk" / "prices"
+    link(raw / "bhavcopy", elsewhere)
+    monkeypatch.setattr(config, "RAW_DATA_DIR", raw)
+    monkeypatch.setattr(config, "ANNOUNCEMENTS_DIR", raw / "announcements")
+    with pytest.raises(ValueError):
+        label.check_out_path(elsewhere / "labels.csv", tmp_path / "in.csv")
