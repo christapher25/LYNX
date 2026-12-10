@@ -1,7 +1,7 @@
 -r base.txt
 fastapi
 uvicorn
-redis
+redis==8.2.0
 prefect
 mlflow
 cryptography==51.0.1

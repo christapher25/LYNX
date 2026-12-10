@@ -22,7 +22,9 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 import config
 from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
+from api import ratelimit
 from api.disclaimer import DISCLAIMER
+from api.guards import Guards
 from api.privacy import scrubber
 from api.snapshot import Gate, Snapshot, load_snapshot
 
@@ -125,11 +127,13 @@ class _Unavailable(Exception):
         self.detail = detail
 
 
-def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG) -> FastAPI:
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG) -> FastAPI:
     """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
     Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
-    "not configured"."""
+    "not configured". R23-2b: `limiter` is the rate limiter (default: Redis through config.REDIS_URL, built on first use); the body-size and timeout
+    guards wrap the whole application."""
     scrubber.install()
+    limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
 
     def snap_path():
@@ -144,6 +148,18 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET"], allow_headers=["Authorization"],
                            allow_credentials=False)
+
+    @app.middleware("http")
+    async def _rate_limit(request: Request, call_next):
+        if limit is None:
+            return await call_next(request)
+        bearer = parse_bearer(request.headers.get("authorization"))
+        verdict = limit.check(request.url.path, request.client.host if request.client else "unknown", bearer)
+        if verdict.allowed:
+            return await call_next(request)
+        headers = {"Retry-After": str(verdict.retry_after)}
+        detail = "rate limit exceeded" if verdict.status == 429 else "rate limiter unavailable"
+        return JSONResponse(status_code=verdict.status, content={"detail": detail}, headers=headers)
 
     @app.middleware("http")
     async def _no_store_and_log(request: Request, call_next):
@@ -216,6 +232,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
                          disclaimer=DISCLAIMER) for r in ordered(s)]
         return Watchlist(**full(s), watchlist=rows)
 
+    app.add_middleware(Guards)                      # added last = outermost: body size, body and request timeouts come before everything else
     return app
 
 
