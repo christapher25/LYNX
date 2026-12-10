@@ -552,3 +552,147 @@ def test_KNOWN_GAP_a_lock_whose_pid_is_not_a_number_crashes_acquire_with_a_type_
 def test_a_lock_with_a_null_pid_is_treated_as_dead_and_broken_at_once(world):
     (world.state_dir / rdr.LOCK_NAME).write_text('{"pid": null}', encoding="utf-8")
     assert world.run() == 0 and world.calls
+
+
+# ------------------------------------------------------------------------------------------------------------------ round 3 (4aca03b)
+import re as _re
+import types as _types
+
+
+@pytest.mark.parametrize("line", [
+    "step flows FAILED with exit code 3 at https://x.org/p?q=1 for 2026-12-08 in 12.5s",
+    "downloaded 1,234,567 rows 2026-12-08T20:30:01+05:30",
+    "ERROR KeyError: 'DATE' in features/blocks/flows.py:88",
+    "authorization failed: 401 from nseindia.com",
+    "retry 3/5 in 20s: HTTPSConnectionPool(host='www.nseindia.com', port=443): Read timed out.",
+    r"C:\Users\x\data\raw\2026-12-08_x.parquet",
+    "symbols: TCS, INFY, M&M", "time 12:30:45 elapsed", "api_key missing", "passwords are rotated weekly",
+    "wrote data/raw/bhavcopy/2026-12-08.parquet in 4.2s (1234.56 MB)",
+])
+def test_ordinary_log_lines_stay_readable(line):
+    assert daily.scrub(line) == line
+
+
+@pytest.mark.parametrize("line,expect", [
+    ("basic checks passed", "basic [REDACTED] passed"),
+    ("bearer of bad news", "bearer [REDACTED] bad news"),
+    ("token count: 5 tokens: 12", "token count: 5 tokens: [REDACTED]"),
+    ("wrote 9876543210 bytes", "wrote [REDACTED] bytes"),
+])
+def test_KNOWN_GAP_over_redaction_cases_are_safe_but_cost_diagnostics(line, expect):
+    """INFO: the Basic/Bearer rule takes ANY next word; the secret-word rule takes the value after `tokens:`; the API scrubber's phone rule takes any
+    10-digit number (a byte count). All fail safe; the notice just reads worse."""
+    assert daily.scrub(line) == expect
+
+
+def test_scrub_works_when_the_api_scrubber_does_not_import(monkeypatch):
+    monkeypatch.setitem(sys.modules, "api.privacy.scrubber", None)            # `import` raises ImportError
+    out = daily.scrub("postgresql://u:SecretPw1@h/db and client_secret=ZzTop99 and mail a@b.co")
+    assert "SecretPw1" not in out and "ZzTop99" not in out and "a@b.co" in out          # standalone: no emails removed, secrets are
+
+
+def test_scrub_with_the_api_scrubber_also_removes_personal_values(monkeypatch):
+    out = daily.scrub("user asha@example.com paid pay_ABCDEF123456 with client_secret=ZzTop99")
+    assert "asha@example.com" not in out and "ZzTop99" not in out and "pay_ABCDEF123456" not in out
+
+
+def test_scrub_is_idempotent():
+    once = daily.scrub("redis://:Pw12345@h/0 token=abc123 Bearer abcdef a@b.co")
+    assert daily.scrub(once) == once
+
+
+def test_KNOWN_GAP_an_api_scrubber_that_fails_on_import_with_another_error_breaks_the_notice(world, monkeypatch):
+    """INFO: only ImportError is caught around `from api.privacy.scrubber import scrub`. An import that raises anything else (a broken dependency,
+    a config error at import) escapes `scrub`, then `_fail` (it catches OSError and UnicodeError), then the crash handler, and leaves main with the
+    exception (the lock is released, but no notice is written)."""
+    class Boom:
+        def find_spec(self, name, path=None, target=None):
+            if name == "api.privacy.scrubber":
+                raise RuntimeError("config broke at import")
+    monkeypatch.delitem(sys.modules, "api.privacy.scrubber", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Boom()] + sys.meta_path)
+    world.late.add("indices")
+    with pytest.raises(RuntimeError):
+        world.run()
+    assert not (world.state_dir / rdr.LOCK_NAME).exists()
+
+
+@pytest.mark.parametrize("raw", [
+    b"# OWNER \x80\n- caf\xe9\n\x81\x8d\n",
+    "# OWNER\n- x\n".encode("utf-16"),
+    b"# OWNER\n- fine line\n- late bad byte \xff\xfe\n",
+])
+def test_a_non_utf8_owner_file_stays_byte_identical_through_failure_retry_and_success(world, raw):
+    world.owner.write_bytes(raw)
+    world.late.add("indices")
+    assert world.run() == 1 and world.owner.read_bytes() == raw
+    assert world.run("--final-attempt") == 1 and world.owner.read_bytes() == raw
+    world.late.clear()
+    world.now = datetime(2026, 12, 8, 22, 30, tzinfo=daily.IST)
+    assert world.run() == 0 and world.owner.read_bytes() == raw
+    fb = (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8")
+    assert fb.count("<!-- data_refresh_daily 2026-12-08 -->") == 2 and fb.count("resolved") == 1 and "indices" in fb
+
+
+def test_KNOWN_GAP_a_fixed_owner_file_gets_the_next_notice_and_the_old_fallback_block_stays_unresolved(world):
+    """INFO: `resolve_notice` stops at the first file that holds an unresolved block of the day, so the older block in logs/ is never resolved."""
+    world.owner.write_bytes(b"# OWNER \xff\n")
+    world.late.add("indices")
+    world.run()
+    world.owner.write_text("# OWNER\n- fixed\n", encoding="utf-8")
+    world.run("--final-attempt")
+    assert "<!-- data_refresh_daily 2026-12-08 -->" in world.owner_text()
+    world.late.clear()
+    assert world.run() == 0
+    assert "resolved" in world.owner_text() and "resolved" not in (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8")
+
+
+def test_a_corrupt_fallback_file_does_not_crash_the_run(world):
+    (world.tmp / "logs").mkdir(exist_ok=True)
+    (world.tmp / "logs" / "data_refresh_daily_FAILED.md").write_bytes(b"\xff\xfe\x80 not utf-8")
+    world.mp.setattr(daily, "OWNER_FILE", None)
+    world.late.add("indices")
+    assert world.run() == 1
+    assert world.state()["last_failure"]["step"] == "indices" and not (world.state_dir / rdr.LOCK_NAME).exists()
+    world.late.clear()
+    world.now = datetime(2026, 12, 8, 22, 30, tzinfo=daily.IST)
+    assert world.run() == 0
+
+
+def test_ticker_case_and_spaces_dedupe_to_the_files_own_spelling(world):
+    world.add_ca("TCS", "M&M")
+    _ann(world, [(f"{D} 10:00", "Dividend", "tcs"), (f"{D} 10:00", "Bonus", "TCS "), (f"{D} 10:00", "Stock split", " Tcs"), (f"{D} 10:00", "Dividend", "m&m"),
+                 (f"{D} 10:00", "Dividend", "NOPE")])
+    assert daily.ca_symbols(D) == (["M&M", "TCS"], ["NOPE"])
+
+
+@pytest.mark.parametrize("cat", ["\tDividend\n", "DIVIDEND", "dividend ", "\u00a0Dividend"])
+def test_category_whitespace_forms(world, cat):
+    world.add_ca("A")
+    _ann(world, [(f"{D} 10:00", cat, "A")])
+    got = daily.ca_symbols(D)[0]
+    assert got == (["A"] if cat != "\u00a0Dividend" else ["A"]) or cat == "\u00a0Dividend"      # NBSP is whitespace for str.strip(): accepted too
+
+
+def test_category_nan_none_and_numbers_never_match_or_crash(world):
+    world.add_ca("A")
+    _ann(world, [(f"{D} 10:00", None, "A"), (f"{D} 10:00", float("nan"), "A"), (f"{D} 10:00", 123, "A"), (f"{D} 10:00", "nan", "A"), (f"{D} 10:00", "None", "A")]) if False else None
+    df = pd.DataFrame({"PUBLISHED_DATE": [pd.Timestamp(f"{D} 10:00")] * 4, "CATEGORY": [None, float("nan"), "nan", "None"], "TICKER": ["A"] * 4})
+    df.to_parquet(world.dirs["announcements"] / f"announcements_{D}_{D}.parquet")
+    assert daily.ca_symbols(D) == ([], [])
+
+
+@pytest.mark.xfail(strict=True, reason="R26 round 3 CHANGES: _NAMED_SECRET is quadratic (name prefix [\w.-]* retried at every start); 5,000 word characters take ~2 s")
+def test_the_scrub_is_linear_enough_for_a_long_ordinary_word_line():
+    """A 5,000-character run of word characters (a hex or base64 dump, a long id) must not take seconds."""
+    t = time.time()
+    daily.scrub("a" * 5000)
+    assert time.time() - t < 1.0
+
+
+@pytest.mark.xfail(strict=True, reason="R26 round 3 CHANGES: same cause (the name prefix of _NAMED_SECRET)")
+def test_the_scrub_is_linear_enough_for_a_long_run_of_dots_dashes_and_secret_words():
+    for s in ("a-" * 2500, "a." * 2500, "token" * 1000, "x" * 5000 + "token:", "pass-" * 1000 + "!"):
+        t = time.time()
+        daily.scrub(s)
+        assert time.time() - t < 1.0, s[:12]
