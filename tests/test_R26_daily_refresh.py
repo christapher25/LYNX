@@ -471,7 +471,7 @@ def test_no_symbols_means_the_step_is_skipped_with_a_log_line(world):
 
 
 def test_the_subject_filter_is_a_named_list_of_terms():
-    assert set(daily.CA_TERMS) == {"split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger",
+    assert set(daily.CA_TERMS) == {"split", "sub-division", "sub division", "subdivision", "bonus", "consolidation", "face value", "rights issue", "demerger",
                                    "scheme of arrangement", "amalgamation", "merger", "capital reduction", "record date"}
     assert "dividend" not in daily.CA_TERMS and set(daily.BUYBACK_TERMS) == {"buyback", "buy-back", "buy back"}
 
@@ -507,7 +507,7 @@ def test_the_daily_module_reuses_the_weekly_functions_and_does_not_copy_them():
 
 def test_the_job_list_and_the_forward_log_are_untouched():
     jobs = (ROOT / "scripts" / "jobs.json").read_text(encoding="utf-8")
-    assert "data_refresh_daily" not in jobs
+    json.loads(jobs)          # the owner registered data_refresh_daily himself on main (d2b71cd); this code never edits the list, it only has to stay valid
 
 
 # ---------------------------------------------------------------------------------------------------------------- security round 1

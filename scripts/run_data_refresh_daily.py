@@ -48,7 +48,7 @@ RETRY_TIME = "22:30"
 # The subject of an announcement is its CATEGORY and its TEXT together. A row triggers when either holds one of CA_TERMS (case-insensitive substring,
 # after normalisation); a row that mentions a buyback never triggers, whatever else it says. The owner chose these terms (R26, "dividend" alone is out:
 # a record date covers a dividend that has one). The Sunday full scan stays the safety net.
-CA_TERMS = ("split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger", "scheme of arrangement",
+CA_TERMS = ("split", "sub-division", "sub division", "subdivision", "bonus", "consolidation", "face value", "rights issue", "demerger", "scheme of arrangement",
             "amalgamation", "merger", "capital reduction", "record date")
 BUYBACK_TERMS = ("buyback", "buy-back", "buy back")
 HOLIDAY_RECORD_OK: frozenset = frozenset()       # sources whose manifest may legitimately say `holiday` on a session (none known; evidence is logged)

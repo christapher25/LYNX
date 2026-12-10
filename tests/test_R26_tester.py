@@ -1051,7 +1051,7 @@ TERMS12 = ["split", "sub-division", "bonus", "consolidation", "face value", "rig
 
 
 def test_the_twelve_terms_are_exactly_the_owners():
-    assert list(daily.CA_TERMS) == TERMS12
+    assert [t for t in daily.CA_TERMS if t not in ("sub division", "subdivision")] == TERMS12      # R26b added the two spellings
     assert set(daily.BUYBACK_TERMS) >= {"buyback", "buy-back", "buy back"}
 
 
@@ -1102,7 +1102,7 @@ def test_a_buyback_row_does_not_block_a_different_row_of_the_same_symbol(world):
     ("record    date", True), ("record\tdate", True), ("record\u00a0date", True), ("record\u2003date", True), ("RECORD\n\nDATE", True),
     ("Rights\u00a0Issue", True), ("capital  reduction", True),
     ("\uff22\uff35\uff39\uff22\uff21\uff23\uff2b bonus", False),     # full-width BUYBACK is normalised too
-    ("recorddate", False), ("sub division", False), ("subdivision", False), ("record-date", False), ("", False),
+    ("recorddate", False), ("sub division", True), ("subdivision", True), ("record-date", False), ("", False),
 ])
 def test_normalisation_nfkc_casefold_whitespace_and_the_exact_term_spelling(raw, expect):
     assert daily.is_ca_subject(raw, None) is expect or daily.is_ca_subject(None, raw) is expect
@@ -1171,7 +1171,7 @@ def test_a_large_day_of_long_texts_is_processed_quickly(world):
     assert got[0] == ["A"] and time.time() - t < 10
 
 
-@pytest.mark.parametrize("variant", ["Sub Division", "Subdivision", "sub\u2011division", "sub\u2013division", "sub\u2010division"])
+@pytest.mark.parametrize("variant", ["sub\u2011division", "sub\u2013division", "sub\u2010division"])
 def test_KNOWN_GAP_only_the_hyphen_spelling_of_sub_division_matches(variant):
     """INFO/LOW: the term is the exact string `sub-division`. `Sub Division`, `Subdivision` and the Unicode hyphens are not matched (NFKC maps U+2011 to
     U+2010, not to `-`). A split announced as `sub-division` is caught; the others wait for the Sunday scan unless the text also says `split` or

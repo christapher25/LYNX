@@ -41,6 +41,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
+import socket
 from collections import Counter
 import sys
 import time
@@ -56,6 +58,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import requests
+from requests.adapters import HTTPAdapter
+from tenacity import Retrying, retry_if_exception_type, stop_after_attempt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -65,6 +69,8 @@ try:
 except ModuleNotFoundError:
     from data.corporate_action_parser import parse_subject, adjustment_factor   # run as a module / imported by tests
 from loguru import logger as log
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "corporate_actions"
@@ -87,6 +93,188 @@ REQUEST_DELAY = 0.6   # gentler than the archive fetches — this is NSE's
 # refresh mode: symbols that failed the pass are retried (only they) after RETRY_WAIT_SECONDS, up to RETRY_ROUNDS more times
 RETRY_ROUNDS = 2
 RETRY_WAIT_SECONDS = 60
+
+# R26b: a request can never stall the scan. `timeout=` in requests limits each socket read, not the request, so a server that
+# trickles bytes could hold one open for ever; the body is therefore streamed against a monotonic deadline and a size cap.
+REQUEST_DEADLINE_S = 60                  # wall clock for one request (headers + body); a timer thread kills the socket at the deadline
+CONNECT_TIMEOUT_S, READ_TIMEOUT_S = 10, 20
+MAX_BODY_BYTES = 5 * 1024 * 1024
+MAX_ATTEMPTS = 3                         # per request, with tenacity backoff of BACKOFF_S[i] + up to BACKOFF_JITTER_S between attempts
+BACKOFF_S = (2, 5)
+BACKOFF_JITTER_S = 1.0
+PROGRESS_EVERY = 100                     # refresh mode: one INFO line per this many symbols
+STALL_SECONDS = 300                      # refresh mode: no symbol finished for this long -> a WARNING naming the in-flight symbols
+WATCHDOG_POLL_S = 15
+
+
+class RequestDeadlineError(requests.Timeout):
+    """One request took longer than REQUEST_DEADLINE_S of wall clock."""
+
+
+def _backoff_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _kill_socket(sock) -> None:
+    """Unblock a recv() that another thread is waiting in: shutdown, then really close the descriptor (never raises).
+    socket.close() alone is not enough: while a makefile() reader exists (http.client's response has one) it only marks the object
+    closed and keeps the descriptor open, so the blocked read would sleep on. detach() hands the descriptor over and a new object
+    closes it for real; on Windows that is what wakes the waiting recv (shutdown alone does not)."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    try:
+        fd = sock.detach()
+    except OSError:
+        return
+    if fd != -1:
+        try:
+            socket.socket(fileno=fd).close()
+        except OSError:
+            pass
+
+
+class _DeadlineHolder:
+    """The per-request deadline state. A timer thread calls expire() at the deadline; the connection classes below hand it the request's
+    socket (set_sock) as soon as one exists, so a socket that appears AFTER the deadline is killed at once. finish() disarms it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.sock = None
+        self.expired = False
+        self.done = False
+
+    def set_sock(self, sock) -> None:
+        with self._lock:
+            self.sock = sock
+            kill = self.expired
+        if kill:
+            _kill_socket(sock)
+
+    def expire(self) -> None:
+        with self._lock:
+            if self.done:
+                return
+            self.expired = True
+            sock = self.sock
+        if sock is not None:
+            _kill_socket(sock)
+
+    def finish(self) -> None:
+        with self._lock:
+            self.done = True
+
+
+_tls = threading.local()      # the holder of the request running on this thread (requests does its network work on the calling thread)
+
+
+def _note_socket(sock) -> None:
+    holder = getattr(_tls, "holder", None)
+    if holder is not None and sock is not None:
+        holder.set_sock(sock)
+
+
+class _GuardMixin:
+    """Tells the request's _DeadlineHolder about the socket: when it is created, when the connection is up (the TLS socket), and again
+    before the response is read, which is also what covers a keep-alive connection that is reused without connecting."""
+
+    def _new_conn(self):
+        sock = super()._new_conn()
+        _note_socket(sock)
+        return sock
+
+    def connect(self):
+        super().connect()
+        _note_socket(self.sock)
+
+    def getresponse(self, *args, **kwargs):
+        _note_socket(self.sock)
+        return super().getresponse(*args, **kwargs)
+
+
+class _GuardedHTTPConnection(_GuardMixin, HTTPConnection):
+    pass
+
+
+class _GuardedHTTPSConnection(_GuardMixin, HTTPSConnection):
+    pass
+
+
+class _GuardedHTTPPool(HTTPConnectionPool):
+    ConnectionCls = _GuardedHTTPConnection
+
+
+class _GuardedHTTPSPool(HTTPSConnectionPool):
+    ConnectionCls = _GuardedHTTPSConnection
+
+
+class _GuardedAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _GuardedHTTPPool, "https": _GuardedHTTPSPool}
+
+
+def _ensure_guard(session) -> None:
+    """Mount the guarded adapter once per real requests session (a test double without .mount is left alone)."""
+    if hasattr(session, "mount") and not getattr(session, "_ca_guarded", False):
+        adapter = _GuardedAdapter()
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        session._ca_guarded = True
+
+
+def _http_get(session, url: str, params: dict | None = None, headers: dict | None = None) -> bytes:
+    """GET with a TOTAL deadline of REQUEST_DEADLINE_S that holds in every phase.
+    A timer thread shuts the request's socket down at the deadline, which unblocks a recv() that is waiting for headers, for a
+    Content-Length body or for a chunk, however slowly the server trickles (requests' own timeout restarts on every byte). The
+    resulting error becomes RequestDeadlineError (a requests.Timeout). The deadline is also checked between chunks, a size cap
+    refuses a big body, connect/read timeouts (10, 20) bound a silent peer, and the response is always closed. A socket killed by the
+    deadline is never reused: the session's pools are closed. If no socket exists yet at the deadline (connect pending), it is
+    killed the moment it appears; the connect timeout bounds that phase."""
+    _ensure_guard(session)
+    holder = _DeadlineHolder()
+    timer = threading.Timer(REQUEST_DEADLINE_S, holder.expire)
+    timer.name, timer.daemon = "ca-request-deadline", True
+    deadline = time.monotonic() + REQUEST_DEADLINE_S
+    _tls.holder = holder
+    resp = None
+    timer.start()
+    try:
+        try:
+            resp = session.get(url, params=params, headers=headers, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S), stream=True)
+            if resp.status_code != 200:
+                raise ValueError(f"HTTP {resp.status_code}")
+            if time.monotonic() > deadline:
+                raise RequestDeadlineError(f"no response within {REQUEST_DEADLINE_S} s")
+            if not hasattr(resp, "iter_content"):      # a minimal test double that only has .json(); a real requests.Response always streams
+                return json.dumps(resp.json()).encode("utf-8")
+            body, size = [], 0
+            for chunk in resp.iter_content(chunk_size=8192):
+                size += len(chunk)
+                if size > MAX_BODY_BYTES:
+                    raise ValueError(f"response body too large (> {MAX_BODY_BYTES} bytes)")
+                body.append(chunk)
+                if time.monotonic() > deadline:
+                    raise RequestDeadlineError(f"response not complete within {REQUEST_DEADLINE_S} s")
+            if holder.expired:                         # the socket was shut down: an early EOF may look like a short body
+                raise RequestDeadlineError(f"response not complete within {REQUEST_DEADLINE_S} s")
+            return b"".join(body)
+        except RequestDeadlineError:
+            raise
+        except Exception as exc:                       # noqa: BLE001 - whatever the killed socket surfaced as
+            if holder.expired:
+                raise RequestDeadlineError(f"request cut at the {REQUEST_DEADLINE_S} s deadline ({type(exc).__name__})") from exc
+            raise
+    finally:
+        holder.finish()
+        timer.cancel()
+        timer.join(timeout=2)
+        _tls.holder = None
+        if resp is not None:
+            getattr(resp, "close", lambda: None)()
+        if holder.expired and hasattr(session, "close"):
+            session.close()                            # never reuse a pool that held the killed connection
 
 
 def _retry_wait(seconds: float) -> None:
@@ -162,35 +350,45 @@ def get_session() -> requests.Session:
     _rate_limit()
     session.headers.update(BASE_HEADERS)
     try:
-        session.get("https://www.nseindia.com", timeout=15)
-    except requests.RequestException:
-        pass   # confirmed in probing: the API responds even when this 403s
+        _http_get(session, "https://www.nseindia.com")
+    except (requests.RequestException, ValueError):
+        pass   # confirmed in probing: the API responds even when this 403s; a stalled or oversized bootstrap is treated the same
     return session
+
+
+def _backoff_wait(retry_state) -> float:
+    """tenacity wait: BACKOFF_S[attempt-1] plus jitter."""
+    i = min(retry_state.attempt_number, len(BACKOFF_S)) - 1
+    return BACKOFF_S[i] + random.uniform(0, BACKOFF_JITTER_S)
 
 
 def fetch_symbol_year(
     session: requests.Session, symbol: str, year: int
 ) -> list[dict]:
-    """One symbol, one calendar year. Returns raw NSE records (unparsed)."""
+    """One symbol, one calendar year. Returns raw NSE records (unparsed). Up to MAX_ATTEMPTS tries (tenacity backoff), each
+    bounded by REQUEST_DEADLINE_S; the last error is raised."""
     url = "https://www.nseindia.com/api/corporates-corporateActions"
-    _rate_limit()
     params = {
         "index": "equities",
         "symbol": symbol,
         "from_date": f"01-01-{year}",
         "to_date": f"31-12-{year}",
     }
-    resp = session.get(
-        url, params=params,
-        headers={"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-actions"},
-        timeout=20,
-    )
-    if resp.status_code != 200:
-        raise ValueError(f"HTTP {resp.status_code}")
 
-    data = resp.json()
-    if not isinstance(data, list):
-        raise ValueError(f"unexpected response shape: {type(data)}")
+    def _before_sleep(state) -> None:
+        log.warning("{} {}: attempt {}/{} failed: {}; retrying", symbol, year, state.attempt_number, MAX_ATTEMPTS,
+                    state.outcome.exception())
+
+    for attempt in Retrying(stop=stop_after_attempt(MAX_ATTEMPTS), wait=_backoff_wait, sleep=lambda s: _backoff_sleep(s),
+                            retry=retry_if_exception_type((requests.RequestException, ValueError)),
+                            before_sleep=_before_sleep, reraise=True):
+        with attempt:
+            _rate_limit()
+            body = _http_get(session, url, params=params,
+                             headers={"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-actions"})
+            data = json.loads(body)
+            if not isinstance(data, list):
+                raise ValueError(f"unexpected response shape: {type(data)}")
     return data
 
 
@@ -525,13 +723,57 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
     def one_pass(batch: list[str], last: bool, retry: bool = False) -> list[str]:
         """Refresh `batch` (same pool, rate limiter and merge rules every round); returns the symbols that failed."""
         round_failed: list[str] = []
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(refresh_symbol, sym, refresh_from, today.year): sym for sym in batch}
-            for done, future in enumerate(as_completed(futures), 1):
+        counts = Counter()
+        inflight: dict[str, float] = {}
+        progress = {"last": time.monotonic()}
+        started = time.monotonic()
+        stop = threading.Event()
+
+        def tracked(sym: str) -> dict:
+            with lock:
+                inflight[sym] = time.monotonic()
+            try:
+                return refresh_symbol(sym, refresh_from, today.year)
+            finally:
                 with lock:
-                    handle(future.result(), last, round_failed, retry)
-                    if done % 100 == 0:
-                        manifest.flush()
+                    inflight.pop(sym, None)
+
+        def watchdog() -> None:
+            """Only logs: no symbol finished for STALL_SECONDS -> name every in-flight symbol and how long it has run."""
+            warned_at = 0.0
+            while not stop.wait(WATCHDOG_POLL_S):
+                now = time.monotonic()
+                with lock:
+                    quiet = now - progress["last"]
+                    running = {s: now - t0 for s, t0 in inflight.items()}
+                if quiet >= STALL_SECONDS and now - warned_at >= STALL_SECONDS:
+                    warned_at = now
+                    log.warning("stall: no symbol finished for {:.0f} s; in flight: {}", quiet,
+                                ", ".join(f"{s} ({d:.0f} s)" for s, d in sorted(running.items())) or "none")
+
+        dog = threading.Thread(target=watchdog, name="ca-stall-watchdog", daemon=True)
+        dog.start()
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {pool.submit(tracked, sym): sym for sym in batch}
+                for done, future in enumerate(as_completed(futures), 1):
+                    result = future.result()
+                    with lock:
+                        progress["last"] = time.monotonic()
+                        handle(result, last, round_failed, retry)
+                        counts[result["status"]] += 1
+                        counts["new"] += len(result.get("added", []))
+                        if done % PROGRESS_EVERY == 0:
+                            manifest.flush()
+                            elapsed = time.monotonic() - started
+                            rate = done / elapsed * 60 if elapsed > 0 else 0.0
+                            eta = (len(batch) - done) / rate if rate > 0 else 0.0
+                            log.info("refresh progress {}/{}: ok {} skipped {} failed {} new actions {} | elapsed {:.1f} min | "
+                                     "{:.0f}/min | ETA {:.0f} min", done, len(batch), counts["ok"], counts["skipped"],
+                                     counts["failed"], counts["new"], elapsed / 60, rate, eta)
+        finally:
+            stop.set()
+            dog.join(timeout=5)
         manifest.flush()
         return sorted(round_failed)
 
@@ -579,7 +821,13 @@ def cli(argv=None) -> int:
         _select_symbols(args.symbols)
     except ValueError as exc:
         parser.error(str(exc))
-    summary = run_refresh(args.refresh_from, symbols=args.symbols)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    sink = log.add(LOG_DIR / f"corporate_actions_refresh_{stamp}.log", level="INFO", encoding="utf-8")      # the scan's own log
+    try:
+        summary = run_refresh(args.refresh_from, symbols=args.symbols)
+    finally:
+        log.remove(sink)
     return 1 if summary["failed"] else 0
 
 
