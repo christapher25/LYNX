@@ -435,3 +435,143 @@ def test_polarity_kappa_uses_the_stored_values_and_perfect_agreement_gives_one(t
     a, b = lab(tmp_path, "AB.csv", rows_), lab(tmp_path, "CD.csv", rows_)
     r = agreement.report(a, b)
     assert r["polarity"]["kappa"] == pytest.approx(1.0) and r["event_type"]["kappa"] is None      # one event type only: undefined
+
+
+# ================================================================== round 2
+import os as _os
+import tempfile
+
+
+def _main_checkout():
+    ann = Path(config.ANNOUNCEMENTS_DIR)
+    real = Path(_os.path.realpath(ann))
+    return real.parents[2] if real != Path(_os.path.abspath(ann)) else None        # <main>/data/raw/announcements -> <main>
+
+
+def test_the_real_worktree_layout_every_data_and_repo_path_is_refused_and_only_labels_and_outside_paths_pass():
+    main = _main_checkout()
+    if main is None:
+        pytest.skip("data/raw/announcements is not a link here")
+    items = Path(tempfile.gettempdir()) / "items.csv"
+    refused = [ROOT / "data/raw/announcements/i.csv", main / "data/raw/announcements/i.csv", main / "data/raw/i.csv", ROOT / "data/raw/bhavcopy/i.csv",
+               ROOT / "data/processed/i.csv", main / "data/processed/i.csv", ROOT / "tools/i.csv", ROOT / "i.csv", main / "i.csv",
+               Path(str(ROOT / "data/raw/announcements/i.csv").upper()), ROOT / "data/labeling/../raw/announcements/i.csv"]
+    for p in refused:
+        with pytest.raises(ValueError):
+            label.check_out_path(p, items)
+    for p in (ROOT / "data/labeling/labels_AB.csv", Path(tempfile.gettempdir()) / "l.csv", Path.home() / "Desktop" / "l.csv"):
+        label.check_out_path(p, items)
+
+
+def test_the_warm_up_never_holds_a_double_for_many_seeds_and_at_the_limit(tmp_path):
+    write_pool(tmp_path / "a", pool_df(), 3)
+    pool = sample.load_pool(tmp_path / "a")
+    for seed in range(60):
+        rows_ = sample.draw(pool, 500, 50, seed, 2000)
+        assert all(r["double"] == "no" for r in rows_[:20]) and sum(r["double"] == "yes" for r in rows_) == 50
+    rows_ = sample.draw(pool, 500, 480, 1, 2000)                                  # the most doubles allowed: every item after the warm-up
+    assert all(r["double"] == "no" for r in rows_[:20]) and all(r["double"] == "yes" for r in rows_[20:])
+    with pytest.raises(ValueError):
+        sample.draw(pool, 500, 481, 1, 2000)
+
+
+def test_the_draw_itself_is_unchanged_by_the_warm_up_rule_except_for_which_items_are_double(tmp_path):
+    write_pool(tmp_path / "a", pool_df(), 3)
+    pool = sample.load_pool(tmp_path / "a")
+    a = sample.draw(pool, 500, 50, 1, 2000)
+    b = sample.draw(pool, 500, 0, 1, 2000)
+    assert [r["item_id"] for r in a] == [r["item_id"] for r in b]
+
+
+def test_sample_main_writes_via_a_tmp_that_is_gone_afterwards_and_never_replaces_a_file_that_appeared_meanwhile(tmp_path, monkeypatch):
+    write_pool(tmp_path / "src", pool_df((3000,)), 2)
+    out = tmp_path / "o" / "items.csv"
+    args = ["--source", str(tmp_path / "src"), "--out", str(out), "--n", "30", "--double", "5", "--min-stratum", "10"]
+    real_draw = sample.draw
+
+    def draw_then_a_rival_appears(*a, **k):
+        r = real_draw(*a, **k)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("RIVAL", encoding="utf-8")
+        return r
+    monkeypatch.setattr(sample, "draw", draw_then_a_rival_appears)
+    with pytest.raises(ValueError, match="appeared"):
+        sample.main(args)
+    assert out.read_text(encoding="utf-8") == "RIVAL" and not list(out.parent.glob("*.tmp"))
+    monkeypatch.setattr(sample, "draw", real_draw)
+    out.unlink()
+    sample.main(args)
+    assert len(rows(out)) == 30 and not list(out.parent.glob("*.tmp"))
+
+
+def _lock(monkeypatch, times=10 ** 6):
+    calls = []
+    real = label.os.replace
+
+    def rep(a, b):
+        calls.append(1)
+        if len(calls) <= times:
+            raise PermissionError("locked")
+        real(a, b)
+    monkeypatch.setattr(label.os, "replace", rep)
+    monkeypatch.setattr(label, "RETRY_SECONDS", 0)
+    return calls
+
+
+def test_a_locked_file_keeps_the_item_in_memory_and_asks_again_each_time_until_enter_works(tmp_path, monkeypatch):
+    calls = _lock(monkeypatch, label.SAVE_TRIES * 2)                       # locked for two full rounds, then free
+    msgs = []
+    items = mk_items(tmp_path / "items.csv")
+    out = tmp_path / "labels_AB.csv"
+    label.run(items, out, "AB", ask=keys(*EVENT, "", "", *NO), say=msgs.append)
+    assert [r["item_id"] for r in rows(out)] == ["id0", "id1"]
+    assert sum("Cannot save" in str(m) for m in msgs) == 2 and not label.unsaved_path(out).exists()
+
+
+def test_quitting_when_the_rescue_file_cannot_be_written_either_asks_again_and_loses_nothing(tmp_path, monkeypatch):
+    _lock(monkeypatch)
+    items = mk_items(tmp_path / "items.csv")
+    out = tmp_path / "labels_AB.csv"
+    real_write = label._write
+    state = {"n": 0}
+
+    def write(path, rows_):
+        if str(path).endswith(".unsaved.csv"):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise OSError("disk full")
+        return real_write(path, rows_)
+    monkeypatch.setattr(label, "_write", write)
+    label.run(items, out, "AB", ask=keys(*EVENT, ":q", ":q"), say=lambda *a: None)
+    assert state["n"] == 2 and [r["item_id"] for r in rows(label.unsaved_path(out))] == ["id0"]
+
+
+def test_the_rescue_file_is_refused_if_it_is_another_labellers_or_has_a_bad_value_or_misses_saved_items(tmp_path):
+    items = mk_items(tmp_path / "items.csv")
+    out = tmp_path / "labels_AB.csv"
+    label.run(items, out, "AB", ask=keys(*EVENT, *NO), say=lambda *a: None)
+    resc = label.unsaved_path(out)
+    label.save(resc, rows(out)[:1])                                        # misses a finished item
+    with pytest.raises(ValueError, match="different items"):
+        label.run(items, out, "AB", ask=keys(), say=lambda *a: None)
+    assert len(rows(out)) == 2
+    resc.unlink()
+    label.save(resc, [{**r, "labeller": "CD"} for r in rows(out)])
+    with pytest.raises(ValueError, match="not AB"):
+        label.run(items, out, "AB", ask=keys(), say=lambda *a: None)
+    resc.write_text(out.read_text(encoding="utf-8-sig").replace("order_win", "order_won"), encoding="utf-8-sig")
+    with pytest.raises(ValueError, match="event_type"):
+        label.run(items, out, "AB", ask=keys(), say=lambda *a: None)
+
+
+@pytest.mark.xfail(strict=True, reason="LOW: Ctrl+C during the retry pause of a locked save ends the session with 'Finished items are saved' although the item "
+                                       "being saved is neither in the labels file nor in the rescue file")
+def test_ctrl_c_during_the_retry_pause_still_keeps_the_item(tmp_path, monkeypatch):
+    _lock(monkeypatch)
+    monkeypatch.setattr(label.time, "sleep", lambda s: (_ for _ in ()).throw(KeyboardInterrupt))
+    items = mk_items(tmp_path / "items.csv")
+    out = tmp_path / "labels_AB.csv"
+    label.run(items, out, "AB", ask=keys(*EVENT), say=lambda *a: None)
+    kept = [r["item_id"] for r in rows(out)] if out.exists() else []
+    kept += [r["item_id"] for r in rows(label.unsaved_path(out))] if label.unsaved_path(out).exists() else []
+    assert "id0" in kept
