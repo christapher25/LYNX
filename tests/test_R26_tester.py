@@ -574,8 +574,6 @@ def test_ordinary_log_lines_stay_readable(line):
 
 
 @pytest.mark.parametrize("line,expect", [
-    ("basic checks passed", "basic [REDACTED] passed"),
-    ("bearer of bad news", "bearer [REDACTED] bad news"),
     ("token count: 5 tokens: 12", "token count: 5 tokens: [REDACTED]"),
     ("wrote 9876543210 bytes", "wrote [REDACTED] bytes"),
 ])
@@ -634,8 +632,8 @@ def test_a_non_utf8_owner_file_stays_byte_identical_through_failure_retry_and_su
     assert fb.count("<!-- data_refresh_daily 2026-12-08 -->") == 2 and fb.count("resolved") == 1 and "indices" in fb
 
 
-def test_KNOWN_GAP_a_fixed_owner_file_gets_the_next_notice_and_the_old_fallback_block_stays_unresolved(world):
-    """INFO: `resolve_notice` stops at the first file that holds an unresolved block of the day, so the older block in logs/ is never resolved."""
+def test_a_fixed_owner_file_gets_the_next_notice_and_success_resolves_the_day_in_both_files(world):
+    """R26 round 4 (was a known gap): the day's open block is resolved in the owner file AND in logs/."""
     world.owner.write_bytes(b"# OWNER \xff\n")
     world.late.add("indices")
     world.run()
@@ -644,7 +642,8 @@ def test_KNOWN_GAP_a_fixed_owner_file_gets_the_next_notice_and_the_old_fallback_
     assert "<!-- data_refresh_daily 2026-12-08 -->" in world.owner_text()
     world.late.clear()
     assert world.run() == 0
-    assert "resolved" in world.owner_text() and "resolved" not in (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8")
+    assert "resolved" in world.owner_text()
+    assert "resolved" in (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8")
 
 
 def test_a_corrupt_fallback_file_does_not_crash_the_run(world):
@@ -682,7 +681,6 @@ def test_category_nan_none_and_numbers_never_match_or_crash(world):
     assert daily.ca_symbols(D) == ([], [])
 
 
-@pytest.mark.xfail(strict=True, reason="R26 round 3 CHANGES: _NAMED_SECRET is quadratic (name prefix [\w.-]* retried at every start); 5,000 word characters take ~2 s")
 def test_the_scrub_is_linear_enough_for_a_long_ordinary_word_line():
     """A 5,000-character run of word characters (a hex or base64 dump, a long id) must not take seconds."""
     t = time.time()
@@ -690,9 +688,77 @@ def test_the_scrub_is_linear_enough_for_a_long_ordinary_word_line():
     assert time.time() - t < 1.0
 
 
-@pytest.mark.xfail(strict=True, reason="R26 round 3 CHANGES: same cause (the name prefix of _NAMED_SECRET)")
 def test_the_scrub_is_linear_enough_for_a_long_run_of_dots_dashes_and_secret_words():
     for s in ("a-" * 2500, "a." * 2500, "token" * 1000, "x" * 5000 + "token:", "pass-" * 1000 + "!"):
         t = time.time()
         daily.scrub(s)
         assert time.time() - t < 1.0, s[:12]
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 4
+@pytest.mark.parametrize("line", ["basic checks passed", "bearer of bad news", "Basic setup done", "Bearer abc"])
+def test_basic_and_bearer_take_only_a_token_like_value(line):
+    assert daily.scrub(line) == line
+
+
+@pytest.mark.parametrize("line,secret", [
+    ("Authorization: Bearer abcdefghijklmnop1234", "abcdefghijklmnop1234"),
+    ("auth Basic dXNlcjpwYXNzd29yZDEyMw==", "dXNlcjpwYXNzd29yZDEyMw"),
+    ("Authorization: Bearer GapValue123", "GapValue123"),
+    ("authorization=Basic Zm9vOmJhcg", "Zm9vOmJhcg"),
+])
+def test_a_token_after_bearer_or_basic_is_still_removed(line, secret):
+    assert secret not in daily.scrub(line)
+
+
+@pytest.mark.parametrize("hostile", ["a" * 100000, "a-" * 50000, "token" * 20000, "a." * 50000, "x" * 99000 + "token:", "pass-" * 20000 + "!", "a:" * 50000,
+                                     "Bearer " + "a" * 100000, "https://" + "a" * 100000 + "@"],
+                         ids=["word", "dashes", "tokens", "dots", "colon_tail", "pass_dash", "colons", "bearer_run", "url_run"])
+def test_100k_hostile_characters_scrub_in_under_50_ms(hostile):
+    t0 = time.perf_counter()
+    out = daily.scrub(hostile)
+    assert time.perf_counter() - t0 < 0.05
+    assert len(out) <= 2100 and out.endswith("[cut]")
+
+
+def test_a_line_is_cut_at_2000_characters_before_the_patterns_run():
+    out = daily.scrub("ok " * 1000)
+    assert out.endswith("[cut]") and len(out) <= 2010
+    short = "x" * 1999
+    assert daily.scrub(short) == short
+
+
+def test_a_secret_straddling_the_cut_is_dropped_not_half_kept():
+    out = daily.scrub("a" * 1990 + " client_secret=Straddle12345678")
+    assert "Straddle" not in out and "client_secret=Strad" not in out
+
+
+def test_a_scrubber_that_fails_in_any_way_cannot_escape(monkeypatch):
+    import types
+
+    class Boom(types.ModuleType):
+        def __getattr__(self, name):
+            raise RuntimeError("scrubber import blew up")
+    monkeypatch.setitem(sys.modules, "api.privacy.scrubber", Boom("api.privacy.scrubber"))
+    out = daily.scrub("client_secret=ZzTop99 postgresql://u:SecretPw1@h/db")
+    assert "ZzTop99" not in out and "SecretPw1" not in out
+
+
+def test_a_failing_scrubber_does_not_stop_the_failure_notice(world, monkeypatch):
+    import types
+
+    class Boom(types.ModuleType):
+        def __getattr__(self, name):
+            raise RuntimeError("scrubber import blew up")
+    monkeypatch.setitem(sys.modules, "api.privacy.scrubber", Boom("api.privacy.scrubber"))
+    world.late.add("indices")
+    assert world.run() == 1
+    assert "indices" in world.owner_text() and world.state()["last_failure"]["step"] == "indices"
+
+
+def test_a_scrub_of_a_long_hostile_line_does_not_hold_the_lock_for_seconds(world):
+    world.late.add("indices")
+    world.child_lines["flows"] = ["a" * 20000]
+    t0 = time.perf_counter()
+    world.run()
+    assert time.perf_counter() - t0 < 5
