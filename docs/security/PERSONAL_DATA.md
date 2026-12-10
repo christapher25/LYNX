@@ -17,3 +17,9 @@ only as SHA-256 hashes.
 
 The accounting retention period (years) is not set here: the owner confirms it with an accountant before launch (DATA-7, R23-1b). Until it is set the
 purge job refuses to run in production.
+
+The period is the configuration value `ACCOUNTING_RETENTION_YEARS` (no default; `LYNX_ENV=production` refuses to purge while it is unset). When an
+account is deleted, its email, device label, blind-index row and its own data key are erased at once; the payment reference (re-encrypted under the
+current version key, so rotation reaches it) and the consent entries (what, version, times) move to the table `accounting_record` with the pseudonymous
+user id and a `retained_until` date of the deletion plus that many years. With the value unset `retained_until` stays empty and the purge never deletes
+those rows; it reports their count. The purge job deletes an account 30 days after its deletion request and log files older than 90 days.

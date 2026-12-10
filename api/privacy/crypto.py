@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import json
 import os
+import uuid
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
@@ -168,12 +169,14 @@ class Vault:
         try:
             self._data_keys = {kid: self._unwrap(kid, w) for kid, w in doc["keys"].items()}
             self._index_key = self._unwrap("index", doc["index"])
+            self._user_keys = {u: self._unwrap(f"user:{u}", w) for u, w in doc.get("users", {}).items()}      # R23-1b: optional, absent in older stores
         except InvalidTag as exc:
             raise KeyCustodyError("the master key does not open this key store") from exc
         self.active_key_id = doc["active"]
         if self.active_key_id not in self._data_keys:
             raise KeyCustodyError(f"the key store's active key {self.active_key_id} is not among its keys")
         self._highest = int(doc.get("highest", max(int(k[1:]) for k in self._data_keys)))      # key ids are never reused, even after a retire
+        self._wrapped = {**doc["keys"], "index": doc["index"], **{f"user:{u}": w for u, w in doc.get("users", {}).items()}}   # unchanged keys are not re-wrapped
 
     # ---- construction
     @classmethod
@@ -189,6 +192,7 @@ class Vault:
             raise KeyCustodyError("the master key must be 32 bytes")
         v._data_keys = {"k1": os.urandom(32)}
         v._index_key = os.urandom(32)
+        v._user_keys, v._wrapped = {}, {}
         v.active_key_id, v._highest = "k1", 1
         v._save()
         return v
@@ -207,9 +211,18 @@ class Vault:
         raw = _unb64(wrapped)
         return AESGCM(self.master_key).decrypt(raw[:12], raw[12:], f"lynx-wrap:{name}".encode())
 
+    def _wrapped_for(self, name: str, key: bytes) -> str:
+        """The wrapped form of a key: the stored one when it is already there (a re-save of an unchanged store is byte-identical), else a new wrap."""
+        if name not in self._wrapped:
+            self._wrapped[name] = self._wrap(name, key)
+        return self._wrapped[name]
+
     def _save(self) -> None:
         self._doc = dict(v=1, active=self.active_key_id, highest=self._highest,
-                         keys={k: self._wrap(k, key) for k, key in self._data_keys.items()}, index=self._wrap("index", self._index_key))
+                         keys={k: self._wrapped_for(k, key) for k, key in self._data_keys.items()}, index=self._wrapped_for("index", self._index_key))
+        if self._user_keys:                                                                   # R23-1b: written only when a user key exists
+            self._doc["users"] = {u: self._wrapped_for(f"user:{u}", key) for u, key in self._user_keys.items()}
+        self._wrapped = {**self._doc["keys"], "index": self._doc["index"], **{f"user:{u}": w for u, w in self._doc.get("users", {}).items()}}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(self._doc, sort_keys=True), encoding="utf-8")
@@ -268,6 +281,68 @@ class Vault:
         self.active_key_id = kid
         self._save()
         return kid
+
+    # ---- one data key per user (R23-1b): wrapped by the master key like every other key, never in a database; deleting it shreds the user's values
+    @staticmethod
+    def _user_kid(user_id: str) -> str:
+        try:
+            canonical = str(uuid.UUID(str(user_id)))
+        except ValueError:
+            canonical = None
+        if canonical != user_id:
+            raise KeyCustodyError("a user key belongs to a canonical lower-case UUID")
+        return "u" + user_id.replace("-", "")
+
+    def user_ids(self) -> list[str]:
+        return sorted(self._user_keys)
+
+    def has_user_key(self, user_id: str) -> bool:
+        return user_id in self._user_keys
+
+    def create_user_key(self, user_id: str) -> None:
+        self._user_kid(user_id)
+        if user_id in self._user_keys:
+            raise KeyCustodyError("this user already has a key; a key is never overwritten")
+        self._user_keys[user_id] = os.urandom(32)
+        self._save()
+
+    def delete_user_key(self, user_id: str) -> bool:
+        """Removes the user's key and saves the store (atomically); every value of that user becomes unreadable. False when there was none."""
+        self._user_kid(user_id)
+        if user_id not in self._user_keys:
+            return False
+        del self._user_keys[user_id]
+        self._wrapped.pop(f"user:{user_id}", None)
+        self._save()
+        return True
+
+    def encrypt_for(self, user_id: str, field: str, plaintext: str) -> str:
+        kid = self._user_kid(user_id)
+        if field not in PERSONAL_FIELDS:
+            raise UnregisteredField(f"{field!r} is not a registered personal field")
+        key = self._user_keys.get(user_id)
+        if key is None:
+            raise KeyCustodyError("this user has no key")
+        nonce = os.urandom(12)
+        ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), self._aad(field, kid))
+        return f"v1.{kid}.{_b64(nonce)}.{_b64(ct)}"
+
+    def decrypt_for(self, user_id: str, field: str, stored: str) -> str:
+        kid = self._user_kid(user_id)
+        if field not in PERSONAL_FIELDS:
+            raise UnregisteredField(f"{field!r} is not a registered personal field")
+        if self.key_id_of(stored) != kid:
+            raise DecryptionError("the value does not belong to this user")
+        key = self._user_keys.get(user_id)
+        if key is None:
+            raise DecryptionError("this user's key is gone")
+        try:
+            _, _, nonce, ct = stored.split(".")
+            if _b64(_unb64(nonce)) != nonce or _b64(_unb64(ct)) != ct:
+                raise ValueError("not the canonical encoding")
+            return AESGCM(key).decrypt(_unb64(nonce), _unb64(ct), self._aad(field, kid)).decode("utf-8")
+        except (InvalidTag, ValueError) as exc:
+            raise DecryptionError("the value is tampered or belongs to another field") from exc
 
     def retire(self, key_id: str, stored_values) -> None:
         """Removes a key version (its wrapped key is dropped, so values under it are unreadable): only when no value uses it."""

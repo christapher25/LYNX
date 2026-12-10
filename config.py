@@ -156,12 +156,28 @@ def _redis_url() -> str:
     return f"redis://:{quote(_require_env('REDIS_PASSWORD'), safe='')}@127.0.0.1:{port}/0"
 
 
+def _accounting_retention_years():
+    """R23-1b: how many years consent records and payment references are kept after an account is deleted. NO default: unset (or blank) -> None, never 0.
+    A value that is not a whole number from 1 to 50 raises and names the variable, never its value."""
+    raw = os.environ.get("ACCOUNTING_RETENTION_YEARS")
+    if raw is None or not raw.strip():
+        return None
+    text = raw.strip()
+    if re.fullmatch(r"[0-9]{1,3}", text) and 1 <= int(text) <= 50:
+        return int(text)
+    raise RuntimeError("ACCOUNTING_RETENTION_YEARS must be a whole number of years from 1 to 50")
+
+
 def __getattr__(name: str):
     """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily; so do the API settings."""
     if name == "DATABASE_URL":
         return _require_database_url()
     if name == "API_TOKEN_HASHES_PATH":
         return _api_token_hashes_path()
+    if name == "ACCOUNTING_RETENTION_YEARS":
+        return _accounting_retention_years()
+    if name == "LYNX_ENV":
+        return (os.environ.get("LYNX_ENV") or "development").strip().lower()
     if name == "API_ALLOWED_ORIGINS":
         return _api_allowed_origins()
     if name == "REDIS_URL":
