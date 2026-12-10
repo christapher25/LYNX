@@ -571,3 +571,84 @@ def test_the_vault_lists_its_user_keys(vault):
     assert vault.user_ids() == sorted([a, b])
     vault.delete_user_key(a)
     assert vault.user_ids() == [b]
+
+
+# ---------------------------------------------------------------------------------------------------------------- security round 2
+def test_purge_never_shreds_the_key_of_an_account_still_being_created(store, engine, tmp_path):
+    in_flight = str(uuid.uuid4())
+    store.vault.create_user_key(in_flight)                                              # create_user made the key; its INSERT has not committed
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    r = store.purge(log_dir=logs, now=NOW)
+    assert r["orphan_keys"] == 0 and store.vault.has_user_key(in_flight)
+
+
+def test_purge_shreds_a_key_only_when_a_deleted_event_proves_the_deletion_committed(store, user, engine, seven_years, monkeypatch, tmp_path):
+    keep = str(uuid.uuid4())
+    store.vault.create_user_key(keep)
+    real = store.vault.delete_user_key
+    _fail_key_removal(store, monkeypatch)
+    with pytest.raises(U.KeyShredFailed):
+        store.delete_user(user)
+    monkeypatch.setattr(store.vault, "delete_user_key", real)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    r = store.purge(log_dir=logs, now=NOW)
+    assert r["orphan_keys"] == 1 and not store.vault.has_user_key(user) and store.vault.has_user_key(keep)
+
+
+def test_a_unique_violation_does_not_carry_the_blind_index_or_the_ciphertext(vault, clock):
+    e = U.make_engine("sqlite://")
+    U.create_tables(e)
+    s = U.UserStore(e, vault, clock=clock)
+    uid_ = s.create_user(EMAIL, DEVICE)
+    idx = vault.blind_index(EMAIL)
+    with e.connect() as c:
+        row = c.execute(select(U.AppUser.__table__)).one()
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    with pytest.raises(IntegrityError) as exc:
+        with Session(e) as sess, sess.begin():
+            sess.add(U.AppUser(id=str(uuid.uuid4()), email=row.email, email_idx=idx, device_label=row.device_label, payment_reference=None,
+                               tier="lite", created_at=NOW, deletion_requested_at=None))
+    text_ = str(exc.value) + repr(exc.value)
+    assert idx not in text_ and row.email not in text_ and row.device_label not in text_ and uid_ not in text_
+
+
+def test_one_failed_key_shred_does_not_stop_the_purge(store, engine, clock, seven_years, monkeypatch, tmp_path):
+    a, b = store.create_user("a@example.com", "a"), store.create_user("b@example.com", "b")
+    store.request_deletion(a)
+    store.request_deletion(b)
+    real = store.vault.delete_user_key
+    calls = []
+
+    def flaky(user_id):
+        calls.append(user_id)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real(user_id)
+    monkeypatch.setattr(store.vault, "delete_user_key", flaky)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "old.log").write_text("x", encoding="utf-8")
+    _age(logs / "old.log", 500)
+    r = store.purge(log_dir=logs, now=NOW + timedelta(days=31))
+    assert r["accounts"] == 2 and r["shred_failed"] == 1 and r["logs"] == 1 and count(engine, "app_user") == 0
+    assert r["orphan_keys"] == 1 and not store.vault.has_user_key(a) and not store.vault.has_user_key(b)          # the orphan step retried it
+
+
+@pytest.mark.parametrize("name,gone", [("x.log", True), ("x.log.1", True), ("x.log.12", True), ("notes.logic.py", False), ("catalog.json", False),
+                                       ("x.log.gz", False), ("x.logs", False), ("log", False), (".log.old", False)])
+def test_only_real_log_names_are_purged(store, tmp_path, name, gone):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / name).write_text("x", encoding="utf-8")
+    _age(logs / name, 500)
+    store.purge(log_dir=logs, now=NOW)
+    assert (not (logs / name).exists()) is gone
+
+
+def test_the_500_handler_docstring_does_not_claim_the_scrubber_is_installed():
+    src = (ROOT / "api" / "main.py").read_text(encoding="utf-8")
+    block = src.split("async def _server_error", 1)[1].split("return JSONResponse", 1)[0]
+    assert "once R23-2 installs the scrubber" in block and "which the scrubber patch cleans" not in block

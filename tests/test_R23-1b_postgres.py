@@ -11,7 +11,7 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("LYNX_PG_INTEGRATION") != "1" or not os.environ.get("DATABASE_URL"),
                                 reason="needs LYNX_PG_INTEGRATION=1 and DATABASE_URL (the Postgres integration test is LEAD's to run)")
 
-from sqlalchemy import create_engine, select  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 from sqlalchemy.schema import CreateSchema, DropSchema  # noqa: E402
 
 from api.privacy import crypto  # noqa: E402
@@ -23,7 +23,7 @@ NOW = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc)
 def test_the_user_store_round_trips_on_postgres_in_a_temporary_schema(tmp_path, monkeypatch):
     schema = f"r231b_test_{secrets.token_hex(6)}"
     assert re.fullmatch(r"r231b_test_[0-9a-f]{12}", schema) and schema != "public"
-    admin = create_engine(os.environ["DATABASE_URL"])
+    admin = U.make_engine(os.environ["DATABASE_URL"])
     engine = admin.execution_options(schema_translate_map={None: schema})
     monkeypatch.setenv("ACCOUNTING_RETENTION_YEARS", "7")
     monkeypatch.delenv("LYNX_ENV", raising=False)

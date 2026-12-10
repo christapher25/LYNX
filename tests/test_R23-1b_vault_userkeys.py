@@ -172,3 +172,107 @@ def test_a_store_file_written_after_the_deletion_holds_no_trace_of_the_users_key
     assert a not in text and wrapped_a not in text and raw_a.hex() not in text and "u" + a.replace("-", "") not in text
     assert b in text                                                                    # the other user is untouched
     assert not (tmp_path / "keys" / "keystore.json.tmp").exists()                       # written atomically, no leftover temp file
+
+
+# ---------------------------------------------------------------------------------------------------------------- two handles on one key store (security round 2, HIGH 1)
+def _two_handles(tmp_path, master):
+    path = tmp_path / "keys" / "keystore.json"
+    first = crypto.Vault.create(path, master)
+    return path, crypto.Vault.open(path, master), crypto.Vault.open(path, master)
+
+
+def test_two_handles_each_create_a_key_and_both_survive(tmp_path, master):
+    path, a, b = _two_handles(tmp_path, master)
+    u1, u2 = uid(), uid()
+    a.create_user_key(u1)
+    b.create_user_key(u2)                                                              # b was opened before u1 existed
+    fresh = crypto.Vault.open(path, master)
+    assert fresh.has_user_key(u1) and fresh.has_user_key(u2)
+
+
+def test_a_handle_that_deletes_one_key_keeps_the_other_handles_new_key(tmp_path, master):
+    path = tmp_path / "keys" / "keystore.json"
+    v = crypto.Vault.create(path, master)
+    u0 = uid()
+    v.create_user_key(u0)
+    a, b = crypto.Vault.open(path, master), crypto.Vault.open(path, master)
+    u1 = uid()
+    a.create_user_key(u1)
+    b.delete_user_key(u0)
+    fresh = crypto.Vault.open(path, master)
+    assert fresh.has_user_key(u1) and not fresh.has_user_key(u0)
+
+
+def test_a_stale_handle_rotating_or_retiring_keeps_another_handles_user_key_and_key_version(tmp_path, master):
+    path, a, b = _two_handles(tmp_path, master)
+    u = uid()
+    a.create_user_key(u)
+    k2 = a.new_key_version()
+    assert b.new_key_version() == "k3"                                                  # b saw k1 only, yet takes the next id, never reusing k2
+    b.retire("k2", [])
+    fresh = crypto.Vault.open(path, master)
+    assert fresh.has_user_key(u) and fresh.key_ids() == ["k1", "k3"] and fresh.active_key_id == "k3" and k2 == "k2"
+
+
+def test_a_missing_user_key_is_reloaded_once_before_it_is_refused(tmp_path, master):
+    path, a, b = _two_handles(tmp_path, master)
+    u = uid()
+    a.create_user_key(u)
+    stored = a.encrypt_for(u, "email", "a@b.com")
+    assert b.decrypt_for(u, "email", stored) == "a@b.com"                               # b never saw the key in memory
+    u2 = uid()
+    a.create_user_key(u2)
+    assert b.has_user_key(u2) and b.encrypt_for(u2, "device_label", "x")
+    with pytest.raises(crypto.DecryptionError):
+        b.decrypt_for(uid(), "email", stored)                                           # a genuinely unknown user is still refused
+
+
+def test_user_ids_reads_the_file_not_the_memory(tmp_path, master):
+    path, a, b = _two_handles(tmp_path, master)
+    u = uid()
+    a.create_user_key(u)
+    assert b.user_ids() == [u]
+
+
+def test_many_handles_creating_keys_at_once_lose_none(tmp_path, master):
+    import threading
+    path = tmp_path / "keys" / "keystore.json"
+    crypto.Vault.create(path, master)
+    ids = [uid() for _ in range(12)]
+    errors = []
+
+    def work(u):
+        try:
+            crypto.Vault.open(path, master).create_user_key(u)
+        except Exception as exc:                                                        # pragma: no cover
+            errors.append(exc)
+    threads = [threading.Thread(target=work, args=(u,)) for u in ids]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert not errors
+    assert crypto.Vault.open(path, master).user_ids() == sorted(ids)
+
+
+def test_the_lock_file_is_released_and_a_stale_one_is_broken(tmp_path, master):
+    import os
+    path = tmp_path / "keys" / "keystore.json"
+    v = crypto.Vault.create(path, master)
+    v.create_user_key(uid())
+    lock = path.with_suffix(path.suffix + ".lock")
+    assert not lock.exists()
+    lock.write_text("pid", encoding="utf-8")
+    old = lock.stat().st_mtime - 3600
+    os.utime(lock, (old, old))
+    v.create_user_key(uid())                                                            # a crashed process's lock does not block forever
+    assert not lock.exists()
+
+
+def test_a_live_lock_times_out_with_a_clear_error(tmp_path, master, monkeypatch):
+    path = tmp_path / "keys" / "keystore.json"
+    v = crypto.Vault.create(path, master)
+    lock = path.with_suffix(path.suffix + ".lock")
+    lock.write_text("pid", encoding="utf-8")
+    monkeypatch.setattr(crypto, "LOCK_TIMEOUT", 0.2)
+    with pytest.raises(crypto.KeyCustodyError, match="locked"):
+        v.create_user_key(uid())
+    assert lock.exists()                                                                # someone else's lock is never removed

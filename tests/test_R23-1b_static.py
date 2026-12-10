@@ -97,3 +97,8 @@ def test_sqlalchemy_is_pinned_in_serve_and_the_lockfile_with_typing_extensions()
     assert m.group(1).startswith("2.")
     assert re.search(r"^typing_extensions==\S+", serve + "\n" + lock, re.I | re.M)
     assert not re.search(r"^(alembic|psycopg\b|psycopg3|asyncpg|pg8000)", serve + lock, re.I | re.M)       # no migration tool, no second driver
+
+
+def test_the_postgres_test_builds_its_engine_with_make_engine():
+    src = (ROOT / "tests" / "test_R23-1b_postgres.py").read_text(encoding="utf-8")
+    assert "U.make_engine(os.environ[\"DATABASE_URL\"])" in src and "create_engine(os.environ" not in src
