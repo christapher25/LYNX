@@ -599,7 +599,7 @@ def test_scrub_is_idempotent():
     assert daily.scrub(once) == once
 
 
-def test_KNOWN_GAP_an_api_scrubber_that_fails_on_import_with_another_error_breaks_the_notice(world, monkeypatch):
+def test_an_api_scrubber_that_fails_on_import_with_another_error_still_gives_a_notice(world, monkeypatch):
     """INFO: only ImportError is caught around `from api.privacy.scrubber import scrub`. An import that raises anything else (a broken dependency,
     a config error at import) escapes `scrub`, then `_fail` (it catches OSError and UnicodeError), then the crash handler, and leaves main with the
     exception (the lock is released, but no notice is written)."""
@@ -610,9 +610,8 @@ def test_KNOWN_GAP_an_api_scrubber_that_fails_on_import_with_another_error_break
     monkeypatch.delitem(sys.modules, "api.privacy.scrubber", raising=False)
     monkeypatch.setattr(sys, "meta_path", [Boom()] + sys.meta_path)
     world.late.add("indices")
-    with pytest.raises(RuntimeError):
-        world.run()
-    assert not (world.state_dir / rdr.LOCK_NAME).exists()
+    assert world.run() == 1                                           # R26 round 4: any error from the import is caught, the notice is written
+    assert "indices" in world.owner_text() and not (world.state_dir / rdr.LOCK_NAME).exists()
 
 
 @pytest.mark.parametrize("raw", [

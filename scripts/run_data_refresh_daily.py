@@ -121,21 +121,24 @@ class RefreshLock:
 
 # ------------------------------------------------------------------------------------------ scrubbing
 _URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*(?::[^\s/@]*)?@")        # the user part may be empty: redis://:pw@host
-_BARE_CRED = re.compile(r"(?<![\w/:.@-])([\w.-]+):[^\s/@:]+@(?=[\w.-])")                    # user:pw@host without a scheme
-_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
+_BARE_CRED = re.compile(r"(?<![\w/:.@-])([\w.-]{1,64}):[^\s/@:]{1,256}@(?=[\w.-])")                    # user:pw@host without a scheme
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,512}")                  # a token-like value only: "basic checks passed" stays
 _URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
 # name=value or "name": "value" where the name CONTAINS a secret word (client_secret, PGPASSWORD, db_password, AWS_SECRET_ACCESS_KEY, access_token)
 _NAMED_SECRET = re.compile(
-    r"""(?ix)(?P<k>[\w.-]*(?:token|secret|password|passwd|pwd|apikey|api_key|access_key|private_key|credential|authorization)[\w-]*["']?\s*[=:]\s*)"""
-    r"""(?P<v>"[^"]*"?|'[^']*'?|[^\s,;&}]+)""")
+    r"""(?ix)(?P<k>(?<![\w.-])[\w.-]{0,64}(?:token|secret|password|passwd|pwd|apikey|api_key|access_key|private_key|credential|authorization)[\w-]{0,64}["']?\s*[=:]\s*)"""
+    r"""(?P<v>(?:(?:bearer|basic)\s+)?(?:"[^"]{0,512}"?|'[^']{0,512}'?|[^\s,;&}]{1,512}))""")
 _SENSITIVE_NAME = re.compile(r"(?i)(key|secret|token|pass|pwd|credential|auth|database_url|dsn|^lynx_)")
 REDACTED = "[REDACTED]"
+LINE_CAP = 2000                                                           # characters of one line that are scrubbed; the rest is dropped ("[cut]")
 
 
 def scrub(line: str) -> str:
     """A log line with credentials removed: URL credentials (the user may be empty), user:pw@host, Bearer and Basic tokens, name=value and JSON
     pairs whose name contains a secret word, secret query values, the value of any sensitive environment variable, and (when the API package
     imports) everything api.privacy.scrubber removes (emails, phone numbers, payment ids, cards)."""
+    if len(line) > LINE_CAP:                                              # bounded input: the patterns below cannot be made to run long
+        line = line[:LINE_CAP] + "[cut]"
     line = _URL_CRED.sub(r"\1" + REDACTED + "@", line)
     line = _BARE_CRED.sub(r"\1:" + REDACTED + "@", line)
     line = _BEARER.sub(lambda m: m.group(1) + " " + REDACTED, line)
@@ -153,9 +156,15 @@ def scrub(line: str) -> str:
                             line = line.replace(cred, REDACTED)
     try:
         from api.privacy.scrubber import scrub as _personal
-    except ImportError:                                                   # the scrubber needs the API's dependencies; this scrub stands alone
+        held: list = []
+
+        def hold(m):                                                      # a Bearer/Basic word without a token-like value is ordinary text: the API
+            held.append(m.group(0))                                       # scrubber would take any next word, so the word is set aside for its pass
+            return f"\x00{len(held) - 1}\x00"
+        out = _personal(re.sub(r"(?i)\b(?:bearer|basic)\s+", hold, line))
+        return re.sub(r"\x00(\d+)\x00", lambda m: held[int(m.group(1))], out)
+    except Exception:                                                     # noqa: BLE001 - missing dependencies or any fault: this scrub stands alone, and never escapes
         return line
-    return _personal(line)
 
 
 # ------------------------------------------------------------------------------------------ the notice
@@ -205,10 +214,13 @@ def write_notice(day: date, step: str, rc: int, lines: list[str], final: bool, w
 
 
 def resolve_notice(day: date, when: datetime) -> None:
-    """Add one `resolved <time>` line inside the newest unresolved block of that day. Nothing is removed."""
+    """Add one `resolved <time>` line inside the newest unresolved block of that day, in EACH of the owner's file and logs/ (a block can sit in
+    both after a fixed owner file). Nothing is removed."""
+    seen = []
     for target in (_notice_target(), Path(rdr.LOG_DIR) / "data_refresh_daily_FAILED.md"):
-        if not target.exists():
+        if target in seen or not target.exists():
             continue
+        seen.append(target)
         try:
             text = target.read_bytes().decode("utf-8")
         except UnicodeDecodeError:                                        # an owner's file that is not UTF-8 holds no block of ours
@@ -224,9 +236,8 @@ def resolve_notice(day: date, when: datetime) -> None:
                 break
             if "resolved" not in text[a:b]:
                 eol = "\r\n" if "\r\n" in text else "\n"
-                new = text[:b] + f"- resolved {when:%H:%M}{eol}" + text[b:]
-                rdr.atomic_write_text(target, new)
-                return
+                rdr.atomic_write_text(target, text[:b] + f"- resolved {when:%H:%M}{eol}" + text[b:])
+                break
             pos = b + len(end)
 
 
