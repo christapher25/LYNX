@@ -15,7 +15,7 @@ Each has a proposed value in the text. Approval of this document approves them.
 | D1 | The encoder used by the 2027 fold: cut off before 2026 (proposed), or before 2027 (the fold rule applied as it stands) | before 2026, so the 2026 calibration weeks are unseen, as they are by B1's models | 3 |
 | D2 | NSE symbols with no adjusted-price file (2,390 of 5,522) | left out of the corpus | 2 |
 | D3 | Which "about 40" index series | a fixed list of 37 | 2 |
-| D4 | The A18 "material loss" threshold, which v6 does not give | loss worse by more than 2%, or rank IC lower by more than 0.005 | 4 |
+| D4 | The A18 "material loss" threshold, which v6 does not give | held-out loss worse by more than 2%, or (once the head is registered) rank IC lower by more than 0.005; a judgement call | 4 |
 | D5 | PRISM's own forward log (the B1 log may not be touched) | a separate log, approved separately | 4 |
 | D6 | The US data's source and terms (Yahoo through `yfinance`, mixed adjustment) | use it, unlabelled, local only | 2 |
 
@@ -97,7 +97,7 @@ The NSE and US window counts in this table ignore the gap rule and the prior-clo
 
 ### Index series (D3)
 
-v6 L815 says "about 40 index series". The folder holds 231 names. Rule used once, now frozen as this list: names with at least 2,700 sessions on 2026-12-10, without India VIX, bond, rate, total-return, price-return, inverse, leverage, futures, arbitrage, dividend-point and USD series.
+v6 L815 says "about 40 index series". The folder holds 236 names as written (231 if case and spacing are ignored; the rule selects the same 37 either way). Rule used once, now frozen as this list: names with at least 2,700 sessions on 2026-12-10, without India VIX, bond, rate, total-return, price-return, inverse, leverage, futures, arbitrage, dividend-point and USD series.
 
 Nifty 50, Nifty 100, Nifty 200, Nifty 500, Nifty Next 50, Nifty Midcap 50, Nifty Midcap Liquid 15, Nifty Alpha 50, Nifty High Beta 50, Nifty Low Volatility 50, Nifty100 Equal Weight, Nifty100 Liquid 15, Nifty50 Value 20, Nifty Dividend Opportunities 50, Nifty Growth Sectors 15, Nifty Shariah 25, Nifty50 Shariah, Nifty500 Shariah, Nifty Auto, Nifty Bank, Nifty CPSE, Nifty Commodities, Nifty Energy, Nifty FMCG, Nifty Financial Services, Nifty IT, Nifty India Consumption, Nifty Infrastructure, Nifty MNC, Nifty Media, Nifty Metal, Nifty PSE, Nifty PSU Bank, Nifty Pharma, Nifty Private Bank, Nifty Realty, Nifty Services Sector.
 
@@ -159,7 +159,7 @@ The counts below do not apply the gap rule, so P1's will be slightly lower.
 
 **What this pre-registration covers:** the encoder. The supervised head and anything else between the encoder and the gate (v6 L1056 onward) are **not** fixed here; they need their own committed amendment before any run that reads a label.
 
-**The bar is B1 as in M4** (v6 L1329-1333): the same candidates, labels, costs, impact floor, folds, arms (a), (b), (c) and ungated top 10; h = 20 and h = 60 judged, h = 5 reported; q = 0.30, tau = 26 weeks, ESS floor 200, cap 10, 52-week window; five runs; and the same five criteria as `M4_PREREG.md` section 4 (as `FORWARD_PREREG.md` section 6 applies them).
+**The bar is B1 as in M4** (v6 L1329-1333; the constants below are from `M4_PREREG.md` section 4 and `FORWARD_PREREG.md` section 6): the same candidates, labels, costs, impact floor, folds, arms (a), (b), (c) and ungated top 10; h = 20 and h = 60 judged, h = 5 reported; q = 0.30, tau = 26 weeks, ESS floor 200, cap 10, 52-week window; five runs; and the same five criteria as `M4_PREREG.md` section 4 (as `FORWARD_PREREG.md` section 6 applies them).
 
 **Historical folds** (2016-2025) are run and reported under the heading **"heavily reused period, not confirmatory"**.
 
@@ -168,13 +168,16 @@ The counts below do not apply the gap rule, so P1's will be slightly lower.
 **Named ablations (v6 L1395-1400):**
 
 - **A17:** gate calibration on all scored candidates (FCC) against published names only. Reported; FCC stays either way.
-- **A18:** warm-started against from-scratch pretraining on three folds. Frozen folds: 2017, 2021, 2025. Compared on held-out reconstruction loss (windows ending in the test year, loss counted only on masked patches inside the test year; no training) and on downstream rank IC. **Proposed threshold (D4):** a material loss is a mean held-out loss more than 2% worse, or a mean rank IC lower by more than 0.005. Then v6 L875-880 applies: from-scratch training on the headline folds only, reported with the reduced fold count. These test-year data are reused history.
+- **A18:** warm-started against from-scratch pretraining on three folds. Frozen folds: 2017, 2021, 2025. These test-year data are reused history.
+  - **Held-out loss:** windows ending in the test year, loss counted only on masked patches inside the test year, no training. The mask is fixed: 20 of 50 positions per window, drawn once from seed 0 with the series name and window end date, and the same for every encoder and baseline compared.
+  - **Downstream rank IC:** needs the supervised head, which this document does not register. It is run only after the head's own amendment is committed. Until then A18 is judged on held-out loss alone.
+  - **Proposed threshold (D4):** a material loss is a mean held-out loss of the warm-started encoder more than 2% worse than from-scratch, or, once rank IC is run, a mean rank IC lower by more than 0.005. Both numbers are a judgement call fixed here; no measurement lies behind them. A material loss means v6 L875-878: from-scratch training on the headline folds only, reported with the reduced fold count.
 
 **Also required by v6:** A14 (remove pretraining; tested against B1, L1386).
 
 **What kills PRISM** (any one):
 
-1. **Pretraining learns nothing:** on any A18 fold the held-out masked loss is not below both (a) predicting 0 (the mean of the unmasked patches) and (b) repeating the last unmasked patch.
+1. **Pretraining learns nothing:** on any A18 fold the warm-started encoder's mean held-out loss (as under A18, same fixed mask and positions) is not below both (a) predicting 0 for every masked value (the mean of the unmasked patches) and (b) predicting each masked patch by the nearest earlier unmasked patch, or by the nearest later one where there is no earlier one. The from-scratch encoders are reported, not judged by this rule, unless A18 moves the headline folds to from-scratch training; then it applies to them.
 2. **Historical futility:** at both h = 20 and h = 60, PRISM's seed-mean net return per published signal is below B1's in arm (a) **and** its seed-mean FDR is above 0.35. Historical folds can kill; they can never confirm.
 3. **Forward:** at both judged horizons, the PRISM log fails the five criteria, or its net return per published signal is not above B1's over the same weeks.
 4. **N14 or any invariant fails** and cannot be fixed without changing a frozen value: the run is void.
