@@ -161,27 +161,38 @@ def restore_master_key(blob: bytes, passphrase: str) -> bytes:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the vault
+def _digest(raw: bytes):
+    return (len(raw), hashlib.blake2b(raw, digest_size=16).digest())
+
+
 def _stamp(path: Path):
-    """(mtime_ns, size) of the key-store file: what a handle compares to see that another process changed the store."""
+    """(size, content digest) of the key-store file: what a handle compares to see that another process changed the store. NOT the modification time:
+    on Windows two replacements within one clock tick (about 15 ms) carry the same mtime_ns, and a rotate then a retire can give the same size, so a
+    stale handle would go on encrypting under a retired key. The file is a few KB; reading it is cheap."""
     try:
-        st = os.stat(path)
-        return (st.st_mtime_ns, st.st_size)
+        return _digest(Path(path).read_bytes())
     except OSError:
         return None
 
 
-def _read_doc(path: Path) -> dict:
-    """The key store document. A reader can meet the atomic replace of a writer (Windows refuses the read for a moment), so a refused read is retried."""
+def _read_doc_stamped(path: Path):
+    """(the key store document, its stamp), both from ONE read. A reader can meet the atomic replace of a writer (Windows refuses the read for a
+    moment), so a refused read is retried."""
     last = None
     for _ in range(100):
         try:
-            return json.loads(Path(path).read_text(encoding="utf-8"))
+            raw = Path(path).read_bytes()
+            return json.loads(raw.decode("utf-8")), _digest(raw)
         except FileNotFoundError:
             raise
         except (OSError, ValueError) as exc:
             last = exc
             time.sleep(0.01)
     raise KeyCustodyError("the key store cannot be read") from last
+
+
+def _read_doc(path: Path) -> dict:
+    return _read_doc_stamped(path)[0]
 
 
 class Vault:
@@ -232,8 +243,8 @@ class Vault:
     def open(cls, path, master_key: bytes) -> "Vault":
         if _inside_repo(Path(path)):
             raise KeyCustodyError(f"{path} is inside the repository; the key store must live outside git")
-        stamp = _stamp(Path(path))                                                           # taken before the read: a change in between is seen at the next check
-        v = cls(Path(path), master_key, _read_doc(Path(path)))
+        doc, stamp = _read_doc_stamped(Path(path))                                          # document and stamp from one read: they cannot disagree
+        v = cls(Path(path), master_key, doc)
         v._stamp = stamp
         return v
 
@@ -259,7 +270,8 @@ class Vault:
         self._wrapped = {**self._doc["keys"], "index": self._doc["index"], **{f"user:{u}": w for u, w in self._doc.get("users", {}).items()}}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self._doc, sort_keys=True), encoding="utf-8")
+        payload = json.dumps(self._doc, sort_keys=True)
+        tmp.write_text(payload, encoding="utf-8")
         for attempt in range(50):                                                              # Windows refuses the replace while a reader has the file open
             try:
                 os.replace(tmp, self.path)
@@ -268,16 +280,16 @@ class Vault:
                 if attempt == 49:
                     raise
                 time.sleep(0.01)
-        self._stamp = _stamp(self.path)
+        self._stamp = _digest(payload.encode("utf-8"))
 
     # ---- several handles on one key store (the API process and the purge job): every change is made under a lock on the CURRENT file
     def _reload(self) -> None:
-        stamp = _stamp(self.path)
-        self._load(_read_doc(self.path))
+        doc, stamp = _read_doc_stamped(self.path)
+        self._load(doc)
         self._stamp = stamp
 
     def _refresh_if_changed(self) -> None:
-        """A long-running handle (the API) keeps the keys it loaded; another process may have rotated or retired since. Cheap: one stat."""
+        """A long-running handle (the API) keeps the keys it loaded; another process may have rotated or retired since. Cheap: one small read."""
         if _stamp(self.path) != getattr(self, "_stamp", None):
             self._reload()
 
@@ -394,7 +406,8 @@ class Vault:
         return sorted(self._user_keys)
 
     def _user_key(self, user_id: str):
-        """The user's key; a key missing in memory is looked for once in the file (another process may have created it)."""
+        """The user's key, from the file as it is NOW: another process may have shredded it (the purge job) or created it. One small read."""
+        self._refresh_if_changed()
         key = self._user_keys.get(user_id)
         if key is None:
             self._reload()

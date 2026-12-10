@@ -320,7 +320,7 @@ def test_every_pattern_is_linear_on_hundred_thousand_characters_when_called_thro
     scrubber.scrub(text)
     assert time.perf_counter() - t < 0.5
     t = time.perf_counter()
-    for rx in (scrubber._EMAIL, scrubber._JWT, scrubber._BASIC, scrubber._BEARER, scrubber._CARD, scrubber._PHONE, scrubber._HEX64):
+    for rx in (scrubber._EMAIL, scrubber._JWT, scrubber._BEARER, scrubber._URL_CRED, scrubber._BARE_CRED, scrubber._NAMED_SECRET, scrubber._URL_SECRET_QS, scrubber._CARD, scrubber._PHONE, scrubber._HEX64):
         rx.sub("x", text[:scrubber.SCRUB_MAX])
     assert time.perf_counter() - t < 1.0
 

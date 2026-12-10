@@ -275,8 +275,8 @@ def test_importing_config_does_not_raise_for_a_bad_path_only_the_access_does(mon
         config.API_TOKEN_HASHES_PATH
 
 
-def test_the_one_tracked_file_under_data_raw_is_accepted_by_the_guard():
-    """KNOWN_GAP (pins today, INFO): .gitignore re-includes data/raw/DATA_NOTES.md, so a token-hash file named exactly that would be trackable, yet the
+def test_the_one_tracked_file_under_data_raw_is_now_refused_by_the_guard():
+    """FIXED in R23-2a (git-tracked paths are refused). Was a KNOWN_GAP (INFO): .gitignore re-includes data/raw/DATA_NOTES.md, so a token-hash file named exactly that would be trackable, yet the
     guard accepts everything under data/raw/. Contrived (the owner would have to name the hash file DATA_NOTES.md)."""
     import subprocess
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -285,7 +285,8 @@ def test_the_one_tracked_file_under_data_raw_is_accepted_by_the_guard():
     importlib.reload(config)
     os.environ["API_TOKEN_HASHES_PATH"] = str(ROOT / "data" / "raw" / "DATA_NOTES.md")
     try:
-        assert config.API_TOKEN_HASHES_PATH
+        with pytest.raises(RuntimeError):
+            config.API_TOKEN_HASHES_PATH
     finally:
         del os.environ["API_TOKEN_HASHES_PATH"]
 
@@ -359,8 +360,8 @@ def test_no_piece_of_a_secret_survives_at_any_offset_of_the_tail_edge(name):
 
 
 @pytest.mark.parametrize("name", sorted(LONG))
-def test_a_quoted_value_longer_than_the_context_leaks_words_when_the_tail_starts_deep_inside_it(name):
-    """KNOWN_GAP (pins today, LOW): _cut_tail scrubs with 300 characters of context before the kept tail. A quoted value with spaces that opened more than
+def test_a_quoted_value_longer_than_the_context_no_longer_leaks_words_when_the_tail_starts_deep_inside_it(name):
+    """FIXED in R23-2a (was a KNOWN_GAP, LOW; an open quote at the window start is now treated as a secret). It was: _cut_tail scrubs with 300 characters of context before the kept tail. A quoted value with spaces that opened more than
     300 characters before the tail start is seen without its opening quote, so the words after the cut survive. Needs a 300+ character quoted passphrase
     AND the tail to start inside it; every other shape swept above is clean."""
     kw, value = SWEEP[name]
@@ -371,7 +372,7 @@ def test_a_quoted_value_longer_than_the_context_leaks_words_when_the_tail_starts
         out = S.scrub_exception("head " * 2500 + chr(10) + "z " * 100 + secret + after)
         tail = out[out.rindex("[TRUNCATED"):]
         leaked = leaked or any(p in tail for p in _pieces(value))
-    assert leaked
+    assert not leaked
 
 
 def test_a_tail_that_starts_inside_an_unbroken_run_drops_the_run_and_marks_it():

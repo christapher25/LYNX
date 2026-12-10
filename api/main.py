@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 import config
 from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
 from api.disclaimer import DISCLAIMER
+from api.privacy import scrubber
 from api.snapshot import Gate, Snapshot, load_snapshot
 
 STALE_AFTER_DAYS = 10
@@ -125,8 +126,10 @@ class _Unavailable(Exception):
 
 
 def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG) -> FastAPI:
-    """Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
+    """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
+    Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
     "not configured"."""
+    scrubber.install()
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
 
     def snap_path():
@@ -160,8 +163,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception):
-        """DATA-8: a generic 500 body, with no stack trace and no personal value. The detail goes to the log; it is cleaned once R23-2 installs the scrubber
-        (until then nothing personal is handled by any route)."""
+        """DATA-8: a generic 500 body, with no stack trace and no personal value. The detail goes to the log through the scrubber (installed by create_app)."""
         logger.opt(exception=exc).error("api {} {} -> 500 unhandled error", request.method, request.url.path)
         return JSONResponse(status_code=500, content={"detail": "internal error"}, headers={"Cache-Control": "no-store"})
 
