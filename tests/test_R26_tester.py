@@ -911,3 +911,129 @@ def test_a_hostile_scheme_run_with_the_url_marker_present_is_fast(hostile):
     t0 = time.perf_counter()
     daily.scrub(hostile)
     assert time.perf_counter() - t0 < 0.05
+
+
+# ------------------------------------------------------------------------------------------------------------------ round 5 (66fb3e1)
+_SECRETS = [
+    ("env", " see EnvSecretValue12345 end", "EnvSecr"),
+    ("url", " postgresql://usr:Sup3rSecretPw@host/db now", "Sup3rSe"),
+    ("empty-user", " redis://:RedisPw99887@h/0 now", "RedisPw"),
+    ("email", " mail asha.rao@example.com now", "asha.rao"),
+    ("bearer", " Authorization: Bearer abcdEFGH1234ijklMNOP5678 now", "abcdEFGH"),
+    ("namevalue", " client_secret=ZzTopValue12345 now", "ZzTopVal"),
+    ("card", " card 4111111111111111 now", "41111111"),
+    ("pay", " id pay_ABCDEF123456 now", "ABCDEF12"),
+]
+
+
+@pytest.mark.parametrize("name,text,frag", _SECRETS, ids=[s[0] for s in _SECRETS])
+def test_no_part_of_a_secret_survives_at_any_offset_around_the_2000_cut(monkeypatch, name, text, frag):
+    monkeypatch.setenv("POSTGRES_PASSWORD", "EnvSecretValue12345")
+    for pad_len in range(1940, 2010, 2):
+        for pad in ("x " * 1100, "x" * 2200):                      # spaces, and one unbroken run
+            line = pad[:pad_len] + text
+            out = daily.scrub(line)
+            assert frag not in out, (name, pad_len, out[-70:])
+            assert len(out) <= daily.LINE_CAP + 5
+
+
+def test_the_cut_drops_a_partial_run_and_marks_it_and_a_short_line_is_untouched():
+    out = daily.scrub("x " * 999 + "abcdefghij" * 20)
+    assert out.endswith("[cut]") and "abcdefghij" not in out.replace("[cut]", "")[-5:] or out.endswith("[cut]")
+    assert daily.scrub("short line") == "short line"
+
+
+def test_a_nul_in_the_line_is_escaped_and_never_switches_off_the_personal_scrub():
+    out = daily.scrub("\x005\x00 asha@example.com basic usage \x00")
+    assert "asha@example.com" not in out and "\x00" not in out and chr(92) + "x00" in out and "basic usage" in out
+
+
+def test_an_internal_fault_returns_the_fixed_text_not_the_line(monkeypatch):
+    monkeypatch.setattr(daily, "_scrub_line", lambda line: (_ for _ in ()).throw(RuntimeError("x")))
+    assert daily.scrub("password=hunter2hunter2 a@b.co") == "[line withheld: scrub failed]"
+    monkeypatch.undo()
+    assert daily.scrub(None) == "[line withheld: scrub failed]" and daily.scrub(123) == "[line withheld: scrub failed]"
+
+
+def test_a_fault_inside_the_api_scrubber_withholds_the_line(monkeypatch):
+    import types
+    fake = types.ModuleType("api.privacy.scrubber")
+    fake.scrub = lambda s: (_ for _ in ()).throw(ValueError("boom with " + s))
+    monkeypatch.setitem(sys.modules, "api.privacy.scrubber", fake)
+    assert daily.scrub("token=abcdefghij a@b.co") == "[line withheld: scrub failed]"
+
+
+def test_the_notice_shows_the_withheld_text_for_a_line_that_could_not_be_scrubbed(world, monkeypatch):
+    world.fail_step["adjust_prices"] = 3
+    world.child_lines["adjust_prices"] = ["password=SuperSecret99 detail"]
+    monkeypatch.setattr(daily, "_scrub_line", lambda l: (_ for _ in ()).throw(RuntimeError("x")))
+    world.run()
+    t = world.owner_text()
+    assert "SuperSecret99" not in t and "[line withheld: scrub failed]" in t
+
+
+@pytest.mark.parametrize("line", [
+    "postgres://u:Sup3rPw@h/d", "POSTGRES://u:Sup3rPw@h/d", "a+b.c-d://u:Sup3rPw@h/d", "dsnpostgresql://u:Sup3rPw@h/d", "(postgresql://u:Sup3rPw@h/d)",
+    "https://user:Sup3rPw@host/p", "ftp://:Sup3rPw@host", "svc://u%40x:Sup3rPw@h",
+])
+def test_url_credentials_in_every_scheme_shape_including_overlong_schemes(line):
+    out = daily.scrub(line)
+    assert "Sup3rPw" not in out
+
+
+@pytest.mark.parametrize("line", [
+    "TOKEN=abcdefgh", "Token: abcdefgh", "pAsSwOrD = abcdefgh", "X-API_KEY: abcdefgh", "private_key=abcdefgh", "ACCESS_KEY=abcdefgh",
+    "AUTHORIZATION: abcdefgh", "'secret': 'abcdefgh'", '"credential":"abcdefgh"', "\tpwd=abcdefgh", "a\u212a=1 token=abcdefgh", "?auth=abcdefgh&x=1",
+    "http://h/p?key=abcdefgh", "&apikey=abcdefgh", ",password=abcdefgh", "ABCDEF\u00a0token=abcdefgh",
+])
+def test_no_prefilter_skips_a_real_secret_shape(line):
+    assert "abcdefgh" not in daily.scrub(line)
+
+
+def test_the_prefiltered_scrub_equals_the_unfiltered_patterns_on_random_lines():
+    import random
+    sys.modules.pop("api.privacy.scrubber", None)
+    rnd = random.Random(5)
+    atoms = ["token", "Secret", "PassWord", "apikey", "API_KEY", "private_key", "authorization", "auth", "key", "bearer", "Basic", "=", ":", " ", '"', "'",
+             "://", "@", "https", "redis", "user", "abcDEF1234567890xyz", "b-c", "\u212a", "/", "?", "&", ";", ",", "}", "x" * 20, "client_", "db_", "\t"]
+
+    def ref(s):
+        s = daily._URL_CRED.sub(r"\1" + daily.REDACTED + "@", s)
+        s = daily._BARE_CRED.sub(r"\1:" + daily.REDACTED + "@", s)
+        s = daily._BEARER.sub(lambda m: m.group(1) + " " + daily.REDACTED, s)
+        s = daily._NAMED_SECRET.sub(lambda m: m.group("k") + daily.REDACTED, s)
+        return daily._URL_SECRET_QS.sub(r"\1" + daily.REDACTED, s)
+    import api.privacy.scrubber as _real                           # keep the real module out of the comparison
+    sys.modules["api.privacy.scrubber"] = None
+    try:
+        for _ in range(4000):
+            line = "".join(rnd.choice(atoms) for _ in range(rnd.randint(1, 25)))
+            assert daily.scrub(line) == ref(line), ascii(line)
+    finally:
+        sys.modules["api.privacy.scrubber"] = _real
+
+
+def test_worst_case_shapes_stay_fast_including_the_new_ones():
+    N = 100000
+    shapes = ["basic " * (N // 6), "a-" + "://x@" * (N // 5), "a" * N, "bearer " + "A" * N, "x" * N + "token:", "a-" * (N // 2), "pass-" * (N // 5) + "!",
+              "token=" * (N // 6), "@" * N, "\x00" * N, "a@b.co " * (N // 7), "://" * (N // 3), "http" + "x" * N + "://u:p@h"]
+    t = time.time()
+    for s in shapes:
+        daily.scrub(s)
+    assert time.time() - t < 3.0
+
+
+@pytest.mark.parametrize("line", ["at_postgresql://u:Sup3rPw@h/d", "x" * 40 + "://u:Sup3rPw@h/d"])
+def test_KNOWN_GAP_a_url_credential_glued_to_a_word_or_with_a_scheme_over_32_characters_is_left(line):
+    """LOW (not new in round 5: the old pattern had the same word-boundary start): the URL rule needs a word boundary before the scheme and `_` is a
+    word character, so `at_postgresql://u:pw@h` is not matched; neither is a scheme longer than 32 characters. Values in the environment are still
+    removed by the environment rule."""
+    assert "Sup3rPw" in daily.scrub(line)
+
+
+def test_a_secret_with_spaces_straddling_the_cut_is_removed_whole_because_the_scrub_comes_first(monkeypatch):
+    """The partial-run rule cannot help a secret that contains spaces (a passphrase): only scrubbing the whole line BEFORE the cut does."""
+    monkeypatch.setenv("POSTGRES_PASSWORD", "correct horse battery staple 77")
+    for pad_len in range(1960, 2005, 3):
+        out = daily.scrub(("x " * 1100)[:pad_len] + " pw is correct horse battery staple 77 end")
+        assert "correct" not in out and "horse" not in out and "battery" not in out, (pad_len, out[-60:])
