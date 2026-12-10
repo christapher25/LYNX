@@ -111,7 +111,9 @@ HOSTILE = {
     "x+token:": "x" * 1000 + "token:" * 16_000, "bearer": "Bearer " + "A" * 99_000, "url": "://" + "a-" * 49_000,
     "url@": "x://" + "u" * 99_000, "password=": "password=" * 12_000, "email": "a" * 60_000 + "@" + "b" * 40_000,
     "quote": '"' * 100_000, "quote_run": 'password="' + "a b " * 24_000, "scheme": "a-" * 50_000 + "://",
-    "qs": "?token=" * 14_000, "colon_tail": "a" * 50_000 + ":" * 50_000, "plus": "a+" * 50_000 + "://x",
+    "qs": "?token=" * 14_000, "dashdash": "--password " * 10_000, "pem": "-----BEGIN PRIVATE KEY-----" * 4_000, "pem_body": "-----BEGIN PRIVATE KEY-----\n" + "A" * 99_000,
+    "cookie": "Cookie:" * 14_000, "encoded": "password%3D" * 9_000, "auth": "Authorization: x " * 6_000, "curl": "-u a:" * 25_000, "flag": "--" * 50_000,
+    "x-api-key": "x-api-key" * 11_000, "colon_tail": "a" * 50_000 + ":" * 50_000, "plus": "a+" * 50_000 + "://x",
 }
 
 
@@ -139,6 +141,19 @@ SWEEP = {
     "json": ('{"db_password": "', 'Zq4Wm7Xv2Pk9"}'),
     "qs": ("GET /x?token=", "Zq4Wm7Xv2Pk9"),
     "bearer16": ("Authorization: Bearer ", "Qk7ZxWm3PvRtYhNsLc6Jh1"),
+    "x_api_key": ("x-api-key: ", "Zq4Wm7Xv2Pk9"),
+    "api_dash_key": ("api-key=", "Zq4Wm7Xv2Pk9"),
+    "cookie": ("Cookie: sid=", "Zq4Wm7Xv2Pk9; other=1"),
+    "set_cookie": ("Set-Cookie: session=", "Zq4Wm7Xv2Pk9; HttpOnly"),
+    "passphrase": ("passphrase=", "Zq4Wm7Xv2Pk9"),
+    "encoded": ("password%3D", "Zq4Wm7Xv2Pk9"),
+    "cli_flag": ("run --password ", "Zq4Wm7Xv2Pk9"),
+    "cli_token": ("run --token ", "Zq4Wm7Xv2Pk9"),
+    "curl_u": ("curl -u admin:", "Zq4Wm7Xv2Pk9 http://h"),
+    "auth_token": ("Authorization: Token ", "Zq4Wm7Xv2Pk9"),
+    "auth_apikey": ("Authorization: ApiKey ", "Zq4Wm7Xv2Pk9"),
+    "auth_digest": ("Authorization: Digest username=a, response=", "Zq4Wm7Xv2Pk9"),
+    "pem": ("-----BEGIN RSA PRIVATE KEY-----\n", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7Zq4Wm7Xv2Pk9\n-----END RSA PRIVATE KEY-----"),
 }
 
 
@@ -214,11 +229,12 @@ def sinks():
 
 
 def test_the_api_process_has_the_patcher_installed_and_installing_twice_is_a_no_op():
-    import api.main                                                                # noqa: F401 - its startup installs the scrubber
+    api_main = importlib.import_module("api.main")
+    S.uninstall()                                                                  # whatever an earlier test left: startup installs it
+    api_main.create_app()
     assert logger._core.patcher is S._patch
     S.install()
     S.install()
-    api_main = importlib.import_module("api.main")
     api_main.create_app()
     assert logger._core.patcher is S._patch
 
@@ -334,3 +350,38 @@ def test_when_git_is_not_available_the_gitignore_rule_alone_applies(repo, monkey
 
 def test_a_token_equals_value_pair_is_now_scrubbed():                                  # was a KNOWN_GAP in R23-1a (not on the original list)
     assert "abcdef123456" not in S.scrub("token=abcdef123456")
+
+
+@pytest.mark.parametrize("line,secret", [
+    ("x-api-key: Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ("API-KEY: Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ("Cookie: a=1; sid=Zq4Wm7Xv2Pk9; b=2", "Zq4Wm7Xv2Pk9"),
+    ("Set-Cookie: s=Zq4Wm7Xv2Pk9; Path=/", "Zq4Wm7Xv2Pk9"), ("passphrase=Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ("a?password%3DZq4Wm7Xv2Pk9&b=1", "Zq4Wm7Xv2Pk9"),
+    ("a?token%3dZq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ("tool --password Zq4Wm7Xv2Pk9 --verbose", "Zq4Wm7Xv2Pk9"), ("tool --token Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"),
+    ("tool --api-key 'Zq4 Wm7Xv2Pk9'", "Wm7Xv2Pk9"), ("curl -u admin:Zq4Wm7Xv2Pk9 http://h", "Zq4Wm7Xv2Pk9"), ("curl --user admin:Zq4Wm7Xv2Pk9 http://h", "Zq4Wm7Xv2Pk9"),
+    ("Authorization: Token Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ("Authorization: ApiKey Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"),
+    ("Authorization: Digest username=a, nonce=n, response=Zq4Wm7Xv2Pk9", "Zq4Wm7Xv2Pk9"), ('{"authorization": "Token Zq4Wm7Xv2Pk9", "x": 1}', "Zq4Wm7Xv2Pk9"),
+    ("-----BEGIN PRIVATE KEY-----\nZq4Wm7Xv2Pk9MIIE\n-----END PRIVATE KEY-----", "Zq4Wm7Xv2Pk9"),
+    ("key -----BEGIN OPENSSH PRIVATE KEY-----Zq4Wm7Xv2Pk9 and no end", "Zq4Wm7Xv2Pk9"),
+])
+def test_round_3_secret_shapes_are_removed(line, secret):
+    assert secret not in S.scrub(line) and secret not in S.scrub_exception(line)
+
+
+@pytest.mark.parametrize("line", ["tool -u alice", "curl -u alice http://h", "tool --verbose --token", "tool --tokens-file x.txt", "no cookie today", "cookie policy: updated",
+                                  "the passphrase prompt", "api key rotated", "-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----"])
+def test_ordinary_text_near_the_new_rules_is_kept(line):
+    assert S.scrub(line) == line
+
+
+def test_after_a_pem_block_the_rest_of_the_message_is_kept():
+    out = S.scrub("before -----BEGIN PRIVATE KEY-----\nZq4Wm7Xv2Pk9\n-----END PRIVATE KEY----- after")
+    assert out.startswith("before ") and out.endswith(" after") and "Zq4Wm7Xv2Pk9" not in out
+
+
+def test_a_pem_block_that_began_before_the_tail_window_never_leaks_its_body():
+    body = "\n".join("QUJD" + f"{i:04d}" + "Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9" for i in range(80))      # about 5,000 characters
+    bad = []
+    for shift in range(0, 5200, 97):
+        text = "x " * 3000 + "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----" + " tail " * ((S.EXC_HALF - 40 + shift) // 6)
+        if "Zq4Wm7Xv2Pk9" in S.scrub_exception(text):
+            bad.append(shift)
+    assert not bad, bad

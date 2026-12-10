@@ -228,7 +228,7 @@ def test_the_stamp_read_cost_stays_small_for_thousands_of_users(ks):
 
 
 # ------------------------------------------------------------------ KNOWN GAP (carried): a user key shredded by another process
-def test_KNOWN_GAP_encrypt_for_uses_a_user_key_another_handle_already_deleted(ks):
+def test_encrypt_for_refuses_a_user_key_another_handle_already_deleted(ks):      # FIXED in R23-2a round 3 (was a KNOWN_GAP)
     api, purge = h(ks), h(ks)
     u = uid()
     api.create_user_key(u)
@@ -236,12 +236,8 @@ def test_KNOWN_GAP_encrypt_for_uses_a_user_key_another_handle_already_deleted(ks
     assert purge.delete_user_key(u) is True
     on_disk = json.loads(ks.read_text(encoding="utf-8"))
     assert u not in on_disk.get("users", {})
-    try:
+    with pytest.raises(crypto.KeyCustodyError):
         api.encrypt_for(u, "email", "b@example.com")
-        encrypted_under_a_deleted_key = True
-    except crypto.KeyCustodyError:
-        encrypted_under_a_deleted_key = False
-    assert encrypted_under_a_deleted_key                                 # pins today's behaviour; flips when _user_key checks the stamp
 
 
 # ================================================================== run_job bootstrap
@@ -336,12 +332,13 @@ def test_status_line_shows_not_installed_and_unknown_but_is_silent_when_installe
     assert "scrubber" not in run_job.one_line({**base, "scrubber": "installed"}) and "scrubber" not in run_job.one_line(base)
 
 
-def test_KNOWN_GAP_an_uncaught_exception_and_sys_exit_text_reach_the_job_error_log_unscrubbed(job_script):
+def test_an_uncaught_exception_and_sys_exit_text_no_longer_reach_the_job_error_log_unscrubbed(job_script):      # FIXED in round 3
     """The patcher covers loguru sinks. Python's own traceback printer and sys.exit('text') write to stderr directly."""
     job_script.write_text("import sys\nif len(sys.argv) > 1 and sys.argv[1] == 'x': sys.exit('failed password=Zq9xKd82LmPw')\n"
                           "raise ValueError('https://u:Zq9xKd82LmPw@h/x')\n", encoding="utf-8")
-    assert "Zq9xKd82LmPw" in _run({"script": str(job_script)}, []).stderr
-    assert "Zq9xKd82LmPw" in _run({"script": str(job_script)}, ["x"]).stderr
+    first, second = _run({"script": str(job_script)}, []), _run({"script": str(job_script)}, ["x"])
+    assert "Zq9xKd82LmPw" not in first.stderr and "ValueError" in first.stderr
+    assert "Zq9xKd82LmPw" not in second.stderr and second.returncode == 1
 
 
 # ================================================================== the git verdict cache
@@ -458,12 +455,17 @@ def test_KNOWN_over_redaction_of_counters_and_names_that_contain_a_secret_word(l
 
 @pytest.mark.parametrize("line", [
     f"x-api-key: {SEC}", f"api-key={SEC}", f"Cookie: sid={SEC}", f"set-cookie: session={SEC}; HttpOnly", f"passphrase={SEC}", f"Authorization: Token {SEC}{SEC}",
-    f"Authorization: ApiKey {SEC}{SEC}", f"--password {SEC}", f"mysql -u root -p{SEC} db", f"curl -u admin:{SEC} http://h", f"password%3D{SEC}",
-    f"//u:{SEC}@h", f"-----BEGIN PRIVATE KEY-----\n{SEC}MIIEvQ\n-----END PRIVATE KEY-----", f'password="a \\" {SEC}"', f"password='it''s {SEC}'",
-    f"headers={{'x-api-key': '{SEC}'}}"])
-def test_KNOWN_GAP_shapes_that_still_leak(line):
+    f"Authorization: ApiKey {SEC}{SEC}", f"--password {SEC}", f"curl -u admin:{SEC} http://h", f"password%3D{SEC}",
+    f"-----BEGIN PRIVATE KEY-----\n{SEC}MIIEvQ\n-----END PRIVATE KEY-----", f"headers={{'x-api-key': '{SEC}'}}"])
+def test_shapes_that_leaked_before_round_3_are_now_scrubbed(line):              # FIXED in round 3 (were KNOWN_GAP)
+    assert SEC not in scrub(line) and SEC not in scrub_exception(line)
+
+
+@pytest.mark.parametrize("line", [
+    f"mysql -u root -p{SEC} db", f"//u:{SEC}@h", f'password="a \\" {SEC}"', f"password='it''s {SEC}'"])
+def test_KNOWN_GAP_pinned_residual_shapes_that_still_leak(line):                  # LEAD: -pX is too costly a false positive; escaped quotes stay pinned
     assert SEC in scrub(line)
 
 
-def test_a_partly_scrubbed_authorization_scheme_with_two_words_keeps_the_second_word():
-    assert scrub(f"authorization=Digest username=a response={SEC}") == f"authorization=[REDACTED] username=a response={SEC}"
+def test_a_digest_authorization_header_is_redacted_to_the_end_of_the_line():
+    assert SEC not in scrub(f"authorization=Digest username=a response={SEC}")

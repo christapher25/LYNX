@@ -149,3 +149,44 @@ def test_an_unchanged_store_is_not_reloaded(tmp_path, monkeypatch):
     for _ in range(5):
         h.encrypt("email", "a@example.com")
     assert loads == []
+
+
+# ------------------------------------------------------------------------------------------------ round 3
+def test_a_handle_that_cached_a_user_key_refuses_to_encrypt_after_another_handle_deleted_it(tmp_path):
+    path = tmp_path / "ks" / "keys.json"
+    master = os.urandom(32)
+    crypto.Vault.create(path, master)
+    a, b = crypto.Vault.open(path, master), crypto.Vault.open(path, master)
+    u = "11111111-2222-4333-8444-555555555555"
+    a.create_user_key(u)
+    assert a.encrypt_for(u, "email", "x@example.com")
+    assert b.delete_user_key(u) is True
+    assert a.has_user_key(u) is False
+    with pytest.raises(crypto.KeyCustodyError):
+        a.encrypt_for(u, "email", "y@example.com")
+
+
+def _job(tmp_path, body):
+    script = tmp_path / "j.py"
+    script.write_text(body, encoding="utf-8")
+    from scripts import run_job
+    return subprocess.run(run_job.child_command({"script": str(script)}, []), cwd=str(ROOT), capture_output=True, text=True, timeout=120)
+
+
+def test_an_uncaught_exception_in_a_job_is_scrubbed_before_it_reaches_stderr(tmp_path):
+    done = _job(tmp_path, "raise RuntimeError('boom password=MARKERsecret99 mail marker.person@example.com')\n")
+    assert done.returncode == 1 and "RuntimeError" in done.stderr and "Traceback" in done.stderr
+    assert "MARKERsecret99" not in done.stderr and "marker.person" not in done.stderr
+
+
+def test_sys_exit_with_text_is_scrubbed_and_exits_1(tmp_path):
+    done = _job(tmp_path, "import sys\nsys.exit('fatal token=MARKERtoken77xyz')\n")
+    assert done.returncode == 1 and "fatal" in done.stderr and "MARKERtoken77xyz" not in done.stderr
+
+
+def test_sys_exit_with_a_number_and_a_thread_exception_keep_working(tmp_path):
+    assert _job(tmp_path, "import sys\nsys.exit(3)\n").returncode == 3
+    done = _job(tmp_path, "import threading\nt = threading.Thread(target=lambda: 1/0)\nt.start()\nt.join()\nprint('after')\n")
+    assert "after" in done.stdout and "ZeroDivisionError" in done.stderr
+    done = _job(tmp_path, "import threading\ndef f():\n    raise ValueError('x password=MARKERthread55')\nt = threading.Thread(target=f)\nt.start()\nt.join()\n")
+    assert "ValueError" in done.stderr and "MARKERthread55" not in done.stderr
