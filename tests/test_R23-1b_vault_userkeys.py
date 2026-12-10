@@ -276,3 +276,53 @@ def test_a_live_lock_times_out_with_a_clear_error(tmp_path, master, monkeypatch)
     with pytest.raises(crypto.KeyCustodyError, match="locked"):
         v.create_user_key(uid())
     assert lock.exists()                                                                # someone else's lock is never removed
+
+
+# ---------------------------------------------------------------------------------------------------------------- a long-running handle and an admin rotation (security round 2, MEDIUM 8)
+def _api_and_admin(tmp_path, master):
+    path = tmp_path / "keys" / "keystore.json"
+    crypto.Vault.create(path, master)
+    return path, crypto.Vault.open(path, master), crypto.Vault.open(path, master)
+
+
+def test_A_a_handle_opened_before_a_rotation_reads_a_value_under_the_new_key(tmp_path, master):
+    path, api, admin = _api_and_admin(tmp_path, master)
+    assert admin.new_key_version() == "k2"
+    stored = admin.encrypt("email", "a@b.com")
+    assert stored.startswith("v1.k2.")
+    assert api.decrypt("email", stored) == "a@b.com"                                    # it reloads once on the unknown key id
+    with pytest.raises(crypto.DecryptionError):
+        api.decrypt("email", ".".join(["v1", "k9", *stored.split(".")[2:]]))             # a really unknown id is still refused
+
+
+def test_B_a_handle_opened_before_a_rotation_encrypts_under_the_new_active_key(tmp_path, master):
+    path, api, admin = _api_and_admin(tmp_path, master)
+    admin.new_key_version()
+    assert api.active_key_id == "k1"                                                    # what it loaded
+    assert api.encrypt("email", "a@b.com").startswith("v1.k2.")                         # the key store changed: it reloads first
+    assert api.active_key_id == "k2"
+
+
+def test_C_a_value_written_by_the_long_running_handle_survives_the_retire_of_the_old_key(tmp_path, master):
+    path, api, admin = _api_and_admin(tmp_path, master)
+    admin.new_key_version()
+    written = api.encrypt("email", "a@b.com")                                           # the API writes after the rotation
+    admin.retire("k1", [written])                                                       # the admin's check sees the value and k1 is not in use
+    assert api.decrypt("email", written) == "a@b.com"
+    assert crypto.Vault.open(path, master).decrypt("email", written) == "a@b.com"
+
+
+def test_an_unchanged_key_store_is_not_reread_on_every_encrypt(tmp_path, master, monkeypatch):
+    path, api, admin = _api_and_admin(tmp_path, master)
+    calls = []
+    real = api._reload
+    monkeypatch.setattr(api, "_reload", lambda: (calls.append(1), real())[1])
+    for _ in range(50):
+        api.encrypt("email", "a@b.com")
+    assert calls == []
+
+
+def test_the_key_recovery_note_says_retire_runs_with_the_api_stopped():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "docs" / "security" / "KEY_RECOVERY.md").read_text(encoding="utf-8")
+    assert "retire" in text and "API stopped" in text
