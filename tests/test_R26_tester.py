@@ -761,3 +761,86 @@ def test_a_scrub_of_a_long_hostile_line_does_not_hold_the_lock_for_seconds(world
     t0 = time.perf_counter()
     world.run()
     assert time.perf_counter() - t0 < 5
+
+
+# ------------------------------------------------------------------------------------------------------------------ round 4 (2d7dc50)
+_PAD = "x " * 990
+
+
+@pytest.mark.xfail(strict=True, reason="R26 round 4 CHANGES: a secret that straddles the 2000-character cut leaves its first part in the notice")
+@pytest.mark.parametrize("tail,leak", [
+    (" err EnvSecretValue12345 tail", "EnvSecretValue1"),                              # env value cut in the middle (needs the env var below)
+    (" postgresql://usr:Sup3rSecretPw@host/db", "Sup3rSe"),                             # URL credential cut before the @
+    (" mail asha.rao@example.com", "asha.rao@examp"),                                   # an email cut in the middle
+])
+def test_a_secret_straddling_the_line_cut_does_not_leave_its_first_part(monkeypatch, tail, leak):
+    monkeypatch.setenv("POSTGRES_PASSWORD", "EnvSecretValue12345")
+    pad = _PAD[:2000 - 10 - (tail.find(leak) if False else 0)]
+    line = pad[:1990] + tail if "Env" in tail else pad[:1975] + tail if "postgres" in tail else pad[:1985] + tail
+    assert leak not in daily.scrub(line)
+
+
+@pytest.mark.xfail(strict=True, reason="R26 round 4 CHANGES: a literal NUL-digit-NUL in the log text breaks the Bearer/Basic placeholder restore, the scrub falls back to the unscrubbed line")
+def test_a_line_carrying_the_placeholder_shape_does_not_switch_off_the_personal_scrub():
+    assert "asha@example.com" not in daily.scrub("\x005\x00 asha@example.com")
+
+
+def test_secrets_fully_inside_the_cap_and_at_its_edges_are_removed(monkeypatch):
+    monkeypatch.setenv("POSTGRES_PASSWORD", "EnvSecretValue12345")
+    for start in (0, 500, 1900, 1950):
+        line = _PAD[:start] + " password=SuperSecretValueXYZ123 and EnvSecretValue12345"
+        out = daily.scrub(line)
+        assert "SuperSecretValueXYZ123" not in out and "EnvSecretValue12345" not in out, start
+
+
+def test_the_cut_marks_the_line_and_a_line_at_exactly_the_cap_is_whole():
+    assert daily.scrub("a " * 1000) == "a " * 1000
+    assert daily.scrub("a " * 1001).endswith("[cut]")
+
+
+def test_bearer_and_basic_need_a_token_like_value_of_16_characters_and_the_16_boundary_is_pinned():
+    assert daily.scrub("basic checks passed") == "basic checks passed" and daily.scrub("Basic sanity: 12 ok") == "Basic sanity: 12 ok"
+    assert "REDACTED" in daily.scrub("Bearer abc123def456ghij") and "REDACTED" in daily.scrub("Basic dXNlcjpwYXNzd29yZA==")
+    assert daily.scrub("Bearer abc123def456ghi") == "Bearer abc123def456ghi"             # INFO: a 15-character token is left (design: 16+)
+
+
+def test_worst_case_timing_over_many_shapes_of_100k_characters():
+    N = 100000
+    shapes = ["a" * N, "a-" * (N // 2), "a." * (N // 2), "token" * (N // 5), "token=" * (N // 6), "x" * N + "token:", "u:p@" * (N // 3), "a://" * (N // 4),
+              "bearer " * (N // 7), "Bearer " + "A" * N, '"password" : "' + "x" * N, '"' * N, "secret-" * (N // 7) + "=", "@" * N, "a@b.co " * (N // 7),
+              "1234567890 " * (N // 11), "password" + " " * N + "=", ("a1.b-c_" * 20 + " token=x ") * (N // 160)]
+    t = time.time()
+    for s in shapes:
+        daily.scrub(s)
+    assert time.time() - t < 3.0
+
+
+def test_an_api_scrubber_that_fails_on_import_for_any_reason_leaves_the_standalone_scrub(world, monkeypatch):
+    class Boom:
+        def find_spec(self, name, path=None, target=None):
+            if name == "api.privacy.scrubber":
+                raise RuntimeError("config broke at import")
+    monkeypatch.delitem(sys.modules, "api.privacy.scrubber", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [Boom()] + sys.meta_path)
+    world.late.add("indices")
+    assert world.run() == 1 and "failed step: indices" in world.owner_text()
+
+
+def test_resolved_is_added_to_both_the_owner_file_and_the_fallback(world):
+    world.owner.write_bytes(b"# OWNER \xff\n")
+    world.late.add("indices")
+    world.run()
+    world.owner.write_text("# OWNER\n- fixed\n", encoding="utf-8")
+    world.run("--final-attempt")
+    world.late.clear()
+    assert world.run() == 0
+    assert "resolved" in world.owner_text() and "resolved" in (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8")
+
+
+def test_resolve_does_not_resolve_one_file_twice_when_the_owner_file_is_the_fallback(world):
+    world.mp.setattr(daily, "OWNER_FILE", None)
+    world.late.add("indices")
+    world.run()
+    world.late.clear()
+    world.run()
+    assert (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8").count("- resolved") == 1
