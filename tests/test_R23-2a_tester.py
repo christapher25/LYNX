@@ -469,3 +469,194 @@ def test_KNOWN_GAP_pinned_residual_shapes_that_still_leak(line):                
 
 def test_a_digest_authorization_header_is_redacted_to_the_end_of_the_line():
     assert SEC not in scrub(f"authorization=Digest username=a response={SEC}")
+
+
+# ================================================================== round 3
+import importlib.util as _ilu
+from loguru import logger as _logger
+from api.privacy import scrubber as _S
+
+
+def _second_copy():
+    spec = _ilu.spec_from_file_location("scrubber_copy_x", Path(_S.__file__))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def clean_patcher():
+    saved = _logger._core.patcher
+    _logger._core.patcher = None
+    yield
+    _logger._core.patcher = saved
+
+
+def test_a_second_copy_of_the_module_is_treated_as_ours_and_a_foreign_patcher_is_refused(clean_patcher):
+    copy = _second_copy()
+    copy.install()
+    assert _logger._core.patcher is copy._patch and _logger._core.patcher is not _S._patch
+    _S.install()                                                              # the original module accepts the copy's patcher and takes over
+    assert _logger._core.patcher is _S._patch
+    _S.uninstall()
+    assert _logger._core.patcher is None
+    copy.install()
+    _S.uninstall()                                                            # uninstall also removes a copy's patcher
+    assert _logger._core.patcher is None
+    foreign = lambda record: None
+    _logger._core.patcher = foreign
+    with pytest.raises(RuntimeError, match="already configured"):
+        _S.install()
+    _S.uninstall()
+    assert _logger._core.patcher is foreign                                   # a foreign patcher is neither replaced nor removed
+
+
+def test_the_marker_is_only_on_the_scrubbers_own_patcher():
+    assert getattr(_S._patch, "_lynx_scrubber", False) is True and not hasattr(_S._patch_record, "_lynx_scrubber")
+
+
+def test_user_key_checks_the_stamp_so_a_shredded_key_is_no_longer_used(ks):
+    api, purge = h(ks), h(ks)
+    u = uid()
+    api.create_user_key(u)
+    assert api.encrypt_for(u, "email", "a@example.com")
+    purge.delete_user_key(u)
+    with pytest.raises(crypto.KeyCustodyError):
+        api.encrypt_for(u, "email", "b@example.com")
+    assert api.has_user_key(u) is False
+    old = h(ks)
+    purge.create_user_key(u)
+    assert old.has_user_key(u) is True                                         # and a key created elsewhere is seen at once
+
+
+def test_user_key_reads_stay_cheap_when_nothing_changed(ks, monkeypatch):
+    a = h(ks)
+    u = uid()
+    a.create_user_key(u)
+    reloads = []
+    real = a._reload
+    monkeypatch.setattr(a, "_reload", lambda: (reloads.append(1), real())[1])
+    for _ in range(20):
+        a.encrypt_for(u, "email", "a@example.com")
+    assert reloads == []                                                        # the stamp matched: no reload, no re-parse
+
+
+# ---------------------------------------------------------------- hooks: exit codes unchanged, text scrubbed
+HOOK_CASES = {
+    "none": "import sys; sys.exit(None)", "zero": "import sys; sys.exit(0)", "three": "import sys; sys.exit(3)", "big": "import sys; sys.exit(255)",
+    "neg": "import sys; sys.exit(-1)", "true": "import sys; sys.exit(True)", "empty": "import sys; sys.exit('')", "float": "import sys; sys.exit(3.5)",
+    "str": f"import sys; sys.exit('bad password={SEC if False else 'Zq9xKd82LmPw'}')", "raise": "raise ValueError('https://u:Zq9xKd82LmPw@h/x')",
+    "chained": "try:\n    raise KeyError('password=Zq9xKd82LmPw')\nexcept KeyError as e:\n    raise RuntimeError('wrapped') from e",
+    "thread": "import threading\nt = threading.Thread(target=lambda: (_ for _ in ()).throw(ValueError('token=Zq9xKd82LmPw')))\nt.start(); t.join()",
+    "kbint": "raise KeyboardInterrupt", "syntax": "x = (  # password=Zq9xKd82LmPw",
+}
+
+
+@pytest.mark.parametrize("name", sorted(HOOK_CASES))
+def test_with_the_bootstrap_the_exit_code_is_the_same_as_a_plain_run_and_no_secret_reaches_stderr(tmp_path, name):
+    f = tmp_path / f"{name}.py"
+    f.write_text(HOOK_CASES[name] + "\n", encoding="utf-8")
+    plain = subprocess.run([sys.executable, str(f)], cwd=str(REPO), capture_output=True, text=True, errors="replace")
+    boot = _run({"script": str(f)}, [])
+    assert boot.returncode == plain.returncode, (plain.returncode, boot.returncode)
+    assert "Zq9xKd82LmPw" not in boot.stderr
+    if name in ("str", "raise", "chained", "thread"):
+        assert "Zq9xKd82LmPw" in plain.stderr                                   # the test would be empty if a plain run did not show it
+
+
+def test_the_traceback_stays_useful_after_scrubbing(tmp_path):
+    f = tmp_path / "t.py"
+    f.write_text("def inner():\n    raise ValueError('password=Zq9xKd82LmPw and more')\ndef outer():\n    inner()\nouter()\n", encoding="utf-8")
+    err = _run({"script": str(f)}, []).stderr
+    assert "Traceback" in err and "inner" in err and "outer" in err and "ValueError" in err and "password=[REDACTED]" in err
+
+
+def test_KNOWN_GAP_other_stderr_writers_are_not_scrubbed(tmp_path):
+    f = tmp_path / "w.py"
+    f.write_text("import sys, warnings\nprint('password=Zq9xKd82LmPw', file=sys.stderr)\nwarnings.warn('token=Zq9xKd82LmPw')\n"
+                 "class A:\n    def __del__(self): raise ValueError('secret=Zq9xKd82LmPw')\nA()\n", encoding="utf-8")
+    assert _run({"script": str(f)}, []).stderr.count("Zq9xKd82LmPw") >= 3
+
+
+def test_KNOWN_GAP_sys_exit_with_an_exception_object_or_a_tuple_is_printed_by_python(tmp_path):
+    f = tmp_path / "e.py"
+    f.write_text("import sys\nsys.exit(ValueError('password=Zq9xKd82LmPw'))\n", encoding="utf-8")
+    assert "Zq9xKd82LmPw" in _run({"script": str(f)}, []).stderr
+
+
+# ---------------------------------------------------------------- the round-3 shapes
+S3 = "Zq9xKd82LmPw"
+
+
+@pytest.mark.parametrize("line", [
+    f"x-api-key: {S3}", f"api-key={S3}", f"X-Api-Key: {S3}", f"apikey: {S3}", f"Cookie: sid={S3}; other=1", f"Set-Cookie: session={S3}; HttpOnly; Secure",
+    f"cookie : {S3}", f"passphrase={S3}", f"PASSPHRASE: {S3}", f"password%3D{S3}", f"token%3d{S3}", f"secret%3D{S3}", f"--password {S3}", f"--token {S3}",
+    f"--db-password {S3}", f"--api-key {S3}", f"--apikey {S3}", f"--client-secret '{S3} x'", f'--password "{S3} y"', f"--password={S3}", f"--token={S3}",
+    f"curl -u admin:{S3} http://h", f"curl --user admin:{S3} http://h", f"curl -u 'admin:{S3}' h", f"Authorization: Token {S3}{S3}", f"Authorization: ApiKey {S3}",
+    f'Authorization: Digest username="a", response="{S3}"', f"authorization: {S3}", f"Authorization=Negotiate {S3}", f"headers={{'Authorization': 'Token {S3}'}}",
+    f'"Authorization": "Bearer {S3}{S3}"', f"-----BEGIN PRIVATE KEY-----\n{S3}\n-----END PRIVATE KEY-----", f"-----BEGIN RSA PRIVATE KEY-----{S3}",
+    f"-----BEGIN EC PRIVATE KEY-----\n{S3}\n-----END EC PRIVATE KEY-----", f"-----BEGIN ENCRYPTED PRIVATE KEY-----\n{S3}\n-----END ENCRYPTED PRIVATE KEY-----",
+    f'{{"k": "-----BEGIN PRIVATE KEY-----\\n{S3}\\n-----END PRIVATE KEY-----\\n"}}'])
+def test_round_3_shapes_are_scrubbed_in_both_scrubs(line):
+    assert S3 not in scrub(line) and S3 not in scrub_exception(line)
+
+
+@pytest.mark.parametrize("line", [
+    "--tokens-file /tmp/t", "--token-count 5", "--password-file /tmp/p", "--secret-key-file k.pem", "--passphrase-file x", "ls -u", "psql -U bob -d db", "ssh -u x",
+    "grep -u pattern file", "the cookie jar is empty", "cookie policy updated", "Cookies: 0 stored", "the authorization step passed", "authorization levels: 3",
+    "authorized users: 12", "my api key rotated", "api key id=3", "monkey --patch", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----",
+    "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----", "curl -s http://h", "curl -u", "token bucket", "passphrase policy", "please enter your passphrase",
+    "ratio=0.5", "user:alice logged in"])
+def test_round_3_rules_leave_ordinary_text_alone(line):
+    assert scrub(line) == line
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("--token-file=/tmp/t", "--token-file=[REDACTED]"), ("apikey_rotation_days=90", "apikey_rotation_days=[REDACTED]"), ("sort -u a:b", "sort -u [REDACTED]"),
+    ("du -u x:y", "du -u [REDACTED]")])
+def test_KNOWN_over_redaction_of_round_3_rules(line, expected):
+    assert scrub(line) == expected
+
+
+def test_KNOWN_GAP_a_pgp_private_key_block_and_an_aws_signature_still_leak():
+    assert S3 in scrub(f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n{S3}\n-----END PGP PRIVATE KEY BLOCK-----")
+    assert S3 in scrub(f"Authorization: AWS4-HMAC-SHA256 Credential=AKIA/x, Signature={S3}")
+
+
+def test_KNOWN_GAP_a_private_key_body_longer_than_the_scrub_bound_is_not_matched():
+    key = "-----BEGIN PRIVATE KEY-----\n" + ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + S3 + "\n") * 160
+    assert len(key) > 8000 and S3 in scrub(key + "-----END PRIVATE KEY-----")
+
+
+@pytest.mark.parametrize("offset", [0, 3700, 3990, 4000, 4010, 4300, 7000, 7700, 7990, 8000, 8010, 8300])
+def test_a_private_key_anywhere_near_the_cut_points_never_leaks(offset):
+    key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + S3] * 20) + "\n-----END PRIVATE KEY-----"
+    text = "a " * (offset // 2) + key + " tail " + "z " * 5000
+    assert S3 not in scrub(text) and S3 not in scrub_exception(text)
+
+
+@pytest.mark.parametrize("pad", [3000, 4100, 6000])
+def test_a_private_key_that_begins_before_the_tail_window_of_a_long_exception_never_leaks(pad):
+    key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + S3] * 60) + "\n-----END PRIVATE KEY-----"
+    text = "x " * pad + key + " end"
+    assert S3 not in scrub_exception(text) and S3 not in scrub(text)
+
+
+def test_the_new_regexes_stay_fast_on_hostile_100k_inputs():
+    shapes = ["-----BEGIN PRIVATE KEY-----" * 4000, "authorization: " * 7000, "cookie:" * 14000, "--password " * 9000, "-u a:" * 20000, "-----BEGIN " * 9000,
+              "Authorization: a " * 6000, "set-cookie: " * 8000, "--" + "a-" * 50000 + "token ", "-u " + "a" * 100000 + ":", "authorization=" + "a " * 50000]
+    worst = 0.0
+    for s in shapes:
+        t0 = time.perf_counter()
+        scrub(s)
+        scrub_exception(s)
+        worst = max(worst, time.perf_counter() - t0)
+    assert worst < 0.25, worst
+
+
+@pytest.mark.parametrize("lines,pad", [(92, 3000), (130, 2500), (110, 4000), (120, 100)])
+def test_a_private_key_whose_body_runs_through_the_start_of_the_tail_window_never_leaks(lines, pad):
+    """The exception tail window starts about 4,300 characters before the end: here it opens INSIDE the key body (BEGIN is out of view)."""
+    key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(["MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" + S3] * lines) + "\n-----END PRIVATE KEY-----"
+    text = "x " * pad + key + " end"
+    assert len(text) > 8000 and S3 not in scrub_exception(text)
