@@ -12,7 +12,7 @@ Each has a proposed value in the text. Approval of this document approves them.
 
 | # | Point | Proposed | Section |
 |---|---|---|---|
-| D1 | The encoder used by the 2027 fold: cut off before 2027, or before 2026 | before 2026, so the 2026 calibration weeks are unseen | 3 |
+| D1 | The encoder used by the 2027 fold: cut off before 2026 (proposed), or before 2027 (the fold rule applied as it stands) | before 2026, so the 2026 calibration weeks are unseen, as they are by B1's models | 3 |
 | D2 | NSE symbols with no adjusted-price file (2,390 of 5,522) | left out of the corpus | 2 |
 | D3 | Which "about 40" index series | a fixed list of 37 | 2 |
 | D4 | The A18 "material loss" threshold, which v6 does not give | loss worse by more than 2%, or rank IC lower by more than 0.005 | 4 |
@@ -41,7 +41,7 @@ Each has a proposed value in the text. Approval of this document approves them.
 | Input per day | 5 values: log(open/prev close), log(high/prev close), log(low/prev close), log(close/prev close), log(1+volume); plus 1 volume-missing flag | v6 L810-812 names price and volume coupling; returns do not depend on the price scale |
 | Missing volume | volume that is missing or 0 sets the flag; the volume entry is held at 0 only where the flag is 1, and is left out of the loss | CLAUDE.md forbids unmarked zero-fill |
 | Delivery, F&O, flows | not used in pretraining | the US series have none |
-| Normalisation | per window, each of the 5 values minus its window mean, divided by its window standard deviation (floor 1e-6), then clipped to [-5, 5] | uses only the window itself, so it cannot see past the window's end; the clip limits bad ticks |
+| Normalisation | per window and per step, after the mask is drawn: each of the 5 values has a mean and standard deviation (floor 1e-6) computed from the **unmasked** patches only; they are applied to the whole window, masked targets included, then clipped to [-5, 5]. With no mask (inference), all 50 patches are unmasked. If no unmasked day has volume, the whole window's volume is flagged missing and left out of its loss | statistics over all 50 patches would put the masked patches' level and scale into the visible inputs and make reconstruction easier than intended; it also sees nothing past the window's end; the clip limits bad ticks |
 | Window | 250 rows of the 6 values (251 closes) = 50 patches of 5 | owner's 250 and 5 |
 | Gap rule | a series is split where two rows are more than 30 calendar days apart | a window should not join two unrelated periods |
 | Stride anchor | window ends every 5 rows from the start of each series | owner's stride 5; deterministic |
@@ -142,7 +142,12 @@ The counts below do not apply the gap rule, so P1's will be slightly lower.
 | 2025 | 2024-10-04 | 1,259,434 | 675,825 | 14,824 | 1,950,083 | 111,378 |
 | 2026 cutoff (used for 2027) | 2025-10-06 | 1,335,748 | 715,813 | 16,673 | 2,068,234 | 118,151 |
 
-**The 2027 fold (D1).** The forward log's gate calibrates 2027 on scores for 2026 weeks made by the same models (`FORWARD_PREREG` section 3). An encoder pretrained on 2026 prices would have seen those weeks, so its calibration scores would not be comparable with live ones. **Proposed:** the 2027 fold uses the checkpoint with the 2026 cutoff (2025-10-06). That satisfies N14 for 2027 as well. No 2027 checkpoint is trained.
+**The 2027 fold (D1).** The forward log's gate calibrates 2027 on scores for 2026 weeks made by the 2027 models (`FORWARD_PREREG` section 3; approved by the owner, OWNER item P).
+
+- **What B1 saw of 2026.** 2026 is the validation year of B1's 2027 fold (train 2022-2025). `FORWARD_PREREG` section 3 records that B1 uses no early stopping, so no 2026 label or score goes into those models, and their 2026 scores are out of sample.
+- **Proposed (recommended):** the 2027 fold uses the checkpoint with the 2026 cutoff (2025-10-06). The encoder then does not train on 2026 either, so PRISM's 2026 calibration scores are out of sample in the same way as B1's. No 2027 checkpoint is trained. N14 holds for 2027.
+- **Alternative:** the fold rule applied as it stands, a cutoff 60 sessions before 2027. It is also within N14 and gives the encoder about one more year of prices. But the encoder would have trained on the 2026 weeks it is then calibrated on: calibration scores could look unlike live ones, and PRISM would use 2026 where B1's models do not.
+- **Trade-off:** the proposal gives up the most recent year of unlabelled data for a calibration set that is comparable with live weeks.
 
 **Replay** is drawn only from windows eligible at the previous cutoff, so it is older than the current cutoff by construction.
 
@@ -169,7 +174,7 @@ The counts below do not apply the gap rule, so P1's will be slightly lower.
 
 **What kills PRISM** (any one):
 
-1. **Pretraining learns nothing:** on any A18 fold the held-out masked loss is not below both (a) predicting 0 (the window mean) and (b) repeating the last unmasked patch.
+1. **Pretraining learns nothing:** on any A18 fold the held-out masked loss is not below both (a) predicting 0 (the mean of the unmasked patches) and (b) repeating the last unmasked patch.
 2. **Historical futility:** at both h = 20 and h = 60, PRISM's seed-mean net return per published signal is below B1's in arm (a) **and** its seed-mean FDR is above 0.35. Historical folds can kill; they can never confirm.
 3. **Forward:** at both judged horizons, the PRISM log fails the five criteria, or its net return per published signal is not above B1's over the same weeks.
 4. **N14 or any invariant fails** and cannot be fixed without changing a frozen value: the run is void.
@@ -206,6 +211,7 @@ Checked: `nvidia-smi` shows 4,096 MiB (driver 617.42); `torch` 2.14.0+cu126 repo
   - a chain with an ancestor cutoff later than a descendant's, or than the fold's, is rejected (N14);
   - a changed weights file or manifest breaks the chain;
   - normalisation of a window does not change when rows after it change, or when the whole price history is multiplied by a constant;
+  - changing only the raw values of masked patches leaves the visible normalised inputs unchanged;
   - missing volume is flagged and left out of the loss;
   - replay contains no window newer than the previous cutoff.
 
