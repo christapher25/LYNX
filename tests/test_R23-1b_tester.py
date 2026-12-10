@@ -395,17 +395,17 @@ def test_a_handle_that_never_saw_a_key_decrypts_with_it_after_one_reload(vault):
     assert crypto.Vault.open(vault.path, vault.master_key).has_user_key(uid) is False       # a fresh handle: gone
 
 
-def test_KNOWN_GAP_a_long_running_handle_keeps_a_shredded_user_key_in_memory_until_it_restarts(vault):
-    """LOW: another process (the purge job) shreds the key; this handle already cached it, reloads only when a key is MISSING, so decrypt_for and
-    has_user_key still succeed for the deleted user. At rest the shred holds (file and database); the API process memory keeps it until restart, and
-    only a copy of the ciphertext (a dump) makes that usable."""
+def test_a_long_running_handle_no_longer_keeps_a_shredded_user_key(vault):
+    """FIXED in R23-2a round 3 (was KNOWN_GAP): _user_key follows the file, so a key the purge job shredded is gone for this handle too."""
     uid = "11111111-2222-4333-8444-555555555555"
     vault.create_user_key(uid)
     stored = vault.encrypt_for(uid, "email", "a@b.c")
     api = crypto.Vault.open(vault.path, vault.master_key)
     api.decrypt_for(uid, "email", stored)
     crypto.Vault.open(vault.path, vault.master_key).delete_user_key(uid)
-    assert api.has_user_key(uid) is True and api.decrypt_for(uid, "email", stored) == "a@b.c"
+    assert api.has_user_key(uid) is False
+    with pytest.raises(crypto.DecryptionError):
+        api.decrypt_for(uid, "email", stored)
 
 
 def test_a_user_id_that_is_not_a_canonical_uuid_is_refused(vault):

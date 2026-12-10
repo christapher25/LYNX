@@ -149,7 +149,7 @@ SWEEP = {
     "encoded": ("password%3D", "Zq4Wm7Xv2Pk9"),
     "cli_flag": ("run --password ", "Zq4Wm7Xv2Pk9"),
     "cli_token": ("run --token ", "Zq4Wm7Xv2Pk9"),
-    "curl_u": ("curl -u admin:", "Zq4Wm7Xv2Pk9 http://h"),
+    "curl_u": ("curl -u admin:", "Zq4Wm7Xv2Pk9"),
     "auth_token": ("Authorization: Token ", "Zq4Wm7Xv2Pk9"),
     "auth_apikey": ("Authorization: ApiKey ", "Zq4Wm7Xv2Pk9"),
     "auth_digest": ("Authorization: Digest username=a, response=", "Zq4Wm7Xv2Pk9"),
@@ -208,7 +208,7 @@ def test_a_long_quoted_value_with_no_closing_quote_in_the_window_is_not_a_leak_e
 
 # ------------------------------------------------------------------------------------------------ the daily scrub is a thin call
 def test_the_daily_scrub_delegates_to_the_unified_scrubber(monkeypatch):
-    monkeypatch.setattr(S, "scrub", lambda text: "UNIFIED:" + text)
+    monkeypatch.setattr(importlib.import_module("api.privacy.scrubber"), "scrub", lambda text: "UNIFIED:" + text)      # the module daily imports NOW (another test may have re-imported it)
     assert daily.scrub("hello").startswith("UNIFIED:")
 
 

@@ -190,3 +190,22 @@ def test_sys_exit_with_a_number_and_a_thread_exception_keep_working(tmp_path):
     assert "after" in done.stdout and "ZeroDivisionError" in done.stderr
     done = _job(tmp_path, "import threading\ndef f():\n    raise ValueError('x password=MARKERthread55')\nt = threading.Thread(target=f)\nt.start()\nt.join()\n")
     assert "ValueError" in done.stderr and "MARKERthread55" not in done.stderr
+
+
+def test_a_second_copy_of_the_scrubber_module_replaces_the_first_ones_patcher_instead_of_refusing():
+    import importlib.util
+    from loguru import logger
+    from api.privacy import scrubber as first
+    first.uninstall()
+    first.install()
+    spec = importlib.util.spec_from_file_location("scrubber_copy", first.__file__)
+    copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copy)
+    try:
+        copy.install()                                   # no RuntimeError: the installed patcher is a scrubber's
+        assert logger._core.patcher is copy._patch
+        copy.uninstall()
+        assert logger._core.patcher is None
+    finally:
+        first.uninstall()
+        first.install()

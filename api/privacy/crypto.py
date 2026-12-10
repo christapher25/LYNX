@@ -406,7 +406,8 @@ class Vault:
         return sorted(self._user_keys)
 
     def _user_key(self, user_id: str):
-        """The user's key; a key missing in memory is looked for once in the file (another process may have created it)."""
+        """The user's key, from the file as it is NOW: another process may have shredded it (the purge job) or created it. One small read."""
+        self._refresh_if_changed()
         key = self._user_keys.get(user_id)
         if key is None:
             self._reload()

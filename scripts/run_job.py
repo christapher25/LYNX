@@ -226,19 +226,31 @@ try:
     scrubber.install()
 except Exception as exc:   # the job still runs; its log is then NOT scrubbed, and that is said (stderr, and the job state through the status file)
     status = "NOT installed: " + type(exc).__name__
-    sys.stderr.write("run_job: the log scrubber could not be installed (%s); this job runs without it\\n" % type(exc).__name__)
+    sys.stderr.write("run_job: the log scrubber could not be installed (%s); this job runs without it" % type(exc).__name__ + chr(10))
 if os.environ.get("LYNX_JOB_SCRUBBER_STATUS"):
     try:
         with open(os.environ["LYNX_JOB_SCRUBBER_STATUS"], "w", encoding="utf-8") as fh:
             fh.write(status)
     except OSError:
         pass
+if status == "installed":   # a traceback and sys.exit("text") are printed by Python itself, not by a loguru sink: scrub them too
+    import threading, traceback
+    def _hook(exc_type, value, tb):
+        sys.stderr.write(scrubber.scrub_exception("".join(traceback.format_exception(exc_type, value, tb))) + chr(10))
+    sys.excepthook = _hook
+    threading.excepthook = lambda args: _hook(args.exc_type, args.exc_value, args.exc_traceback)
 sys.argv = [target, *rest]
-if kind == "module":
-    runpy.run_module(target, run_name="__main__", alter_sys=True)
-else:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
-    runpy.run_path(target, run_name="__main__")
+try:
+    if kind == "module":
+        runpy.run_module(target, run_name="__main__", alter_sys=True)
+    else:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
+        runpy.run_path(target, run_name="__main__")
+except SystemExit as exc:
+    if status == "installed" and isinstance(exc.code, str):
+        sys.stderr.write(scrubber.scrub(exc.code) + chr(10))
+        sys.exit(1)
+    raise
 """
 
 

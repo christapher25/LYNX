@@ -24,17 +24,28 @@ _AT = r"(?:@|%40|&#0*64;|&#x0*40;|&commat;)"
 _EMAIL = re.compile(r"""(?:"[^"\r\n]{1,""" + str(_RUN) + r"""}"|(?<![\w.%+'-])[\w.%+'-]{1,""" + str(_RUN) + r"""})""" + _AT + r"""[\w.-]{1,253}\.\w{2,}""",
                     re.IGNORECASE)     # the local part is taken whole from the start of its run (the lookbehind keeps the scan linear)         # \w is Unicode: local parts and IDN domains
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{5,%d}\.[A-Za-z0-9_-]{0,%d}" % (_RUN, _RUN, _RUN))
-_SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*[:=]\s*)(?P<v>"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s,;}&]+)""")
+_SECRET_KV = re.compile(r"""(?ix)(?P<k>["']?\b(?:password|passwd|secret)["']?\s*(?:[:=]|%3[dD])\s*)(?P<v>"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|[^\s,;}&]+)""")
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{16,%d}" % _RUN)          # a token-like value only: "basic checks passed" stays
 # Everything after "://" up to the "@" of a credential: the user may be empty (redis://:pw@host) and ANY scheme (glued to a word, or long) works, because the
 # match starts at "://" itself, not at the scheme (linear: it is tried only where "://" occurs, and each try is bounded).
 _URL_CRED = re.compile(r"(?<=://)[^\s/@:]{0,256}(?::[^\s/@]{0,256})?@")
 _BARE_CRED = re.compile(r"(?<![\w/:.@-])([\w.-]{1,64}):[^\s/@:]{1,256}@(?=[\w.-])")                    # user:pw@host without a scheme
-_URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
+_URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)(?:=|%3[dD]))[^&\s]+")
 # name=value or "name": "value" where the name CONTAINS a secret word (client_secret, PGPASSWORD, db_password, AWS_SECRET_ACCESS_KEY, access_token)
 _NAMED_SECRET = re.compile(
-    r"""(?ix)(?P<k>(?<![\w.-])[\w.-]{0,64}(?:token|secret|password|passwd|pwd|apikey|api_key|access_key|private_key|credential|authorization)[\w-]{0,64}["']?\s*[=:]\s*)"""
+    r"""(?ix)(?P<k>(?<![\w.-])[\w.-]{0,64}(?:token|secret|password|passwd|passphrase|pwd|api[_-]?key|access_key|private_key|credential|authorization)[\w-]{0,64}["']?\s*(?:[=:]|%%3[dD])\s*)"""
     r"""(?P<v>(?:(?:bearer|basic)\s+)?(?:"[^"]{0,%d}"?|'[^']{0,%d}'?|[^\s,;&}]{1,%d}))""" % (_RUN, _RUN, _RUN))
+# R23-2a round 3: more real secret shapes. Each is bounded; the scrub window is at most SCRUB_MAX plus the cut context.
+_PEM = re.compile(r"(?s)-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----.{0,%d}?(?:-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----|\Z)" % _RUN)      # no END in sight: to the end
+_PEM_OPEN = re.compile(r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----")
+_COOKIE = re.compile(r"""(?ix)(?P<k>\b(?:set-)?cookie["']?\s*:\s*)(?P<v>[^\r\n]{1,%d})""" % _RUN)                   # the whole header value
+_AUTH_HEADER = re.compile(
+    r"""(?ix)(?P<k>\bauthorization["']?\s*(?:[:=]|%%3[dD])\s*)(?P<v>digest\s+[^\r\n]{1,%d}|"[^"\r\n]{0,%d}"?|'[^'\r\n]{0,%d}'?"""
+    r"""|(?:[A-Za-z][\w-]{0,30}\s+)?[^\s,;&}]{1,%d})""" % (_RUN, _RUN, _RUN, _RUN))                                   # any scheme word, then the value
+_CLI_FLAG = re.compile(
+    r"""(?ix)(?P<k>(?<![\w-])--(?:[\w-]{0,40}-)?(?:password|passwd|passphrase|token|secret|api-?key|credential)\s+)"""
+    r"""(?P<v>"[^"\r\n]{0,%d}"?|'[^'\r\n]{0,%d}'?|[^\s-]\S{0,%d})""" % (_RUN, _RUN, _RUN))                         # --password X (not --tokens-file)
+_CURL_USER = re.compile(r"""(?x)(?P<k>(?<![\w-])(?:-u|--user)\s+)(?P<v>["']?[^\s:'"]{1,64}:[^\s'"]{1,%d}["']?)""" % _RUN)   # curl -u user:password
 _SENSITIVE_NAME = re.compile(r"(?i)(key|secret|token|pass|pwd|credential|auth|database_url|dsn|^lynx_)")
 WITHHELD = "[line withheld: scrub failed]"
 _PAYMENT_ID = re.compile(r"(?<![A-Za-z0-9])(?:pay|order|rzp|txn|cust)_[A-Za-z0-9]{6,}")      # payment-provider references (Razorpay style)
@@ -95,6 +106,13 @@ def _close_open_quote(text: str, ctx: int) -> str:
     window = text[ctx:]
     if ctx == 0:
         return window
+    begin = text.rfind("-----BEGIN ", 0, ctx)                              # a private-key block that began before the window and has not ended
+    if begin >= 0 and _PEM_OPEN.match(text, begin) and text.find("-----END ", begin, ctx) < 0:
+        end = window.find("-----END ")
+        if end < 0:
+            return REDACTED
+        close = window.find("-----", end + 9)
+        return REDACTED + window[(close + 5 if close >= 0 else len(window)):]
     line_start = text.rfind("\n", 0, ctx) + 1
     before = text[line_start:ctx]
     for q, rx in _UNESCAPED.items():
@@ -173,6 +191,11 @@ def _env_pass(text: str) -> str:
 
 
 def _scrub(text: str) -> str:
+    text = _PEM.sub(REDACTED, text)
+    text = _COOKIE.sub(lambda m: m.group("k") + REDACTED, text)
+    text = _AUTH_HEADER.sub(lambda m: m.group("k") + REDACTED, text)
+    text = _CLI_FLAG.sub(lambda m: m.group("k") + REDACTED, text)
+    text = _CURL_USER.sub(lambda m: m.group("k") + REDACTED, text)
     text = _URL_CRED.sub(REDACTED + "@", text)
     text = _EMAIL.sub(REDACTED, text)                                     # before user:pw@host, so see:bob@example.com is one email
     text = _BARE_CRED.sub(lambda m: m.group(1) + ":" + REDACTED + "@", text)
@@ -222,17 +245,21 @@ def _patch_record(record) -> None:
     record["extra"].update({k: _scrub_value(k, v) for k, v in list(record["extra"].items())})
 
 
+_patch._lynx_scrubber = True                 # marks the patcher as this scrubber's, whichever copy of the module installed it
+
+
 def install() -> None:
     """Install for every sink (existing and later ones). Refuses when another patcher is already configured (it would be replaced, silently)."""
     if not hasattr(logger._core, "patcher"):
         raise RuntimeError("this loguru has no core patcher attribute: the scrubber cannot check for another patcher; update api/privacy/scrubber.py")
     current = logger._core.patcher
-    if current is not None and current is not _patch:
+    if current is not None and current is not _patch and not getattr(current, "_lynx_scrubber", False):      # a copy of this module imported twice is still ours
         raise RuntimeError("a loguru patcher is already configured; the scrubber will not replace it")
     logger.configure(patcher=_patch)
 
 
 def uninstall() -> None:
     """Removes the scrubber's patcher (tests); another patcher is left alone."""
-    if getattr(logger._core, "patcher", None) is _patch:
+    current = getattr(logger._core, "patcher", None)
+    if current is _patch or getattr(current, "_lynx_scrubber", False):
         logger._core.patcher = None
