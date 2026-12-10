@@ -120,27 +120,42 @@ class RefreshLock:
 
 
 # ------------------------------------------------------------------------------------------ scrubbing
-_URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+(?::[^\s/@]*)?@")
+_URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]*(?::[^\s/@]*)?@")        # the user part may be empty: redis://:pw@host
+_BARE_CRED = re.compile(r"(?<![\w/:.@-])([\w.-]+):[^\s/@:]+@(?=[\w.-])")                    # user:pw@host without a scheme
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+")
 _URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
+# name=value or "name": "value" where the name CONTAINS a secret word (client_secret, PGPASSWORD, db_password, AWS_SECRET_ACCESS_KEY, access_token)
+_NAMED_SECRET = re.compile(
+    r"""(?ix)(?P<k>[\w.-]*(?:token|secret|password|passwd|pwd|apikey|api_key|access_key|private_key|credential|authorization)[\w-]*["']?\s*[=:]\s*)"""
+    r"""(?P<v>"[^"]*"?|'[^']*'?|[^\s,;&}]+)""")
 _SENSITIVE_NAME = re.compile(r"(?i)(key|secret|token|pass|pwd|credential|auth|database_url|dsn|^lynx_)")
+REDACTED = "[REDACTED]"
 
 
 def scrub(line: str) -> str:
-    """A log line with credentials in URLs, secret query values and the value of any sensitive environment variable removed."""
-    line = _URL_CRED.sub(r"\1[REDACTED]@", line)
-    line = _URL_SECRET_QS.sub(r"\1[REDACTED]", line)
+    """A log line with credentials removed: URL credentials (the user may be empty), user:pw@host, Bearer and Basic tokens, name=value and JSON
+    pairs whose name contains a secret word, secret query values, the value of any sensitive environment variable, and (when the API package
+    imports) everything api.privacy.scrubber removes (emails, phone numbers, payment ids, cards)."""
+    line = _URL_CRED.sub(r"\1" + REDACTED + "@", line)
+    line = _BARE_CRED.sub(r"\1:" + REDACTED + "@", line)
+    line = _BEARER.sub(lambda m: m.group(1) + " " + REDACTED, line)
+    line = _NAMED_SECRET.sub(lambda m: m.group("k") + REDACTED, line)
+    line = _URL_SECRET_QS.sub(r"\1" + REDACTED, line)
     for name, value in os.environ.items():
         if len(value) >= 6 and _SENSITIVE_NAME.search(name):
-            line = line.replace(value, "[REDACTED]")
+            line = line.replace(value, REDACTED)
             for part in re.split(r"[\s,;]", value):                       # a URL value: its password part alone
-                m = _URL_CRED.match(part) if part else None
-                if m is None and "://" in part:
+                if "://" in part:
                     tail = part.split("://", 1)[1]
                     if "@" in tail:
                         cred = tail.split("@", 1)[0]
                         if len(cred) >= 4:
-                            line = line.replace(cred, "[REDACTED]")
-    return line
+                            line = line.replace(cred, REDACTED)
+    try:
+        from api.privacy.scrubber import scrub as _personal
+    except ImportError:                                                   # the scrubber needs the API's dependencies; this scrub stands alone
+        return line
+    return _personal(line)
 
 
 # ------------------------------------------------------------------------------------------ the notice
@@ -171,7 +186,13 @@ def write_notice(day: date, step: str, rc: int, lines: list[str], final: bool, w
         if OWNER_FILE:
             logger.warning("the owner's file {} does not exist: the failure notice goes to logs/data_refresh_daily_FAILED.md", target)
             target = Path(rdr.LOG_DIR) / "data_refresh_daily_FAILED.md"
-    text = target.read_bytes().decode("utf-8") if target.exists() else "# Data refresh failures\n"
+    fallback = Path(rdr.LOG_DIR) / "data_refresh_daily_FAILED.md"
+    try:
+        text = target.read_bytes().decode("utf-8") if target.exists() else "# Data refresh failures\n"
+    except UnicodeDecodeError:                                            # never rewrite the owner's file in another encoding
+        logger.warning("the owner's file {} is not valid UTF-8 and is left as it is: the failure notice goes to {}", target, fallback)
+        target = fallback
+        text = target.read_bytes().decode("utf-8") if target.exists() else "# Data refresh failures\n"
     first, eol, rest = _split_first_line(text)
     tail = [scrub(ln) for ln in lines if ln.strip()][-5:]
     block = [_marker(str(day)), f"### Data refresh failed for {day} ({when:%Y-%m-%d %H:%M} IST)",
@@ -188,7 +209,10 @@ def resolve_notice(day: date, when: datetime) -> None:
     for target in (_notice_target(), Path(rdr.LOG_DIR) / "data_refresh_daily_FAILED.md"):
         if not target.exists():
             continue
-        text = target.read_bytes().decode("utf-8")
+        try:
+            text = target.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:                                        # an owner's file that is not UTF-8 holds no block of ours
+            continue
         start, end = _marker(str(day)), _marker(str(day), " end")
         pos = 0
         while True:
@@ -260,10 +284,11 @@ def ca_symbols(day: date) -> tuple[list[str], list[str]]:
         return [], []
     frame = pd.concat(frames)
     wanted = {c.lower() for c in CA_CATEGORIES}
-    hit = frame[(pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day) & frame["CATEGORY"].str.lower().isin(wanted)]
-    named = sorted({str(t) for t in hit["TICKER"].dropna() if str(t).strip()})
-    have = {p.stem for p in Path(CORPORATE_ACTIONS_DIR).glob("*.parquet")}
-    return [s for s in named if s in have], [s for s in named if s not in have]
+    hit = frame[(pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day) & frame["CATEGORY"].astype(str).str.strip().str.lower().isin(wanted)]
+    named = sorted({str(t).strip() for t in hit["TICKER"].dropna() if str(t).strip()})
+    have = {p.stem.lower(): p.stem for p in Path(CORPORATE_ACTIONS_DIR).glob("*.parquet")}     # case-insensitive; the file's own spelling goes on
+    found = sorted({have[s.lower()] for s in named if s.lower() in have})
+    return found, [s for s in named if s.lower() not in have]
 
 
 # ------------------------------------------------------------------------------------------ run
@@ -299,8 +324,8 @@ def _fail(day: date, step: str, rc: int, tail, final: bool) -> int:
     try:
         where = write_notice(day, step, rc, list(tail), final, when)
         logger.error("data refresh daily FAILED for {} at step {} (exit {}); notice written to {}", day, step, rc, where)
-    except OSError as e:
-        logger.error("data refresh daily FAILED for {} at step {} (exit {}); the notice could not be written: {}", day, step, rc, e)
+    except (OSError, UnicodeError) as e:
+        logger.error("data refresh daily FAILED for {} at step {} (exit {}); the notice could not be written: {}", day, step, rc, type(e).__name__)
     return rc
 
 

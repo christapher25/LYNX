@@ -356,7 +356,7 @@ def test_a_non_utf8_owner_file_is_left_alone_and_the_notice_goes_to_the_logs_fol
     assert world.state()["last_failure"]["step"] == "indices"
     assert not (world.state_dir / rdr.LOCK_NAME).exists()
     world.late.clear()
-    world.now = datetime(2026, 12, 8, 22, 30, tzinfo=IST)
+    world.now = datetime(2026, 12, 8, 22, 30, tzinfo=daily.IST)
     assert world.run() == 0 and world.owner.read_bytes() == raw
     assert "resolved" in fallback.read_text(encoding="utf-8")
 
