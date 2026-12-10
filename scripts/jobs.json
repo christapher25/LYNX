@@ -900,9 +900,9 @@
       "log_dir": "logs/jobs"
     },
     "forward_log_rehearsal": {
-      "description": "R24-2 trial run of the forward log on real data: fixed clock, new timestamped folder under data/processed/forward_log_rehearsal (never the real log), real CodeGuard. Fits the 2027 models twice (determinism by predictions), calibrates Jan 2026, decides 4 Sept-Oct 2026 weeks, matures, verifies. Not resumable: a rerun starts a fresh folder. Deletes nothing. RAM gate 3 GB. Owner-approved by committing this entry.",
+      "description": "R24-2 trial run of the forward log on real data: fixed clock, new timestamped folder under data/processed/forward_log_rehearsal (never the real log), real CodeGuard. Fits the 2026 models twice (M4 fold for test year 2026; determinism by predictions), calibrates Jan 2026, decides 4 Sept-Oct 2026 weeks with them (a decision uses its own year's models), matures, verifies. The 2027 models cannot be fitted before the first 2027 session is in the price data. Not resumable: a rerun starts a fresh folder. Deletes nothing. RAM gate 3 GB. Owner-approved by committing this entry.",
       "module": "scripts.rehearse_forward_log",
-      "args": ["--check-determinism"],
+      "args": ["--check-determinism", "--model-year", "2026"],
       "max_hours": 6,
       "log_dir": "logs/jobs"
     },
