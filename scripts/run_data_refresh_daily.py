@@ -22,6 +22,7 @@ success for the same day adds one `resolved` line to that block. A live run (wee
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import re
@@ -176,6 +177,15 @@ def scrub(line: str) -> str:
 def _scrub_line(line: str) -> str:
     line = line.replace("\x00", "\\x00")                                 # a NUL is escaped as the text \x00 (no in-band markers are used)
     line = _hard_cut(line)
+    try:
+        unified = importlib.import_module("api.privacy.scrubber")         # R23-2a: the one scrubber holds every rule below
+    except ImportError:                                                   # it needs the API's dependencies; this fallback stands alone
+        return _standalone_scrub(line)
+    return _cut_run(unified.scrub(line), LINE_CAP)
+
+
+def _standalone_scrub(line: str) -> str:
+    """The fallback when api.privacy.scrubber cannot be imported: the credential rules only (no emails, phones or cards)."""
     if "://" in line:                                                     # plain substring tests first: most lines hold none of these shapes
         line = _URL_CRED.sub(r"\1" + REDACTED + "@", line)
     if "@" in line:
@@ -198,14 +208,6 @@ def _scrub_line(line: str) -> str:
                         cred = tail.split("@", 1)[0]
                         if len(cred) >= 4:
                             line = line.replace(cred, REDACTED)
-    try:
-        from api.privacy.scrubber import scrub as _personal
-    except ImportError:                                                   # the scrubber needs the API's dependencies; this scrub stands alone
-        return _cut_run(line, LINE_CAP)
-    # The API scrubber takes ANY word after Bearer/Basic; those words (and what follows) are scrubbed as separate pieces, so the word itself
-    # stays ordinary text. A token after the word was already removed above when it looked like one.
-    pieces = _BEARER_WORD.split(line)
-    line = "".join(piece if _BEARER_WORD.fullmatch(piece) else _personal(piece) for piece in pieces)
     return _cut_run(line, LINE_CAP)
 
 

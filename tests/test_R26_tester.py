@@ -848,7 +848,8 @@ def test_scrub_never_returns_its_input_after_an_internal_exception(monkeypatch):
     class Boom:
         def sub(self, *a, **k):
             raise RuntimeError("regex engine fault")
-    monkeypatch.setattr(daily, "_NAMED_SECRET", Boom())
+    import api.privacy.scrubber as unified                      # R23-2a: the rules live in the one scrubber
+    monkeypatch.setattr(unified, "_NAMED_SECRET", Boom())
     line = "client_secret=ZzTop99 asha@example.com"
     out = daily.scrub(line)
     assert out == "[line withheld: scrub failed]" and out != line
@@ -859,7 +860,8 @@ def test_a_failure_in_the_environment_pass_also_fails_closed(monkeypatch):
         def search(self, name):
             raise RuntimeError("fault in the environment pass")
     monkeypatch.setenv("SOME_SECRET_VALUE", "abcdef123456")
-    monkeypatch.setattr(daily, "_SENSITIVE_NAME", Boom())
+    import api.privacy.scrubber as unified
+    monkeypatch.setattr(unified, "_SENSITIVE_NAME", Boom())
     assert daily.scrub("password=Abc123456789") == "[line withheld: scrub failed]"
 
 
@@ -1023,11 +1025,11 @@ def test_worst_case_shapes_stay_fast_including_the_new_ones():
 
 
 @pytest.mark.parametrize("line", ["at_postgresql://u:Sup3rPw@h/d", "x" * 40 + "://u:Sup3rPw@h/d"])
-def test_KNOWN_GAP_a_url_credential_glued_to_a_word_or_with_a_scheme_over_32_characters_is_left(line):
+def test_a_url_credential_glued_to_a_word_or_with_a_scheme_over_32_characters_is_now_removed(line):      # FIXED in R23-2a (was a KNOWN_GAP)
     """LOW (not new in round 5: the old pattern had the same word-boundary start): the URL rule needs a word boundary before the scheme and `_` is a
     word character, so `at_postgresql://u:pw@h` is not matched; neither is a scheme longer than 32 characters. Values in the environment are still
     removed by the environment rule."""
-    assert "Sup3rPw" in daily.scrub(line)
+    assert "Sup3rPw" not in daily.scrub(line)
 
 
 def test_a_secret_with_spaces_straddling_the_cut_is_removed_whole_because_the_scrub_comes_first(monkeypatch):

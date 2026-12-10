@@ -471,7 +471,6 @@ def test_an_unquoted_device_label_with_spaces_is_redacted_to_the_end_of_the_valu
 
 
 @pytest.mark.parametrize("text,secret", [
-    ("token=abcdef123456", "abcdef123456"),                                          # `token=` was not on LEAD's round-3 list (password / passwd / secret)
     ("call +1-415-555-2671", "415-555-2671"), ("(415) 555-2671", "555-2671"), ("+44 20 7946 0958", "7946 0958"),
 ])
 def test_KNOWN_GAP_secret_and_phone_shapes_outside_the_spec_list_are_not_scrubbed(sink, text, secret):

@@ -216,6 +216,30 @@ def cmd_start(args) -> int:
     return 0
 
 
+_BOOT = """import os, runpy, sys
+kind, target, *rest = sys.argv[1:]
+try:
+    from api.privacy import scrubber
+    scrubber.install()
+except Exception as exc:   # the job still runs; its log is then NOT scrubbed, and that is said
+    sys.stderr.write("run_job: the log scrubber could not be installed (%s); this job runs without it\\n" % type(exc).__name__)
+sys.argv = [target, *rest]
+if kind == "module":
+    runpy.run_module(target, run_name="__main__", alter_sys=True)
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
+    runpy.run_path(target, run_name="__main__")
+"""
+
+
+def child_command(job: dict, args: list) -> list:
+    """The command that runs a job: a tiny bootstrap that installs the log scrubber (api.privacy.scrubber, R23-2a) and then runs the job's module or
+    script as __main__ with its arguments, so every loguru sink in the job process receives scrubbed text. The exit code is the job's own."""
+    if job.get("module"):
+        return [sys.executable, "-c", _BOOT, "module", job["module"], *args]
+    return [sys.executable, "-c", _BOOT, "script", str(REPO / job["script"]) if not os.path.isabs(job["script"]) else job["script"], *args]
+
+
 def cmd_child(args) -> int:
     """Internal: runs detached, executes the job, records the outcome."""
     st = read_state(args.name) or {}
@@ -224,6 +248,7 @@ def cmd_child(args) -> int:
         cmd = [sys.executable, "-m", job["module"], *st.get("args", [])]
     else:
         cmd = [sys.executable, str(REPO / job["script"]), *st.get("args", [])]
+    boot = child_command(job, st.get("args", []))
     st.update(state="running", wrapper_pid=os.getpid(), started_at=now_iso(), command=cmd)
     write_state(args.name, st)
 
@@ -231,7 +256,7 @@ def cmd_child(args) -> int:
     extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     limit = float(st.get("max_hours", 4)) * 3600
     with open(st["out_log"], "ab") as out, open(st["err_log"], "ab") as err:
-        proc = subprocess.Popen(cmd, cwd=str(REPO), stdout=out, stderr=err,
+        proc = subprocess.Popen(boot, cwd=str(REPO), stdout=out, stderr=err,
                                 stdin=subprocess.DEVNULL, env=env, **extra)
         st["job_pid"] = proc.pid
         write_state(args.name, st)

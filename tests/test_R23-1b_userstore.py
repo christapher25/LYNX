@@ -648,7 +648,8 @@ def test_only_real_log_names_are_purged(store, tmp_path, name, gone):
     assert (not (logs / name).exists()) is gone
 
 
-def test_the_500_handler_docstring_does_not_claim_the_scrubber_is_installed():
+def test_the_500_handler_docstring_says_the_scrubber_is_installed_by_create_app():      # R23-2a: the scrubber is installed now
     src = (ROOT / "api" / "main.py").read_text(encoding="utf-8")
     block = src.split("async def _server_error", 1)[1].split("return JSONResponse", 1)[0]
-    assert "once R23-2 installs the scrubber" in block and "which the scrubber patch cleans" not in block
+    assert "through the scrubber (installed by create_app)" in block and "once R23-2 installs the scrubber" not in block
+    assert "scrubber.install()" in src.split("def create_app", 1)[1].split("app = FastAPI", 1)[0]

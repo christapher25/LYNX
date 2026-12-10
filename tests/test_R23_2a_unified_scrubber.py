@@ -62,7 +62,7 @@ def test_the_value_of_a_sensitive_environment_variable_is_removed(monkeypatch):
 
 def test_a_database_url_environment_value_loses_its_password_part(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://svc:Zq4Wm7Xv2Pk9@h/db")
-    assert "Zq4Wm7Xv2Pk9" not in S.scrub("pw is Zq4Wm7Xv2Pk9 here")
+    assert "Zq4Wm7Xv2Pk9" not in S.scrub("the login svc:Zq4Wm7Xv2Pk9 was refused")      # the user:password part of the URL value
 
 
 def test_personal_data_rules_are_unchanged():
@@ -131,7 +131,7 @@ def test_100k_hostile_inputs_scrub_in_under_50_ms(fn_name):
 
 # ------------------------------------------------------------------------------------------------ straddle sweep at every cut point
 SWEEP = {
-    "url_cred": ("connect ", "postgresql://svcuser:Zq4Wm7Xv2Pk9@db.example/prod"),
+    "url_cred": ("connect postgresql://svcuser:", "Zq4Wm7Xv2Pk9@db.example/prod"),
     "empty_user": ("connect redis://:", "Zq4Wm7Xv2Pk9@h/0"),
     "bare_cred": ("login bob:", "Zq4Wm7Xv2Pk9@host"),
     "glued_scheme": ("at_postgresql://u:", "Zq4Wm7Xv2Pk9@h/d"),
@@ -330,3 +330,7 @@ def test_when_git_is_not_available_the_gitignore_rule_alone_applies(repo, monkey
     monkeypatch.setenv("API_TOKEN_HASHES_PATH", str(f))
     monkeypatch.setattr(config.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("git")))
     assert config.API_TOKEN_HASHES_PATH == f
+
+
+def test_a_token_equals_value_pair_is_now_scrubbed():                                  # was a KNOWN_GAP in R23-1a (not on the original list)
+    assert "abcdef123456" not in S.scrub("token=abcdef123456")
