@@ -133,7 +133,9 @@ def test_a_new_key_version_never_overwrites_an_existing_key(tmp_path):
     v = crypto.Vault.create(tmp_path / "ks.json", bytes(32))
     v.new_key_version()
     before = dict(v._data_keys)
-    v._highest = 1                                                                    # a damaged counter would reuse "k2"
+    doc = json.loads((tmp_path / "ks.json").read_text())
+    doc["highest"] = 1                                                                # a damaged counter on disk would reuse "k2" (R23-1b: changes are made on the file as it is now, so the damage is put there)
+    (tmp_path / "ks.json").write_text(json.dumps(doc))
     with pytest.raises(crypto.KeyCustodyError):
         v.new_key_version()
     assert v._data_keys == before

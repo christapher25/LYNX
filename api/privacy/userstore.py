@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,7 @@ TIERS = ("lite", "pro", "max")
 ACCOUNT_PURGE_DAYS = 30                       # an account is purged this long after its deletion request
 LOG_PURGE_DAYS = 90                           # log files older than this are deleted
 REPO_ROOT = Path(__file__).resolve().parents[2]
+LOG_NAME = re.compile(r"\.log(\.\d+)?$")        # x.log and the rotated x.log.1, nothing else
 
 
 class UserNotFound(Exception):
@@ -132,7 +134,7 @@ def make_engine(url: str | None = None):
         parsed = make_url(url if url is not None else config.DATABASE_URL)
         if parsed.drivername == "postgresql":                                  # SQLAlchemy 2.1 would pick psycopg 3; the driver here is psycopg2 only
             parsed = parsed.set(drivername="postgresql+psycopg2")
-        return create_engine(parsed)
+        return create_engine(parsed, hide_parameters=True)                     # an error text must not carry the bound values (blind index, ciphertext)
     except RuntimeError:
         raise                                                                  # config's own message names the variable only
     except Exception:
@@ -325,19 +327,30 @@ class UserStore:
         if config.LYNX_ENV == "production" and config.ACCOUNTING_RETENTION_YEARS is None:
             raise RetentionNotConfigured("ACCOUNTING_RETENTION_YEARS is not set")
         directory = self._check_log_dir(log_dir)
-        accounts = 0
+        accounts, shred_failed = 0, 0
         with Session(self.engine) as s:
             due = [(r.id, as_utc(r.deletion_requested_at)) for r in s.execute(
                 select(AppUser.id, AppUser.deletion_requested_at).where(AppUser.deletion_requested_at.is_not(None)))]
         for user_id, requested in due:
             if now - requested >= timedelta(days=ACCOUNT_PURGE_DAYS):
-                self.delete_user(user_id, actor="purge", now=now)
+                try:
+                    self.delete_user(user_id, actor="purge", now=now)
+                except KeyShredFailed:                                          # the account is gone; the orphan step below tries the key again
+                    shred_failed += 1
                 accounts += 1
         with Session(self.engine) as s:
             live = set(s.execute(select(AppUser.id)).scalars())
-        orphans = [uid for uid in self.vault.user_ids() if uid not in live]                 # a key without an account: its deletion was interrupted
+            deleted = set(s.execute(select(AccountEvent.user_id).where(AccountEvent.event == "deleted")).scalars())
+        # a key without an account is an orphan only when a committed `deleted` event proves the deletion: a key whose account is still being created
+        # (the key comes before the row) has no such event and is left alone
+        orphans = [uid for uid in self.vault.user_ids() if uid not in live and uid in deleted]
+        shredded = 0
         for uid in orphans:
-            self.vault.delete_user_key(uid)
+            try:
+                self.vault.delete_user_key(uid)
+                shredded += 1
+            except Exception:
+                shred_failed += 1
         removed, unset = 0, 0
         with Session(self.engine) as s, s.begin():
             for r in s.execute(select(AccountingRecord)).scalars().all():
@@ -349,12 +362,12 @@ class UserStore:
         logs = 0
         cutoff = (now - timedelta(days=LOG_PURGE_DAYS)).timestamp()
         for p in directory.iterdir():
-            if p.is_symlink() or not p.is_file() or ".log" not in p.name:
+            if p.is_symlink() or not p.is_file() or not LOG_NAME.search(p.name):
                 continue
             if p.stat().st_mtime < cutoff:
                 p.unlink()
                 logs += 1
-        return dict(accounts=accounts, orphan_keys=len(orphans), accounting=removed, accounting_unset=unset, logs=logs)
+        return dict(accounts=accounts, orphan_keys=shredded, shred_failed=shred_failed, accounting=removed, accounting_unset=unset, logs=logs)
 
 
 # ------------------------------------------------------------------------------------------------------------------ command line

@@ -12,8 +12,10 @@ import base64
 import unicodedata
 import hashlib
 import hmac
+import contextlib
 import json
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -27,6 +29,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 17, 8, 1                  # OWASP scrypt minimum (128 MiB)
 MAX_SCRYPT_N, MAX_SCRYPT_P = 2 ** 18, 1                         # what restore accepts from a backup file (a hostile file cannot exhaust memory)
 MIN_PASSPHRASE = 12
+LOCK_TIMEOUT = 10.0                                              # seconds a key-store change waits for another process's lock
+LOCK_STALE = 60.0                                               # a lock file older than this is a crashed process's and is broken
 # The steps docs/security/KEY_RECOVERY.md must name (a test checks each appears there).
 RECOVERY_STEPS = ("python -m api.privacy init", "python -m api.privacy backup", "python -m api.privacy restore", "python -m api.privacy status",
                   "python -m api.privacy verify", "python -m api.privacy rotate", "python -m api.privacy retire")
@@ -157,6 +161,20 @@ def restore_master_key(blob: bytes, passphrase: str) -> bytes:
 
 
 # ------------------------------------------------------------------------------------------------------------------ the vault
+def _read_doc(path: Path) -> dict:
+    """The key store document. A reader can meet the atomic replace of a writer (Windows refuses the read for a moment), so a refused read is retried."""
+    last = None
+    for _ in range(100):
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            raise
+        except (OSError, ValueError) as exc:
+            last = exc
+            time.sleep(0.01)
+    raise KeyCustodyError("the key store cannot be read") from last
+
+
 class Vault:
     """Key versions, the blind-index key and the encrypt / decrypt of registered fields. The key store file holds only wrapped keys."""
 
@@ -165,6 +183,10 @@ class Vault:
             raise KeyCustodyError("the master key must be 32 bytes")
         self.path = Path(path)
         self.master_key = master_key
+        self._load(doc)
+
+    def _load(self, doc: dict) -> None:
+        """Replaces the in-memory keys with those of `doc` (used at open and again under the lock before every change)."""
         self._doc = doc
         try:
             self._data_keys = {kid: self._unwrap(kid, w) for kid, w in doc["keys"].items()}
@@ -201,7 +223,7 @@ class Vault:
     def open(cls, path, master_key: bytes) -> "Vault":
         if _inside_repo(Path(path)):
             raise KeyCustodyError(f"{path} is inside the repository; the key store must live outside git")
-        return cls(Path(path), master_key, json.loads(Path(path).read_text(encoding="utf-8")))
+        return cls(Path(path), master_key, _read_doc(Path(path)))
 
     def _wrap(self, name: str, key: bytes) -> str:
         nonce = os.urandom(12)
@@ -226,7 +248,53 @@ class Vault:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(self._doc, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, self.path)
+        for attempt in range(50):                                                              # Windows refuses the replace while a reader has the file open
+            try:
+                os.replace(tmp, self.path)
+                break
+            except PermissionError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.01)
+
+    # ---- several handles on one key store (the API process and the purge job): every change is made under a lock on the CURRENT file
+    def _reload(self) -> None:
+        self._load(_read_doc(self.path))
+
+    @contextlib.contextmanager
+    def _locked(self):
+        lock = self.path.with_suffix(self.path.suffix + ".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + LOCK_TIMEOUT
+        while True:
+            try:
+                os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except (FileExistsError, PermissionError) as busy:                                   # PermissionError: Windows, a lock file that is being deleted
+                try:
+                    if isinstance(busy, FileExistsError) and time.time() - lock.stat().st_mtime > LOCK_STALE:                      # a crashed process's lock
+                        lock.unlink()
+                        continue
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+                if time.monotonic() > deadline:
+                    raise KeyCustodyError("the key store is locked by another process; try again") from None
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                lock.unlink()
+
+    def _mutate(self, change) -> None:
+        """Lock, re-read the file, apply ONE change to what is on disk now, save atomically, unlock. A stale handle can never write back a key store
+        that lacks another process's new key."""
+        with self._locked():
+            self._reload()
+            change()
+            self._save()
 
     def key_ids(self) -> list[str]:
         return sorted(self._data_keys)
@@ -273,14 +341,18 @@ class Vault:
 
     # ---- rotation
     def new_key_version(self) -> str:
-        kid = f"k{self._highest + 1}"
-        if kid in self._data_keys:
-            raise KeyCustodyError(f"{kid} already exists; a key is never overwritten (the key counter is damaged)")
-        self._highest += 1
-        self._data_keys[kid] = os.urandom(32)
-        self.active_key_id = kid
-        self._save()
-        return kid
+        made = []
+
+        def change():
+            kid = f"k{self._highest + 1}"
+            if kid in self._data_keys:
+                raise KeyCustodyError(f"{kid} already exists; a key is never overwritten (the key counter is damaged)")
+            self._highest += 1
+            self._data_keys[kid] = os.urandom(32)
+            self.active_key_id = kid
+            made.append(kid)
+        self._mutate(change)
+        return made[0]
 
     # ---- one data key per user (R23-1b): wrapped by the master key like every other key, never in a database; deleting it shreds the user's values
     @staticmethod
@@ -294,33 +366,47 @@ class Vault:
         return "u" + user_id.replace("-", "")
 
     def user_ids(self) -> list[str]:
+        self._reload()                                                                        # the file, not this handle's memory
         return sorted(self._user_keys)
 
+    def _user_key(self, user_id: str):
+        """The user's key; a key missing in memory is looked for once in the file (another process may have created it)."""
+        key = self._user_keys.get(user_id)
+        if key is None:
+            self._reload()
+            key = self._user_keys.get(user_id)
+        return key
+
     def has_user_key(self, user_id: str) -> bool:
-        return user_id in self._user_keys
+        return self._user_key(user_id) is not None
 
     def create_user_key(self, user_id: str) -> None:
         self._user_kid(user_id)
-        if user_id in self._user_keys:
-            raise KeyCustodyError("this user already has a key; a key is never overwritten")
-        self._user_keys[user_id] = os.urandom(32)
-        self._save()
+
+        def change():
+            if user_id in self._user_keys:
+                raise KeyCustodyError("this user already has a key; a key is never overwritten")
+            self._user_keys[user_id] = os.urandom(32)
+        self._mutate(change)
 
     def delete_user_key(self, user_id: str) -> bool:
         """Removes the user's key and saves the store (atomically); every value of that user becomes unreadable. False when there was none."""
         self._user_kid(user_id)
-        if user_id not in self._user_keys:
-            return False
-        del self._user_keys[user_id]
-        self._wrapped.pop(f"user:{user_id}", None)
-        self._save()
-        return True
+        gone = []
+
+        def change():
+            if user_id in self._user_keys:
+                del self._user_keys[user_id]
+                self._wrapped.pop(f"user:{user_id}", None)
+                gone.append(True)
+        self._mutate(change)
+        return bool(gone)
 
     def encrypt_for(self, user_id: str, field: str, plaintext: str) -> str:
         kid = self._user_kid(user_id)
         if field not in PERSONAL_FIELDS:
             raise UnregisteredField(f"{field!r} is not a registered personal field")
-        key = self._user_keys.get(user_id)
+        key = self._user_key(user_id)
         if key is None:
             raise KeyCustodyError("this user has no key")
         nonce = os.urandom(12)
@@ -333,7 +419,7 @@ class Vault:
             raise UnregisteredField(f"{field!r} is not a registered personal field")
         if self.key_id_of(stored) != kid:
             raise DecryptionError("the value does not belong to this user")
-        key = self._user_keys.get(user_id)
+        key = self._user_key(user_id)
         if key is None:
             raise DecryptionError("this user's key is gone")
         try:
@@ -346,11 +432,14 @@ class Vault:
 
     def retire(self, key_id: str, stored_values) -> None:
         """Removes a key version (its wrapped key is dropped, so values under it are unreadable): only when no value uses it."""
-        if key_id not in self._data_keys:
-            raise KeyInUse(f"{key_id} is not a key of this store")
-        if key_id == self.active_key_id:
-            raise KeyInUse(f"{key_id} is the active key")
-        if any(self.key_id_of(v) == key_id for v in stored_values):
-            raise KeyInUse(f"a value still uses {key_id}; rotate first")
-        del self._data_keys[key_id]
-        self._save()
+        values = list(stored_values)
+
+        def change():
+            if key_id not in self._data_keys:
+                raise KeyInUse(f"{key_id} is not a key of this store")
+            if key_id == self.active_key_id:
+                raise KeyInUse(f"{key_id} is the active key")
+            if any(self.key_id_of(v) == key_id for v in values):
+                raise KeyInUse(f"a value still uses {key_id}; rotate first")
+            del self._data_keys[key_id]
+        self._mutate(change)
