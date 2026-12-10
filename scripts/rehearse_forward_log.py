@@ -50,6 +50,25 @@ class FixedClock:
         return self.dt
 
 
+class ClockView:
+    """The provider as seen at a step's clock (R24-5, rehearsal only). A rehearsal decides PAST weeks while the real files on disk run on to today, which
+    the live guard in fl.decide ("prices after T are on disk") correctly refuses. The view answers last_price_date() with the last session on or before the
+    clock's date and delegates everything else unchanged. The live code is untouched; the report says the guard is masked here."""
+
+    def __init__(self, provider, clock):
+        self._provider = provider
+        self._clock = clock
+
+    def last_price_date(self) -> pd.Timestamp:
+        day = pd.Timestamp(self._clock().date())
+        sessions = pd.DatetimeIndex(self._provider.sessions())
+        before = sessions[sessions <= day]
+        return pd.Timestamp(before[-1]).normalize() if len(before) else pd.Timestamp("1900-01-01")      # no session yet: decide refuses it as stale
+
+    def __getattr__(self, name):
+        return getattr(self._provider, name)
+
+
 def at(day, hhmm: str) -> FixedClock:
     d = pd.Timestamp(day)
     h, m = (int(x) for x in hhmm.split(":"))
@@ -162,7 +181,7 @@ def run_step(name: str, argv: list, clock, provider) -> StepResult:
     t0 = time.time()
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = rfl.main(argv, clock=clock, provider=provider)       # no guard argument: main's default is the real CodeGuard
+            code = rfl.main(argv, clock=clock, provider=provider if clock is None else ClockView(provider, clock))     # no guard argument: main's default is the real CodeGuard
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
     except Exception as exc:                                              # a crash is a failed step, reported, never swallowed silently
@@ -407,6 +426,12 @@ def rehearse(sub: Path, *, provider, weeks, crosses: bool, go_live, args, m4_row
                      ["## Models", "", "not examined (the run was interrupted)."])
         raise
     extra = _determinism_lines(sub, args, probe_factory, model_loader)
+    extra += ["", "## What the rehearsal does not test", "",
+              "- The guard against prices after T (`fl.decide` refuses when the newest price file on disk is later than T). The rehearsal decides past weeks while "
+              "the real files run to today, so every step that has a clock gets a clock view of the provider whose last price date is the last session on or before "
+              "that clock; the guard is masked here. It is covered by `tests/test_R24-1_forward_log.py::test_decide_refuses_when_prices_after_T_are_on_disk`.",
+              "- Steps without a fixed clock (mature, recheck, interim, verify-chain, calibrate, mature-calibration) run on the real clock and the real provider; "
+              "none of them compares with the newest price file (surveyed in R24-5: only decide does).", ""]
     extra += ["", "The provider's caches are in `work/` of this folder; fit-models may keep M4's own content-keyed caches under the M4 and M1B folders."]
     path = write_report(sub, header, results, stopped, weeks, provider, m4_rows, extra)
     print(f"report: {path}")
