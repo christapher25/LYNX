@@ -224,6 +224,7 @@ def cfg(monkeypatch):
     import config
     for name in ("REDIS_PASSWORD", "REDIS_HOST_PORT", "NEO4J_USER", "NEO4J_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: False)      # hermetic: a real .env on the machine (REDIS_PASSWORD) must not refill what the test unset
     return importlib.reload(config)
 
 

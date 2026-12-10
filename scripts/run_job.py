@@ -142,6 +142,8 @@ def tail(path: str | None, n: int = 15) -> str:
 def one_line(st: dict) -> str:
     started = st.get("started_at") or st.get("launched_at") or "?"
     bits = [f"{st['name']}: {st['state']}", f"run {st.get('run_id')}", f"started {started}"]
+    if str(st.get("scrubber", "")).startswith(("NOT", "unknown")):
+        bits.append(f"log scrubber {st['scrubber']}")
     if st.get("ended_at"):
         bits.append(f"ended {st['ended_at']}")
     if st.get("exit_code") is not None:
@@ -218,11 +220,19 @@ def cmd_start(args) -> int:
 
 _BOOT = """import os, runpy, sys
 kind, target, *rest = sys.argv[1:]
+status = "installed"
 try:
     from api.privacy import scrubber
     scrubber.install()
-except Exception as exc:   # the job still runs; its log is then NOT scrubbed, and that is said
+except Exception as exc:   # the job still runs; its log is then NOT scrubbed, and that is said (stderr, and the job state through the status file)
+    status = "NOT installed: " + type(exc).__name__
     sys.stderr.write("run_job: the log scrubber could not be installed (%s); this job runs without it\\n" % type(exc).__name__)
+if os.environ.get("LYNX_JOB_SCRUBBER_STATUS"):
+    try:
+        with open(os.environ["LYNX_JOB_SCRUBBER_STATUS"], "w", encoding="utf-8") as fh:
+            fh.write(status)
+    except OSError:
+        pass
 sys.argv = [target, *rest]
 if kind == "module":
     runpy.run_module(target, run_name="__main__", alter_sys=True)
@@ -240,6 +250,22 @@ def child_command(job: dict, args: list) -> list:
     return [sys.executable, "-c", _BOOT, "script", str(REPO / job["script"]) if not os.path.isabs(job["script"]) else job["script"], *args]
 
 
+def _await_scrubber_status(proc, status_file, wait_s: float = 15.0) -> str:
+    """What the job's bootstrap reported about the log scrubber: "installed" or "NOT installed: <error>". Waits up to wait_s for the report (the job may
+    end first); `run_job.py status` shows a job that runs without the scrubber."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            text = status_file.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        except OSError:
+            pass
+        if proc.poll() is not None or time.monotonic() > end:
+            return "unknown (no report from the job's bootstrap)"
+        time.sleep(0.1)
+
+
 def cmd_child(args) -> int:
     """Internal: runs detached, executes the job, records the outcome."""
     st = read_state(args.name) or {}
@@ -249,16 +275,20 @@ def cmd_child(args) -> int:
     else:
         cmd = [sys.executable, str(REPO / job["script"]), *st.get("args", [])]
     boot = child_command(job, st.get("args", []))
-    st.update(state="running", wrapper_pid=os.getpid(), started_at=now_iso(), command=cmd)
+    status_file = STATE_DIR / f"{args.name}.scrubber"
+    status_file.unlink(missing_ok=True)
+    st.update(state="running", wrapper_pid=os.getpid(), started_at=now_iso(), command=boot, job_command=cmd, bootstrap=True)
     write_state(args.name, st)
 
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", LYNX_JOB_SCRUBBER_STATUS=str(status_file))
     extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     limit = float(st.get("max_hours", 4)) * 3600
     with open(st["out_log"], "ab") as out, open(st["err_log"], "ab") as err:
         proc = subprocess.Popen(boot, cwd=str(REPO), stdout=out, stderr=err,
                                 stdin=subprocess.DEVNULL, env=env, **extra)
         st["job_pid"] = proc.pid
+        write_state(args.name, st)
+        st["scrubber"] = _await_scrubber_status(proc, status_file)
         write_state(args.name, st)
         try:
             code = proc.wait(timeout=limit)

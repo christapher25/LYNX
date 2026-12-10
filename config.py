@@ -130,9 +130,20 @@ def _api_token_hashes_path():
     return path
 
 
+_GIT_VERDICTS: dict = {}      # (root, path) -> bool, for the life of the process: the setting is read on every authenticated request
+
+
 def _git_tracks(path: Path, root: Path) -> bool:
     """True when git tracks `path` (a file inside the repository `root`). If git is missing, the call fails or `root` is not a repository, the answer
-    is False: the .gitignore rule above is then the only protection."""
+    is False: the .gitignore rule above is then the only protection. The verdict is cached per path for the life of the process, so `git` runs at most
+    once per path however many requests read the setting (a file committed later is noticed after a restart)."""
+    key = (str(root), str(path))
+    if key not in _GIT_VERDICTS:
+        _GIT_VERDICTS[key] = _git_tracks_uncached(path, root)
+    return _GIT_VERDICTS[key]
+
+
+def _git_tracks_uncached(path: Path, root: Path) -> bool:
     try:
         rel = path.resolve().relative_to(root.resolve()).as_posix()
         done = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", rel], capture_output=True, text=True, timeout=10)
