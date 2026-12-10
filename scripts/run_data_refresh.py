@@ -228,19 +228,19 @@ def _run_child(cmd: list[str], timeout: int) -> tuple[int, list[str]]:
     return (124 if timed_out.is_set() else proc.returncode), kept
 
 
-def _read_checkpoint(key: dict) -> list[str]:
+def _read_checkpoint(key: dict, path=None) -> list[str]:
     try:
-        data = json.loads(Path(CHECKPOINT_PATH).read_text(encoding="utf-8"))
+        data = json.loads(Path(path or CHECKPOINT_PATH).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     done = data.get("completed") if isinstance(data, dict) and data.get("key") == key else None
     return [s for s in done if isinstance(s, str)] if isinstance(done, list) else []
 
 
-def _write_checkpoint(key: dict, completed: list[str]) -> None:
+def _write_checkpoint(key: dict, completed: list[str], path=None) -> None:
     """Atomic (tmp + os.replace): a crash leaves the previous valid file. A failed write is a warning, not a failed step. The fixed
     temp name is simply overwritten (and consumed by the replace) by the next write; this module deletes nothing."""
-    path = Path(CHECKPOINT_PATH)
+    path = Path(path or CHECKPOINT_PATH)
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,10 +267,10 @@ def _log_wrapup(rows: list[tuple[str, str, float]], orphans: list[str], guard_li
         logger.info("  guard last line: {}", guard_line)
 
 
-def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0: float, *, commands=None, key=None, on_step=None) -> int:
+def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0: float, *, commands=None, key=None, on_step=None, checkpoint=None) -> int:
     """`commands`, `key` and `on_step` are for the daily run (R26): its own command list, its own checkpoint key, a callback before each child."""
     key = key or {"start": start.isoformat(), "today": today.isoformat()}
-    completed = [] if args.restart_downstream else _read_checkpoint(key)
+    completed = [] if args.restart_downstream else _read_checkpoint(key, checkpoint)
     if completed:
         logger.info("downstream checkpoint found for {}: skipping {}", key, completed)
     orphans: list[str] = []
@@ -304,7 +304,7 @@ def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0
         rows.append((name, "ok", secs))
         if name != GUARD_STEP:
             completed.append(name)
-            _write_checkpoint(key, completed)
+            _write_checkpoint(key, completed, checkpoint)
     _log_wrapup(rows, orphans, guard_line, time.monotonic() - t0)
     return rc_out
 

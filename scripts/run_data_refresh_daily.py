@@ -121,7 +121,7 @@ class RefreshLock:
 
 # ------------------------------------------------------------------------------------------ scrubbing
 _URL_CRED = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+(?::[^\s/@]*)?@")
-_URL_SECRET_QS = re.compile(r"(?i)([?&](?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
+_URL_SECRET_QS = re.compile(r"(?i)((?:^|[\s?&;,])(?:token|key|apikey|api_key|password|passwd|secret|access_token|auth)=)[^&\s]+")
 _SENSITIVE_NAME = re.compile(r"(?i)(key|secret|token|pass|pwd|credential|auth|database_url|dsn|^lynx_)")
 
 
@@ -295,7 +295,7 @@ def _ingest_args(step: rdr.Step, day: date) -> list[str]:
 
 def _fail(day: date, step: str, rc: int, tail, final: bool) -> int:
     when = _now()
-    rdr.update_state(last_failure={"day": str(day), "step": step, "rc": rc, "at": when.isoformat()})
+    rdr.update_state(last_failure={"day": str(day), "step": step, "rc": rc, "at": when.isoformat()}, in_progress=None)
     try:
         where = write_notice(day, step, rc, list(tail), final, when)
         logger.error("data refresh daily FAILED for {} at step {} (exit {}); notice written to {}", day, step, rc, where)
@@ -320,7 +320,8 @@ def _run_daily(args, day: date, tail) -> int:
         return 0
 
     key = {"daily": str(day)}
-    completed = rdr._read_checkpoint(key)
+    cp = rdr.state_dir() / "data_refresh_daily_checkpoint.json"          # its own file: a weekly run's checkpoint is never touched
+    completed = rdr._read_checkpoint(key, cp)
     if completed:
         logger.info("daily checkpoint found for {}: completed {}", day, completed)
     rows: list = []
@@ -328,7 +329,7 @@ def _run_daily(args, day: date, tail) -> int:
 
     def step_done(name):
         completed.append(name)
-        rdr._write_checkpoint(key, completed)
+        rdr._write_checkpoint(key, completed, cp)
 
     for step in rdr.STEPS:
         name = FAIL_PREFIX + step.name
@@ -383,7 +384,7 @@ def _run_daily(args, day: date, tail) -> int:
 
     chain = [(n, c) for n, c in rdr.downstream_commands(day) if n != "corporate_actions"]
     ns = SimpleNamespace(restart_downstream=False)
-    rc = rdr._run_downstream(ns, day, day, timeout, rows, t0, commands=chain, key=key,
+    rc = rdr._run_downstream(ns, day, day, timeout, rows, t0, commands=chain, key=key, checkpoint=cp,
                              on_step=lambda n: rdr.update_state(in_progress={"day": str(day), "step": n}))
     if rc != 0:
         failed = next((r[0] for r in reversed(rows) if str(r[1]).startswith("FAILED")), "downstream")
@@ -421,6 +422,11 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             logger.error("data refresh daily interrupted (Ctrl-C)")
             return 130
+        except Exception as exc:                                   # noqa: BLE001 - any other error is a failure with a notice, never a silent exit
+            step = (rdr.read_state().get("in_progress") or {}).get("step") or "crash"
+            logger.error("data refresh daily CRASHED at step {}: {}: {}", step, type(exc).__name__, scrub(str(exc))[:300])
+            logger.opt(exception=False).debug("crash")
+            return _fail(day, step.removeprefix(FAIL_PREFIX), 1, tail, args.final_attempt)
     finally:
         lock.release()
         for s in sinks:
