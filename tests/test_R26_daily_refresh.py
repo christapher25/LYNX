@@ -108,10 +108,15 @@ class World:
         args = [str(c) for c in cmd[1:]]
         name = next(n for n, c in rdr.downstream_commands(self.day) if [str(x) for x in c[1:]] == args)
         self.child.append(name)
+        from loguru import logger
         for hook in self.during:
             hook(args)
         if self.fail_step.get(name):
-            return self.fail_step[name], self.child_lines.get(name, ["it broke"])
+            lines = self.child_lines.get(name, ["it broke"])
+            for ln in lines:
+                logger.info("  | {}", ln)                                   # what the real _run_child does
+            logger.error("downstream step {} FAILED with exit code {}", name, self.fail_step[name])
+            return self.fail_step[name], lines
         return 0, [f"{name} done"]
 
     def add_ca(self, *symbols):
@@ -305,7 +310,7 @@ def test_the_notice_goes_directly_under_the_first_line_and_every_other_line_stay
     assert lines[block_end:] == OWNER_LINES[1:]                       # every other line, in order, untouched
     block = "\n".join(lines[1:block_end])
     assert "2026-12-08" in block and "flows" in block and "exit code 3" in block.lower().replace("exit 3", "exit code 3")
-    assert "line 8" in block and "line 4" in block and "line 3" not in block        # the last five lines only
+    assert "line 8" in block and "line 5" in block and "line 4" not in block        # the last five lines only (the error line is the fifth)
     assert "will retry at 22:30" in block and "final attempt" not in block
 
 
