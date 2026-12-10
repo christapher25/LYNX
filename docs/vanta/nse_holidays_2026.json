@@ -1,0 +1,25 @@
+{
+  "year": 2026,
+  "source": "NSE Capital Market Segment circular NSE/CMTR/71775 (Circular Ref. No. 172/2025, December 12, 2025), 'Trading holidays for the calendar year 2026', as modified by NSE/CMTR/72260 (Circular Ref. No. 07/2026, January 12, 2026), which adds Thursday January 15, 2026 (Municipal Corporation Election in Maharashtra). Special session: Muhurat Trading on Sunday November 08, 2026 (NSE/CMTR/71775, page 2). Weekend holidays listed there (Feb 15, Mar 21, Aug 15, Nov 08 Laxmi Pujan) fall on non-weekdays and are not entered. Filled by LEAD 2026-12-10 from the PDFs downloaded from nsearchives.nseindia.com; awaiting the owner's check.",
+  "holidays": [
+    "2026-01-15",
+    "2026-01-26",
+    "2026-03-03",
+    "2026-03-26",
+    "2026-03-31",
+    "2026-04-03",
+    "2026-04-14",
+    "2026-05-01",
+    "2026-05-28",
+    "2026-06-26",
+    "2026-09-14",
+    "2026-10-02",
+    "2026-10-20",
+    "2026-11-10",
+    "2026-11-24",
+    "2026-12-25"
+  ],
+  "special_sessions": [
+    "2026-11-08"
+  ]
+}
