@@ -534,8 +534,8 @@ def test_scrubbing_a_long_message_takes_a_bounded_time(text):          # round 4
 def test_the_cap_is_in_characters_a_message_of_exactly_the_cap_is_whole_and_one_more_is_cut_with_a_count():
     cap = scrubber.SCRUB_MAX
     assert scrubber.scrub("a b " * (cap // 4)) == "a b " * (cap // 4)                                      # exactly the cap: untouched
-    out = scrubber.scrub("a b " * (cap // 4) + "x")                                                         # the cut backs up to a separator: 2 dropped
-    assert out.endswith("chars]") and "[TRUNCATED 2 chars]" in out
+    out = scrubber.scrub("a b " * (cap // 4) + "x")                                                         # R23-1c round 5: the cut falls after whitespace, so only "x" is dropped
+    assert out.endswith("chars]") and "[TRUNCATED 1 chars]" in out
     uni = scrubber.scrub("é " * (cap // 2 + 5))                                                             # characters, not bytes
     assert "[TRUNCATED" in uni and len(uni) < cap + 40
 
@@ -544,7 +544,7 @@ def test_the_cut_backs_up_to_a_separator_and_the_dropped_count_is_exact():
     text = ("word " * 2000) + "tail"                                                                       # 10 004 characters
     out = scrubber.scrub(text)
     head, _, rest = out.partition("[TRUNCATED ")
-    assert rest.endswith(" chars]") and len(head) + int(rest.split()[0]) == len(text) and head.endswith("word") and len(head) <= scrubber.SCRUB_MAX
+    assert rest.endswith(" chars]") and len(head) + int(rest.split()[0]) == len(text) and head.rstrip().endswith("word") and len(head) <= scrubber.SCRUB_MAX     # R23-1c round 5: the cut after whitespace keeps it
 
 
 def test_worst_case_inputs_inside_the_cap_are_fast():
@@ -572,23 +572,23 @@ def test_a_long_extra_value_and_a_long_exception_are_capped_too(sink):
     assert out.count("TRUNCATED") >= 2 and "n@example.com" not in out and len(out) < 40_000
 
 
-def test_KNOWN_GAP_a_local_part_longer_than_64_characters_is_only_redacted_from_its_last_64():
+def test_a_local_part_longer_than_64_characters_is_redacted_whole():          # R23-1c: was KNOWN_GAP
     """LOW. The bound {1,64} on the local part means that a longer local part (invalid as an address, but logged as typed) keeps its first characters
     visible: the match starts 64 characters before the '@'."""
     out = scrubber.scrub("mail " + "L" * 100 + "@example.com")
-    assert out.startswith("mail " + "L" * 36) and "[REDACTED]" in out
+    assert "L" not in out.replace("[REDACTED]", "") and "[REDACTED]" in out and out.startswith("mail ")
 
 
-def test_KNOWN_GAP_a_cut_inside_a_long_unbroken_string_leaves_a_fragment_of_an_address():
+def test_a_cut_inside_a_long_unbroken_string_leaves_no_fragment_of_an_address():          # R23-1c: was KNOWN_GAP
     """LOW. The cut backs up to a separator only within 300 characters; with none there it falls on the cap and the kept part can end inside a
     local part: `alice.verylongl` stays visible while the '@' and the rest are dropped."""
     out = scrubber.scrub("x" * 7985 + "alice.verylonglocalpart@example.com more")
-    assert "alice.verylongl" in out and "[TRUNCATED" in out and "@" not in out
+    assert "alice" not in out and "[TRUNCATED" in out and "@" not in out
 
 
-def test_KNOWN_GAP_a_long_traceback_loses_its_last_line_the_exception_message(sink):
+def test_a_long_traceback_keeps_its_last_line_the_exception_message(sink):          # R23-1c: was KNOWN_GAP
     """LOW (operational). Only the head of a text is kept, so a traceback over 8000 characters (about 150 frames, or a deep recursion) is cut before the
     line that says what went wrong. Keeping the head and the tail (each scrubbed) and dropping the middle would keep both."""
     tb = "Traceback (most recent call last):\n" + '  File "x.py", line 1, in f\n    call()\n' * 400 + "ValueError: the real error"
-    out = scrubber.scrub(tb)
-    assert "[TRUNCATED" in out and "the real error" not in out
+    out = scrubber.scrub_exception(tb)
+    assert "[TRUNCATED" in out and "the real error" in out and len(out) <= 8200
