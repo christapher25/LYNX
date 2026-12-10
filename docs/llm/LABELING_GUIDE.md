@@ -144,6 +144,8 @@ A real event that fits none of the above: dividend, bonus, split, buyback, a pla
 - TATAELXSI, 2025-01-04: > Tata Elxsi Limited has informed the Exchange regarding '' a minor fire incident occurred in one of the electrical control rooms at Tata Elxsi s premises located at Neyyar, Technopark campus in Trivandrum on the evening of January 03, 2025".
   span: `a minor fire incident occurred`
 
+**(proposed)** Polarity for common `other` events: a dividend declared or recommended is `+`; a fire, strike, accident or plant shutdown is `-`; use `0` where the text only announces a meeting, a date or a name change.
+
 When you choose `other`, write the kind of event in the note.
 
 ## Polarity **(proposed rules)**
@@ -219,4 +221,5 @@ python tools/labeling/label.py --labeller CD --double-only
 
 - Files live in `data/labeling/` (ignored by git), or in the folder named by `LYNX_LABELING_DIR` in `.env`.
 - Every finished item is saved at once; stop with `:q` or Ctrl+C and run the same command to resume.
+- If the tool says it cannot save, close the file in the other program and press Enter. If you quit instead, your labels are kept in `labels_AB.unsaved.csv` and the next run takes them up.
 - **Open `items.csv` and `labels_*.csv` only in the tool or a text editor.** Never double-click them into Excel or another spreadsheet (if you must look at one there, use its import function with every column set to Text, and do not save). A spreadsheet reads text beginning with `=`, `+`, `-` or `@` as a formula, and can change quotes, dates and the rupee sign; the tool may then refuse the file. Never change the text of an announcement: source_span has to match it exactly.

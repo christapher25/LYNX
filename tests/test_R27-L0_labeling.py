@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -132,8 +133,8 @@ def test_atomic_save_keeps_the_old_file_when_the_write_dies(tmp_path, monkeypatc
     def boom(*a):
         raise OSError("disk full")
     monkeypatch.setattr(os, "replace", boom)
-    with pytest.raises(OSError):
-        run(tmp_path, *ONE_NOT)
+    monkeypatch.setattr(label, "RETRY_SECONDS", 0)
+    run(tmp_path, *ONE_NOT)                       # no longer a crash: asks, and the scripted keyboard then ends
     assert out.read_bytes() == before
 
 
@@ -294,3 +295,66 @@ def test_the_warm_up_holds_no_double_item(tmp_path):
 def test_more_doubles_than_items_after_the_warm_up_is_refused(tmp_path):
     with pytest.raises(ValueError):
         draw(tmp_path, "a", n=30, double=11)
+
+
+# --- round 2 (LEAD): allow-list, a locked output file, atomic sample --------------------------------
+
+def test_an_output_inside_a_repository_is_refused_except_the_labels_folder(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(config, "LABELING_DIR", repo / "data" / "labeling")
+    with pytest.raises(ValueError):
+        label.check_out_path(repo / "tools" / "labels.csv", tmp_path / "in.csv")
+    with pytest.raises(ValueError):
+        label.check_out_path(Path(config.__file__).parent / "labels.csv", tmp_path / "in.csv")
+    label.check_out_path(repo / "data" / "labeling" / "labels.csv", tmp_path / "in.csv")
+    label.check_out_path(tmp_path / "elsewhere" / "labels.csv", tmp_path / "in.csv")
+
+
+def locked(monkeypatch, times):
+    """os.replace fails `times` times, as when Excel holds the file open; returns the call counter."""
+    real, calls = os.replace, []
+
+    def replace(a, b):
+        calls.append(1)
+        if len(calls) <= times:
+            raise PermissionError("file open in another program")
+        real(a, b)
+    monkeypatch.setattr(label.os, "replace", replace)
+    monkeypatch.setattr(label, "RETRY_SECONDS", 0)
+    return calls
+
+
+def test_a_briefly_locked_file_is_saved_on_retry_without_a_question(tmp_path, monkeypatch):
+    locked(monkeypatch, 2)
+    assert [r["item_id"] for r in read(run(tmp_path, *ONE_EVENT))] == ["id0"]
+
+
+def test_a_locked_file_can_be_retried_by_the_labeller(tmp_path, monkeypatch):
+    locked(monkeypatch, label.SAVE_TRIES)
+    out = run(tmp_path, *ONE_EVENT, "", *ONE_NOT)
+    assert [r["item_id"] for r in read(out)] == ["id0", "id1"]
+
+
+@pytest.mark.parametrize("how", [(":q",), ()])      # :q, or Ctrl+C at the question
+def test_quitting_on_a_locked_file_keeps_every_label_and_the_next_run_takes_them_up(tmp_path, monkeypatch, how):
+    out = run(tmp_path, *ONE_EVENT)
+    before = out.read_bytes()
+    with monkeypatch.context() as m:
+        locked(m, 10 ** 6)
+        run(tmp_path, *ONE_NOT, *how)
+    assert out.read_bytes() == before
+    assert [r["item_id"] for r in read(tmp_path / "labels.unsaved.csv")] == ["id0", "id1"]
+    run(tmp_path, *ONE_NOT)
+    assert [r["item_id"] for r in read(out)] == ["id0", "id1", "id2"]
+    assert not (tmp_path / "labels.unsaved.csv").exists()
+
+
+def test_a_sample_that_dies_while_being_written_leaves_nothing_in_the_way(tmp_path, monkeypatch):
+    def boom(*a):
+        raise OSError("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(sample.os, "replace", boom)
+        with pytest.raises(OSError):
+            draw(tmp_path, "a")
+    assert not (tmp_path / "a.csv").exists() and not list(tmp_path.glob("a.csv*"))

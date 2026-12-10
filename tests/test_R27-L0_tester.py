@@ -180,16 +180,16 @@ def test_a_hand_edited_labels_file_with_a_bad_value_or_a_changed_text_is_refused
         label.run(tmp_path / "items.csv", out, "AB", ask=keys(), say=lambda *a: None)
 
 
-def test_a_failed_save_loses_only_the_item_being_labelled_and_the_file_stays_whole(tmp_path, monkeypatch):
+def test_a_failed_save_loses_nothing_and_the_file_stays_whole(tmp_path, monkeypatch):
     out = session(tmp_path, *EVENT)
     before = out.read_bytes()
     real = label.os.replace
+    monkeypatch.setattr(label, "RETRY_SECONDS", 0)
     monkeypatch.setattr(label.os, "replace", lambda *a, **k: (_ for _ in ()).throw(PermissionError("file open in another program")))
-    with pytest.raises(PermissionError):
-        label.run(tmp_path / "items.csv", out, "AB", ask=keys(*NO), say=lambda *a: None)     # KNOWN: the tool does not catch it (LOW)
-    assert out.read_bytes() == before
+    label.run(tmp_path / "items.csv", out, "AB", ask=keys(*NO), say=lambda *a: None)      # was a crash (LOW); fixed in round 2
+    assert out.read_bytes() == before and len(rows(label.unsaved_path(out))) == 2
     monkeypatch.setattr(label.os, "replace", real)
-    label.run(tmp_path / "items.csv", out, "AB", ask=keys(*NO), say=lambda *a: None)
+    label.run(tmp_path / "items.csv", out, "AB", ask=keys(), say=lambda *a: None)
     assert len(rows(out)) == 2
 
 
@@ -241,8 +241,6 @@ def _is_link(p):
     return os.path.isdir(p) and Path(p).resolve() != Path(os.path.abspath(p))
 
 
-@pytest.mark.xfail(strict=True, reason="CHANGES: when data/raw/<corpus> is a junction (every linked worktree here), the output path resolves into the MAIN "
-                                       "checkout's folder and is no longer under the resolved RAW_DATA_DIR, so the guard lets it through")
 def test_a_path_under_a_linked_corpus_folder_is_refused_too():
     if not _is_link(config.ANNOUNCEMENTS_DIR):
         pytest.skip("data/raw/announcements is a real folder here: the guard works (the failure needs a junction)")
@@ -250,7 +248,6 @@ def test_a_path_under_a_linked_corpus_folder_is_refused_too():
         label.check_out_path(Path(config.ANNOUNCEMENTS_DIR) / "items.csv", Path("C:/tmp/items.csv"))
 
 
-@pytest.mark.xfail(strict=True, reason="CHANGES: same hole on a synthetic junction (no real data touched)")
 def test_the_guard_also_covers_a_synthetic_junction_like_layout(tmp_path, monkeypatch):
     """Same failure, without touching the real data: RAW_DATA_DIR is a real folder holding a link to a folder elsewhere."""
     import os
@@ -357,8 +354,6 @@ def test_the_sampler_refuses_an_output_under_data_raw_and_asks_for_no_more_than_
     assert not (tmp_path / "o.csv").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="CHANGES: the guide says the first 20 items are a warm-up and 'do not use the double items for it', but the sampler "
-                                       "puts the 50 doubles at random positions, so about 2 of the first 20 are doubles (88% of draws have at least one)")
 def test_no_double_item_is_among_the_first_20_the_warm_up(tmp_path):
     write_pool(tmp_path / "a", pool_df(), 3)
     rows_ = sample.draw(sample.load_pool(tmp_path / "a"), 500, 50, sample.SEED, 2000)

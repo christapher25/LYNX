@@ -14,6 +14,7 @@ import csv
 import datetime as dt
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -28,6 +29,7 @@ POLARITIES = {"-": "-1", "0": "0", "+": "1"}      # key typed -> stored value
 MAGNITUDES = ("minor", "material", "transformative")
 HORIZONS = ("immediate", "short", "medium", "long")
 EVENT_FIELDS = ("event_type", "polarity", "magnitude", "horizon", "source_span")
+SAVE_TRIES, RETRY_SECONDS = 3, 0.5      # a spreadsheet or a virus scanner may hold the file for a moment
 OUT_COLUMNS = ("item_id", "labeller", "is_event", *EVENT_FIELDS, "flag", "note", "labelled_at")
 
 
@@ -116,6 +118,20 @@ def check_out_path(out: Path, source: Path) -> None:
     for root in forbidden:
         if any(s.is_relative_to(root) for s in spellings):
             raise ValueError(f"nothing is written under {root}")
+    resolved = spellings[1]
+    if not any(resolved.is_relative_to(r) for r in _spellings(Path(config.LABELING_DIR))):
+        repo = next((p for p in resolved.parents if (p / ".git").exists()), None)
+        if repo:
+            raise ValueError(f"{out} is inside the repository {repo}; use {config.LABELING_DIR} or a folder outside it")
+
+
+def _write(path: Path, rows: list[dict]) -> None:
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.DictWriter(f, fieldnames=OUT_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def save(path: Path, rows: list[dict]) -> None:
@@ -123,13 +139,38 @@ def save(path: Path, rows: list[dict]) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=OUT_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
-        f.flush()
-        os.fsync(f.fileno())
+    _write(tmp, rows)
     os.replace(tmp, path)
+
+
+def unsaved_path(path: Path) -> Path:
+    return path.with_name(path.stem + ".unsaved.csv")
+
+
+def persist(path: Path, rows: list[dict], ask, say) -> None:
+    """save() that never loses work: retries, then asks. On quitting, the labels go to a second file that the next run takes up."""
+    while True:
+        for attempt in range(SAVE_TRIES):
+            try:
+                save(path, rows)
+                return
+            except OSError as error:
+                problem = error
+                if attempt + 1 < SAVE_TRIES:
+                    time.sleep(RETRY_SECONDS)
+        say(f"\nCannot save {path}: {problem}\nClose it if another program has it open. Your labels are still here.")
+        try:
+            reply = ask("Press Enter to try again, or :q to quit: ").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            reply = ":q"
+        if reply == ":q":
+            try:
+                _write(unsaved_path(path), rows)
+            except OSError as error:
+                say(f"Cannot write {unsaved_path(path)} either: {error}")
+                continue
+            say(f"Labels kept in {unsaved_path(path)}; the next run takes them up.")
+            raise Quit
 
 
 def _prompt(ask, say, question: str, parse):
@@ -189,6 +230,17 @@ def run(items_path: Path, out_path: Path, labeller: str, ask=input, say=print, d
     check_out_path(out_path, items_path)
     items = load_items(items_path)
     done = load_done(out_path, items, labeller)
+    rescue = unsaved_path(out_path)
+    if rescue.exists():
+        kept = load_done(rescue, items, labeller)
+        if not {r["item_id"] for r in done} <= {r["item_id"] for r in kept}:
+            raise ValueError(f"{rescue} and {out_path} hold different items; keep one and remove the other")
+        done = kept
+        try:
+            persist(out_path, done, ask, say)
+        except Quit:
+            return len(done)
+        rescue.unlink()
     labelled = {r["item_id"] for r in done}
     wanted = [i for i in items if not double_only or i.get("double") == "yes"]
     pending = [i for i in wanted if i["item_id"] not in labelled]
@@ -204,7 +256,7 @@ def run(items_path: Path, out_path: Path, labeller: str, ask=input, say=print, d
                 continue
             row.update(item_id=item["item_id"], labeller=labeller, labelled_at=dt.datetime.now().isoformat(timespec="seconds"))
             done.append(row)
-            save(out_path, done)
+            persist(out_path, done, ask, say)
     except (Quit, KeyboardInterrupt, EOFError):
         say("\nStopped. Finished items are saved.")
     return len(done)

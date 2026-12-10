@@ -11,6 +11,7 @@ import argparse
 import csv
 import hashlib
 import math
+import os
 import random
 import sys
 from pathlib import Path
@@ -101,10 +102,19 @@ def main(argv=None) -> None:
         raise ValueError(f"{args.out} exists; labels refer to its ids, so it is not overwritten")
     rows = draw(load_pool(args.source), args.n, args.double, args.seed, args.min_stratum)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    with open(args.out, "x", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=ITEM_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
+    tmp = args.out.with_name(args.out.name + ".tmp")      # a crash must not leave half a sample that then blocks a new draw
+    try:
+        with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
+            writer = csv.DictWriter(f, fieldnames=ITEM_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+            f.flush()
+            os.fsync(f.fileno())
+        if args.out.exists():
+            raise ValueError(f"{args.out} appeared while drawing; it is not overwritten")
+        os.replace(tmp, args.out)
+    finally:
+        tmp.unlink(missing_ok=True)
     print(f"wrote {len(rows)} items ({args.double} marked double) to {args.out}")
 
 
