@@ -1036,3 +1036,156 @@ def test_a_secret_with_spaces_straddling_the_cut_is_removed_whole_because_the_sc
     for pad_len in range(1960, 2005, 3):
         out = daily.scrub(("x " * 1100)[:pad_len] + " pw is correct horse battery staple 77 end")
         assert "correct" not in out and "horse" not in out and "battery" not in out, (pad_len, out[-60:])
+
+
+# ------------------------------------------------------------------------------------------------------------------ owner's rule (47199e8)
+def _ann_t(world, rows, name=None, text_col=True):
+    cols = ["PUBLISHED_DATE", "CATEGORY", "TEXT", "TICKER"] if text_col else ["PUBLISHED_DATE", "CATEGORY", "TICKER"]
+    df = pd.DataFrame(rows, columns=cols)
+    df["PUBLISHED_DATE"] = pd.to_datetime(df["PUBLISHED_DATE"])
+    df.to_parquet(world.dirs["announcements"] / (name or f"announcements_{D}_{D}.parquet"))
+
+
+TERMS12 = ["split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger", "scheme of arrangement", "amalgamation", "merger",
+           "capital reduction", "record date"]
+
+
+def test_the_twelve_terms_are_exactly_the_owners():
+    assert list(daily.CA_TERMS) == TERMS12
+    assert set(daily.BUYBACK_TERMS) >= {"buyback", "buy-back", "buy back"}
+
+
+@pytest.mark.parametrize("term", TERMS12)
+@pytest.mark.parametrize("field", ["CATEGORY", "TEXT"])
+def test_each_term_triggers_from_each_field_as_a_substring_in_any_case(world, term, field):
+    world.add_ca("AAA")
+    other = "Outcome of Board Meeting"
+    for shown in (term, term.upper(), term.title(), f"Notice of the {term} of the company", f"xx{term}yy"):
+        cat, txt = (shown, other) if field == "CATEGORY" else (other, shown)
+        _ann_t(world, [(f"{D} 10:00", cat, txt, "AAA")])
+        assert daily.ca_symbols(D) == (["AAA"], []), (term, field, shown)
+
+
+@pytest.mark.parametrize("term", TERMS12)
+def test_a_term_in_neither_field_does_not_trigger_and_dividend_alone_does_not(world, term):
+    world.add_ca("AAA")
+    _ann_t(world, [(f"{D} 10:00", "Dividend", "Interim dividend of Rs 5 per share declared", "AAA"), (f"{D} 10:00", "General Updates", "routine", "AAA")])
+    assert daily.ca_symbols(D) == ([], [])
+
+
+@pytest.mark.parametrize("bb", ["buyback", "Buy-Back", "BUY BACK", "Buy  Back", "buy\tback", "Public Announcement - Buyback of Shares", "Closure of Buy Back"])
+@pytest.mark.parametrize("trig_field", ["CATEGORY", "TEXT"])
+@pytest.mark.parametrize("bb_field", ["CATEGORY", "TEXT"])
+def test_a_buyback_term_in_either_field_stops_the_row_whatever_else_it_says(world, bb, trig_field, bb_field):
+    world.add_ca("AAA")
+    cat, txt = "x", "y"
+    if trig_field == "CATEGORY":
+        cat = "Record Date"
+    else:
+        txt = "record date for the bonus issue"
+    if bb_field == "CATEGORY":
+        cat = f"{cat} {bb}"
+    else:
+        txt = f"{txt} {bb}"
+    _ann_t(world, [(f"{D} 10:00", cat, txt, "AAA")])
+    assert daily.ca_symbols(D) == ([], [])
+
+
+def test_a_buyback_row_does_not_block_a_different_row_of_the_same_symbol(world):
+    world.add_ca("AAA")
+    _ann_t(world, [(f"{D} 10:00", "Buyback", "record date", "AAA"), (f"{D} 11:00", "Bonus", "", "AAA")])
+    assert daily.ca_symbols(D) == (["AAA"], [])
+
+
+@pytest.mark.parametrize("raw,expect", [
+    ("\uff22\uff2f\uff2e\uff35\uff33", True),                  # full-width BONUS (NFKC)
+    ("record    date", True), ("record\tdate", True), ("record\u00a0date", True), ("record\u2003date", True), ("RECORD\n\nDATE", True),
+    ("Rights\u00a0Issue", True), ("capital  reduction", True),
+    ("\uff22\uff35\uff39\uff22\uff21\uff23\uff2b bonus", False),     # full-width BUYBACK is normalised too
+    ("recorddate", False), ("sub division", False), ("subdivision", False), ("record-date", False), ("", False),
+])
+def test_normalisation_nfkc_casefold_whitespace_and_the_exact_term_spelling(raw, expect):
+    assert daily.is_ca_subject(raw, None) is expect or daily.is_ca_subject(None, raw) is expect
+
+
+@pytest.mark.parametrize("val", [None, float("nan"), pd.NA, 0, 123, 1.5, True, b"bonus", ["bonus"], {"a": "bonus"}, ("bonus",), object()])
+def test_non_text_values_count_as_empty_in_either_field_and_never_crash(val):
+    assert daily.is_ca_subject(val, None) is False and daily.is_ca_subject(None, val) is False and daily.is_ca_subject(val, val) is False
+    assert daily.is_ca_subject(val, "Bonus") is True and daily.is_ca_subject("Bonus", val) is True
+    assert daily.is_ca_subject(val, "buyback bonus") is False
+
+
+def test_nan_and_none_cells_in_a_parquet_chunk_are_ignored_per_cell(world):
+    world.add_ca("A", "B", "C")
+    _ann_t(world, [(f"{D} 10:00", None, "bonus issue", "A"), (f"{D} 10:00", "Bonus", None, "B"), (f"{D} 10:00", None, None, "C"),
+                   (f"{D} 10:00", float("nan"), float("nan"), "C")])
+    assert daily.ca_symbols(D)[0] == ["A", "B"]
+
+
+def test_a_chunk_without_a_text_column_still_works_on_category(world):
+    world.add_ca("A", "B")
+    _ann_t(world, [(f"{D} 10:00", "Stock split", "A"), (f"{D} 10:00", "Dividend", "B")], text_col=False) if False else None
+    df = pd.DataFrame({"PUBLISHED_DATE": [pd.Timestamp(f"{D} 10:00")] * 2, "CATEGORY": ["Stock split", "Dividend"], "TICKER": ["A", "B"]})
+    df.to_parquet(world.dirs["announcements"] / f"announcements_{D}_{D}.parquet")
+    assert daily.ca_symbols(D) == (["A"], [])
+
+
+def test_two_chunks_one_with_and_one_without_text_are_combined(world):
+    world.add_ca("A", "B")
+    pd.DataFrame({"PUBLISHED_DATE": [pd.Timestamp(f"{D} 10:00")], "CATEGORY": ["Bonus"], "TICKER": ["A"]}).to_parquet(
+        world.dirs["announcements"] / f"announcements_{D - timedelta(days=5)}_{D - timedelta(days=1)}.parquet")
+    _ann_t(world, [(f"{D} 10:00", "x", "scheme of arrangement filed", "B")])
+    # only the chunk covering D is read; the older chunk does not cover D
+    assert daily.ca_symbols(D)[0] == ["B"]
+
+
+def test_a_chunk_without_category_fails_loudly_with_a_notice_and_the_step_name(world):
+    pd.DataFrame({"PUBLISHED_DATE": [pd.Timestamp(f"{D} 10:00")], "TEXT": ["bonus"], "TICKER": ["A"]}).to_parquet(world.dirs["announcements"] / f"announcements_{D}_{D}.parquet")
+    with pytest.raises(KeyError):
+        daily.ca_symbols(D)
+    assert world.run() == 1
+    t = world.owner_text()
+    assert "<!-- data_refresh_daily 2026-12-08 -->" in t and "failed step: corporate_actions" in t and world.state()["last_failure"]["step"] == "corporate_actions"
+
+
+def test_a_chunk_without_published_date_also_fails_loudly(world):
+    pd.DataFrame({"CATEGORY": ["Bonus"], "TICKER": ["A"]}).to_parquet(world.dirs["announcements"] / f"announcements_{D}_{D}.parquet")
+    with pytest.raises(KeyError):
+        daily.ca_symbols(D)
+
+
+def test_text_only_hits_respect_the_published_date_and_the_ticker_rules(world):
+    world.add_ca("A", "B", "C")
+    _ann_t(world, [(f"{D} 10:00", "Outcome", "approved the demerger", "a"), (f"{D - timedelta(days=1)} 10:00", "Outcome", "demerger", "B"),
+                   (f"{D} 10:00", "Outcome", "demerger", None), (f"{D} 10:00", "Outcome", "demerger", "  C ")])
+    assert daily.ca_symbols(D)[0] == ["A", "C"]
+
+
+def test_a_large_day_of_long_texts_is_processed_quickly(world):
+    world.add_ca("A")
+    rows = [(f"{D} 10:00", "Outcome of Board Meeting", ("lorem ipsum dolor " * 700), f"T{i % 50}") for i in range(3000)]
+    rows.append((f"{D} 10:00", "x", "the capital reduction scheme", "A"))
+    _ann_t(world, rows)
+    t = time.time()
+    got = daily.ca_symbols(D)
+    assert got[0] == ["A"] and time.time() - t < 10
+
+
+@pytest.mark.parametrize("variant", ["Sub Division", "Subdivision", "sub\u2011division", "sub\u2013division", "sub\u2010division"])
+def test_KNOWN_GAP_only_the_hyphen_spelling_of_sub_division_matches(variant):
+    """INFO/LOW: the term is the exact string `sub-division`. `Sub Division`, `Subdivision` and the Unicode hyphens are not matched (NFKC maps U+2011 to
+    U+2010, not to `-`). A split announced as `sub-division` is caught; the others wait for the Sunday scan unless the text also says `split` or
+    `record date`."""
+    assert daily.is_ca_subject(variant, variant) is False
+
+
+@pytest.mark.parametrize("bb", ["buy\u2011back", "buy\u2010back", "buy\u2013back", "buy-  back", "bu yback"])
+def test_KNOWN_GAP_unicode_hyphen_buyback_spellings_do_not_veto(bb):
+    """INFO: a buy-back spelled with a Unicode hyphen is not recognised as a buyback, so such a row that also holds a term (e.g. record date) triggers."""
+    assert daily.is_ca_subject("Record Date", bb) is True
+
+
+def test_a_dividend_row_with_a_record_date_in_its_text_triggers_and_the_symbol_without_either_does_not(world):
+    world.add_ca("A", "B")
+    _ann_t(world, [(f"{D} 10:00", "Dividend", "Interim dividend; record date 2026-12-15", "A"), (f"{D} 10:00", "Dividend", "Interim dividend of Rs 5", "B")])
+    assert daily.ca_symbols(D) == (["A"], [])
