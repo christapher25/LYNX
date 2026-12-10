@@ -79,15 +79,11 @@ def test_real_stack_chunked_trickle_is_cut_at_the_deadline():
     assert out == "RequestDeadlineError" and took < 2.5
 
 
-@pytest.mark.xfail(strict=True, reason="CHANGES: a Content-Length body that trickles is NOT cut at the deadline: iter_content(8192) blocks in "
-                                       "read(8192) while each byte resets the socket read timeout; the deadline is only checked between chunks")
 def test_real_stack_content_length_body_trickle_is_cut_at_the_deadline():
     out, took = _timed_get("body", deadline=1.0)          # the server would trickle 10 s then close
     assert out == "RequestDeadlineError" and took < 3.0, (out, took)
 
 
-@pytest.mark.xfail(strict=True, reason="CHANGES: trickled response HEADERS are not bounded by the deadline (it is first checked after "
-                                       "session.get returns); each byte resets the 20 s read timeout")
 def test_real_stack_header_trickle_is_cut_at_the_deadline():
     out, took = _timed_get("headers", deadline=1.0, gap=0.2)
     assert took < 3.0, (out, took)
@@ -156,8 +152,8 @@ def test_a_slow_headers_get_is_over_deadline_when_it_finally_returns(monkeypatch
 
 
 def test_documented_worst_case_arithmetic():
-    per = ing.MAX_ATTEMPTS * (ing.REQUEST_DEADLINE_S + ing.READ_TIMEOUT_S) + sum(ing.BACKOFF_S) + (ing.MAX_ATTEMPTS - 1) * ing.BACKOFF_JITTER_S
-    assert per == 249 and (ing.CONNECT_TIMEOUT_S, ing.READ_TIMEOUT_S) == (10, 20)
+    per = ing.MAX_ATTEMPTS * ing.REQUEST_DEADLINE_S + sum(ing.BACKOFF_S) + (ing.MAX_ATTEMPTS - 1) * ing.BACKOFF_JITTER_S   # R26b round 2: the timer enforces the deadline
+    assert per == 189 and (ing.CONNECT_TIMEOUT_S, ing.READ_TIMEOUT_S) == (10, 20)
 
 
 # ------------------------------------------------------------------ retries
