@@ -1,0 +1,545 @@
+"""TESTER edge cases for R26 (daily data refresh). Temp folders and fakes only: no real data/processed, no real OWNER.md, no real ingest."""
+import importlib.util
+import json
+import os
+import sys
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+T = _load("r26_tester_base", "tests/test_R26_daily_refresh.py")
+rdr, daily, World, D, NAMES, IST = T.rdr, T.daily, T.World, T.D, T.NAMES, T.IST
+world = T.world
+
+
+def holidays(w, year, hol=(), special=()):
+    (w.holidays / f"nse_holidays_{year}.json").write_text(json.dumps({"year": year, "source": "test", "holidays": list(hol), "special_sessions": list(special)}),
+                                                          encoding="utf-8")
+
+
+# ------------------------------------------------------------------------------------------------------------------ the day
+def test_a_special_saturday_session_in_the_list_is_run_not_skipped(world):
+    holidays(world, 2026, hol=["2026-12-25"], special=["2026-12-12"])
+    world.day = date(2026, 12, 12)
+    world.run()
+    assert world.calls, "a committed special session must be treated as a trading day"
+
+
+def test_the_first_day_of_a_year_without_a_list_is_refused_even_when_the_previous_year_has_one(world):
+    world.day = date(2027, 1, 1)
+    assert world.run() == 2 and world.calls == []
+
+
+def test_a_garbage_holiday_list_refuses_and_runs_nothing(world):
+    (world.holidays / "nse_holidays_2027.json").write_text("{not json", encoding="utf-8")
+    world.day = date(2027, 1, 5)
+    assert world.run() == 2 and world.calls == []
+
+
+def test_a_refused_day_is_not_recorded_as_complete_and_a_holiday_is(world):
+    world.day = date(2027, 1, 5)
+    world.run()
+    assert world.state().get("last_complete_day") is None
+    world.day = date(2026, 12, 25)
+    assert world.run() == 0 and world.state()["last_complete_day"] == "2026-12-25"
+
+
+# ------------------------------------------------------------------------------------------------------------------ the late file
+@pytest.mark.parametrize("step", [n for n in NAMES if n != "nsdl_fpi"])      # nsdl_fpi keeps its monthly/lag rule (a warning)
+@pytest.mark.parametrize("how", ["late", "empty"])
+def test_every_ingester_fails_not_yet_published_when_its_file_is_missing(world, step, how, caplog):
+    getattr(world, how).add(step)
+    code = world.run()
+    assert code == 1
+    assert f"failed step: {step}" in world.owner_text() and "will retry at 22:30" in world.owner_text()
+    assert world.state()["last_failure"]["step"] == step and world.state()["in_progress"] is None
+
+
+def test_the_22_30_retry_after_a_late_file_succeeds_resolves_the_notice_and_reruns_only_what_failed(world):
+    world.late.add("fii_dii")
+    assert world.run() == 1
+    done_first = [c[1] for c in world.ingest_calls()]
+    world.late.clear()
+    world.now = world.now.replace(hour=22, minute=30)
+    world.calls.clear()
+    assert world.run("--final-attempt") == 0
+    again = [c[1] for c in world.ingest_calls()]
+    assert again[0] == "data.ingest_fii_dii" and not set(again) & set(done_first[:7])             # earlier steps were checkpointed
+    text = world.owner_text()
+    assert text.count("resolved 22:30") == 1 and world.state()["last_complete_day"] == str(D)
+    world.calls.clear()
+    assert world.run() == 0 and world.calls == []                                                 # a third run: already complete
+
+
+def test_a_final_attempt_failure_says_final_attempt_and_not_retry(world):
+    world.late.add("indices")
+    world.run("--final-attempt")
+    t = world.owner_text()
+    assert "final attempt" in t and "will retry" not in t
+
+
+def test_a_failed_manifest_record_fails_even_with_a_file_present(world):
+    world.dirs["bhavcopy"].joinpath(f"{D}.parquet").write_bytes(b"x")
+    with open(world.manifests / "bhavcopy.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"trade_date": str(D), "status": "failed", "error": "HTTP 500"}) + "\n")
+    world.fail_step["data.ingest_bhavcopy"] = 0
+    # the fake ingester then rewrites an `ok` record; make it a no-op so the failed record is the last one
+    world.mp.setattr(world, "_write_step", lambda step, args: None)
+    assert world.run() == 1
+
+
+def test_known_gap_a_range_chunk_that_already_covers_the_day_stops_the_child_run(world):
+    """INFO: announcements stored as a range chunk that includes D (an earlier run) are accepted as 'present' and the ingester is not run again, so
+    announcements published after that earlier run wait for the weekly scan (the report says the same for a second daily run)."""
+    pd.DataFrame(columns=["PUBLISHED_DATE", "CATEGORY", "TICKER"]).to_parquet(world.dirs["announcements"] / f"announcements_{D - timedelta(days=3)}_{D}.parquet")
+    world.run()
+    assert not any(c[1] == "data.ingest_announcements" for c in world.calls)
+
+
+# ------------------------------------------------------------------------------------------------------------------ atomic writes
+def test_a_kill_before_the_replace_leaves_the_old_file_and_a_complete_temp(tmp_path, monkeypatch):
+    f = tmp_path / "state.json"
+    f.write_text("OLD", encoding="utf-8")
+
+    def die(a, b):
+        raise KeyboardInterrupt("killed")
+    monkeypatch.setattr(os, "replace", die)
+    with pytest.raises(KeyboardInterrupt):
+        rdr.atomic_write_text(f, "NEW-COMPLETE")
+    assert f.read_text(encoding="utf-8") == "OLD"
+    assert (tmp_path / "state.json.tmp").read_text(encoding="utf-8") == "NEW-COMPLETE"
+    monkeypatch.undo()
+    rdr.atomic_write_text(f, "NEWER")
+    assert f.read_text(encoding="utf-8") == "NEWER" and not (tmp_path / "state.json.tmp").exists()
+
+
+def test_a_kill_while_the_notice_is_written_leaves_the_owner_file_as_it_was(world, monkeypatch):
+    before = world.owner.read_bytes()
+    world.late.add("bhavcopy")
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("disk")) if str(b).endswith("OWNER.md") else real(a, b))
+    assert world.run() == 1                                              # the notice failed; the run still returns its failure code
+    assert world.owner.read_bytes() == before
+
+
+def test_a_failure_changes_no_data_file_that_existed_before(world):
+    old = {}
+    for n in NAMES:
+        p = world.dirs[n] / "2026-12-07.parquet"
+        p.write_bytes(b"yesterday-" + n.encode())
+        old[p] = p.read_bytes()
+    world.late.add("announcements")
+    world.run()
+    assert all(p.read_bytes() == b for p, b in old.items())
+
+
+# ------------------------------------------------------------------------------------------------------------------ resume
+def test_resume_skips_completed_steps_but_the_guard_always_runs(world):
+    world.fail_step["adjust_prices"] = 3
+    assert world.run() == 3
+    first = list(world.child)
+    world.fail_step.clear()
+    world.child.clear()
+    world.calls.clear()
+    assert world.run("--final-attempt") == 0
+    assert world.ingest_calls() == []                                    # ingesters were checkpointed
+    assert world.child[0] == "adjust_prices" and world.child[-1] == rdr.GUARD_STEP
+    assert first[0] not in world.child[1:] or first[0] == "adjust_prices"
+    # run once more after completion with the state lost: everything skipped, the guard still runs
+    (world.state_dir / "data_refresh_state.json").unlink()
+    world.child.clear()
+    world.run()
+    assert world.child == [rdr.GUARD_STEP]
+
+
+def test_the_checkpoint_of_another_day_is_ignored(world):
+    world.fail_step["adjust_prices"] = 3
+    world.run()
+    world.fail_step.clear()
+    world.calls.clear()
+    world.child.clear()
+    world.day = date(2026, 12, 10)
+    world.run(day=date(2026, 12, 10))
+    assert len(world.ingest_calls()) == len(NAMES) - 1 or len(world.ingest_calls()) == len(NAMES)      # nsdl may be skipped as a month file; all else runs
+    assert "adjust_prices" in world.child
+
+
+def test_a_weekly_checkpoint_survives_a_daily_run(world):
+    weekly = world.state_dir / "checkpoint.json"
+    rdr._write_checkpoint({"start": "2026-12-01", "end": "2026-12-07"}, ["adjust_prices", "universe"], weekly)
+    before = weekly.read_bytes()
+    world.run()
+    assert weekly.read_bytes() == before
+
+
+@pytest.mark.parametrize("junk", ["{", "[]", "null", '{"key": 1}', ""])
+def test_a_corrupt_state_or_checkpoint_never_crashes_the_run(world, junk):
+    (world.state_dir / "data_refresh_state.json").write_text(junk, encoding="utf-8")
+    (world.state_dir / "data_refresh_daily_checkpoint.json").write_text(junk, encoding="utf-8")
+    assert world.run() == 0 and world.state()["last_complete_day"] == str(D)
+
+
+# ------------------------------------------------------------------------------------------------------------------ the OWNER.md notice
+def _owner(world, data: bytes):
+    world.owner.write_bytes(data)
+
+
+def _fail_once(world):
+    world.late.add("indices")
+    assert world.run() == 1
+    world.late.clear()
+
+
+def _strip_block(text, eol):
+    lines = text.split(eol)
+    out, skip = [], False
+    for ln in lines:
+        if ln.startswith("<!-- data_refresh_daily") and not ln.endswith("end -->"):
+            skip = True
+        if not skip:
+            out.append(ln)
+        if skip and ln.startswith("<!-- data_refresh_daily") and ln.endswith("end -->"):
+            skip = False
+    return out
+
+
+@pytest.mark.parametrize("name,raw,eol", [
+    ("lf", b"# OWNER\n\n- a\n- b\n", "\n"),
+    ("crlf", b"# OWNER\r\n\r\n- a\r\n- b\r\n", "\r\n"),
+    ("no_trailing_newline", b"# OWNER\n- a\n- b", "\n"),
+    ("only_first_line", b"# OWNER", "\n"),
+    ("only_first_line_crlf", b"# OWNER\r\n", "\r\n"),
+    ("bom", "\ufeff# OWNER\n- a\n".encode("utf-8"), "\n"),
+    ("unicode_lines", "# OWNER\n- caf\u00e9 \u20b9 \u0939\u093f\u0928\u094d\u0926\u0940\n".encode("utf-8"), "\n"),
+])
+def test_the_notice_goes_under_the_first_line_and_every_other_line_is_byte_for_byte_kept(world, name, raw, eol):
+    _owner(world, raw)
+    _fail_once(world)
+    new = world.owner.read_bytes()
+    text = new.decode("utf-8")
+    first = raw.decode("utf-8").split(eol)[0]
+    assert text.split(eol)[0] == first
+    assert text.split(eol)[1].startswith("<!-- data_refresh_daily 2026-12-08 -->")
+    rest_old = raw.decode("utf-8").split(eol)[1:]
+    rest_new = _strip_block(text, eol)[1:]
+    assert [x for x in rest_new if x != ""] == [x for x in rest_old if x != ""]
+    if eol == "\r\n":
+        assert "\n" not in text.replace("\r\n", "")                       # no bare LF introduced into a CRLF file
+    assert world.run() == 0
+    after = world.owner.read_bytes().decode("utf-8")
+    assert after.count("resolved") == 1 and len(after) > len(text)
+    assert _strip_block(after, eol)[1:] == rest_new
+
+
+def test_the_resolved_line_goes_inside_the_block_and_removes_nothing(world):
+    _fail_once(world)
+    before = world.owner_text()
+    world.run("--final-attempt")
+    after = world.owner_text()
+    removed = [ln for ln in before.splitlines() if ln not in after.splitlines()]
+    assert removed == []
+    block = after[after.index("<!-- data_refresh_daily 2026-12-08 -->"):after.index("<!-- data_refresh_daily 2026-12-08 end -->")]
+    assert "- resolved" in block
+
+
+def test_two_failures_of_one_day_stack_and_a_success_resolves_the_newest_only(world):
+    _fail_once(world)
+    world.late.add("indices")
+    world.run("--final-attempt")
+    world.late.clear()
+    world.run()
+    t = world.owner_text()
+    assert t.count("<!-- data_refresh_daily 2026-12-08 -->") == 2 and t.count("- resolved") == 1
+    assert t.index("- resolved") < t.rindex("<!-- data_refresh_daily 2026-12-08 -->")      # in the top (newest) block
+
+
+def test_a_success_for_another_day_does_not_resolve_this_days_notice(world):
+    _fail_once(world)
+    world.day = date(2026, 12, 10)
+    assert world.run(day=date(2026, 12, 10)) == 0
+    assert "- resolved" not in world.owner_text()
+
+
+def test_an_unset_owner_file_writes_logs_failed_md_and_leaves_the_owner_file_alone(world):
+    world.mp.setattr(daily, "OWNER_FILE", None)
+    before = world.owner.read_bytes()
+    world.late.add("indices")
+    world.run()
+    out = world.tmp / "logs" / "data_refresh_daily_FAILED.md"
+    assert out.exists() and "failed step: indices" in out.read_text(encoding="utf-8") and world.owner.read_bytes() == before
+
+
+def test_a_missing_owner_file_falls_back_to_logs_and_does_not_create_the_owner_file(world):
+    world.owner.unlink()
+    world.late.add("indices")
+    world.run()
+    assert not world.owner.exists() and (world.tmp / "logs" / "data_refresh_daily_FAILED.md").exists()
+
+
+def test_the_notice_holds_at_most_five_log_lines_and_the_failing_step(world):
+    world.fail_step["adjust_prices"] = 3
+    world.child_lines["adjust_prices"] = [f"line {i}" for i in range(20)]
+    world.run()
+    block = world.owner_text().split("- last log lines:")[1].split("<!--")[0]
+    assert len([ln for ln in block.splitlines() if ln.strip()]) <= 5
+
+
+@pytest.mark.parametrize("secret_line,secret", [
+    ("connect postgresql://lynx:Sup3rPw@db.local/x failed", "Sup3rPw"),
+    ("GET https://api.example.com/v1?token=abc123XYZ&x=1", "abc123XYZ"),
+    ("password=hunter2hunter2", "hunter2hunter2"),
+    ("apikey=ZZtopSecret", "ZZtopSecret"),
+])
+def test_scrub_removes_url_credentials_and_listed_key_value_pairs(secret_line, secret):
+    assert secret not in daily.scrub(secret_line)
+
+
+def test_scrub_removes_the_value_of_a_sensitive_environment_variable_anywhere(monkeypatch):
+    monkeypatch.setenv("POSTGRES_PASSWORD", "zXq91-envvalue")
+    monkeypatch.setenv("LYNX_SOMETHING", "plainLynxValue")
+    out = daily.scrub("error near zXq91-envvalue and plainLynxValue end")
+    assert "zXq91-envvalue" not in out and "plainLynxValue" not in out
+
+
+def test_the_secret_in_a_failing_steps_output_does_not_reach_the_owner_file(world, monkeypatch):
+    monkeypatch.setenv("NEO4J_PASSWORD", "Neo4jSecretValue1")
+    world.fail_step["adjust_prices"] = 3
+    world.child_lines["adjust_prices"] = ["boom at postgresql://u:DbPw12345@h/db", "env NEO4J_PASSWORD=Neo4jSecretValue1", "Authorization: Bearer abcDEF123tokenvalue"]
+    world.run()
+    t = world.owner_text()
+    assert "DbPw12345" not in t and "Neo4jSecretValue1" not in t
+
+
+@pytest.mark.parametrize("line,secret", [
+    ("client_secret=GapValue123", "GapValue123"),
+    ("AWS_SECRET_ACCESS_KEY=GapValue123", "GapValue123"),
+    ("PGPASSWORD=GapValue123 psql", "GapValue123"),
+    ("Authorization: Bearer GapValue123", "GapValue123"),
+    ('{"password": "GapValue123"}', "GapValue123"),
+    ("user:GapValue123@host", "GapValue123"),
+    ("redis://:GapValue123@127.0.0.1:6379/0", "GapValue123"),
+])
+def test_KNOWN_GAP_scrub_misses_prefixed_names_headers_and_json_when_the_value_is_not_in_the_environment(line, secret):
+    """LOW: only `name=value` with the name right after a separator, URLs with a scheme, and values of sensitive ENVIRONMENT variables are cleaned.
+    A child that prints `client_secret=x`, `PGPASSWORD=x`, a Bearer header or a JSON password is not."""
+    assert secret in daily.scrub(line)
+
+
+def test_KNOWN_GAP_a_non_utf8_owner_file_crashes_the_notice_with_a_decode_error(world):
+    """LOW: `write_notice` decodes strictly; `_fail` catches OSError only, so a cp1252 OWNER.md turns a failed step into an unhandled UnicodeDecodeError
+    (the lock is still released and the state file already holds last_failure)."""
+    world.owner.write_bytes("# OWNER \u20b9\n- caf\xe9\n".encode("cp1252", errors="replace") + b"\x81\x8d\n")
+    world.late.add("indices")
+    with pytest.raises(UnicodeDecodeError):
+        world.run()
+    assert not (world.state_dir / rdr.LOCK_NAME).exists()
+    assert world.state()["last_failure"]["step"] == "crash"          # the real step (indices) is lost: the crash handler's own notice fails the same way
+
+
+# ------------------------------------------------------------------------------------------------------------------ the lock
+def _lock(world, **info):
+    p = world.state_dir / rdr.LOCK_NAME
+    p.write_text(json.dumps(info), encoding="utf-8")
+    return p
+
+
+def test_a_live_owner_within_the_timeout_keeps_the_lock_and_the_retry_exits_0(world):
+    p = _lock(world, pid=os.getpid(), job="weekly", day=None)
+    assert world.run() == 0 and world.calls == [] and p.exists()
+
+
+def test_a_dead_pid_lock_is_broken_and_the_run_proceeds(world):
+    _lock(world, pid=2 ** 22 + 12345, job="daily", day=str(D))
+    assert world.run() == 0 and world.calls
+    assert not (world.state_dir / rdr.LOCK_NAME).exists()
+
+
+def test_a_live_pid_whose_lock_is_older_than_the_timeout_is_broken(world):
+    p = _lock(world, pid=os.getpid(), job="daily", day=str(D))
+    old = time.time() - 3 * 3600
+    os.utime(p, (old, old))
+    assert world.run() == 0 and world.calls
+
+
+def test_a_lock_just_inside_the_timeout_is_respected(world):
+    p = _lock(world, pid=os.getpid(), job="daily", day=str(D))
+    t = time.time() - (2 * 3600 - 60)
+    os.utime(p, (t, t))
+    assert world.run() == 0 and world.calls == []
+
+
+@pytest.mark.parametrize("content", ["", "garbage", "[1]"])
+def test_an_unreadable_old_lock_is_broken_and_a_fresh_unreadable_one_is_respected(world, content):
+    p = world.state_dir / rdr.LOCK_NAME
+    p.write_text(content, encoding="utf-8")
+    assert world.run() == 0 and world.calls == []                       # fresh (under 5 s) and unreadable: the owner may still be writing
+    p.write_text(content, encoding="utf-8")
+    old = time.time() - 60
+    os.utime(p, (old, old))
+    assert world.run() == 0 and world.calls
+
+
+def _reset(world):
+    for n in ("data_refresh_state.json", "data_refresh_daily_checkpoint.json"):
+        world.state_dir.joinpath(n).unlink(missing_ok=True)
+
+
+def test_the_lock_is_released_after_success_failure_and_a_crash(world):
+    lock = world.state_dir / rdr.LOCK_NAME
+    world.run()
+    assert not lock.exists()
+    _reset(world)
+    world.late.add("indices")
+    assert world.run() == 1 and not lock.exists()
+    world.late.clear()
+    _reset(world)
+    world.mp.setattr(daily, "ca_symbols", lambda d: (_ for _ in ()).throw(RuntimeError("token=Zz9crashvalue")))
+    assert world.run() == 1 and not lock.exists()
+    assert "Zz9crashvalue" not in world.owner_text()
+
+
+def test_release_never_removes_a_lock_another_process_took(world):
+    lock = daily.RefreshLock("daily", "x")
+    assert lock.acquire(60)
+    (world.state_dir / rdr.LOCK_NAME).write_text(json.dumps({"pid": os.getpid() + 1, "job": "weekly"}), encoding="utf-8")
+    lock.release()
+    assert (world.state_dir / rdr.LOCK_NAME).exists()
+    (world.state_dir / rdr.LOCK_NAME).unlink()
+
+
+def test_a_second_acquire_in_the_same_process_is_refused(world):
+    a, b = daily.RefreshLock("daily", "x"), daily.RefreshLock("weekly", None)
+    assert a.acquire(60) and not b.acquire(60)
+    a.release()
+    assert b.acquire(60)
+    b.release()
+
+
+# ------------------------------------------------------------------------------------------------------------------ ca_symbols
+def _ann(world, rows, name=None):
+    df = pd.DataFrame(rows, columns=["PUBLISHED_DATE", "CATEGORY", "TICKER"])
+    df["PUBLISHED_DATE"] = pd.to_datetime(df["PUBLISHED_DATE"])
+    df.to_parquet(world.dirs["announcements"] / (name or f"announcements_{D}_{D}.parquet"))
+
+
+def test_category_match_is_case_insensitive_and_covers_every_listed_category(world):
+    world.add_ca("A", "B", "C", "D1", "E", "F", "G", "H", "I", "J")
+    tick = ["A", "B", "C", "D1", "E", "F", "G", "H", "I"]
+    rows = [(f"{D} 10:00", c, t) for c, t in zip(daily.CA_CATEGORIES, tick)]
+    rows[0] = (rows[0][0], rows[0][1].upper(), rows[0][2])
+    _ann(world, rows)
+    got, unfiled = daily.ca_symbols(D)
+    assert sorted(got) == sorted(tick[:len(daily.CA_CATEGORIES)]) and unfiled == []
+
+
+def test_other_categories_buybacks_and_nan_categories_are_not_selected(world):
+    world.add_ca("X", "Y", "Z")
+    _ann(world, [(f"{D} 10:00", "Buyback", "X"), (f"{D} 10:00", "Outcome of Board Meeting", "Y"), (f"{D} 10:00", None, "Z")])
+    assert daily.ca_symbols(D) == ([], [])
+
+
+def test_the_published_date_filter_is_by_calendar_day_at_both_edges(world):
+    world.add_ca("A", "B", "C", "E")
+    _ann(world, [(f"{D} 00:00:00", "Dividend", "A"), (f"{D} 23:59:59", "Dividend", "B"),
+                 (f"{D - timedelta(days=1)} 23:59:59", "Dividend", "C"), (f"{D + timedelta(days=1)} 00:00:00", "Dividend", "E")])
+    assert daily.ca_symbols(D)[0] == ["A", "B"]
+
+
+def test_a_range_chunk_wider_than_the_day_is_filtered_to_the_day(world):
+    world.add_ca("A", "B")
+    _ann(world, [(f"{D} 09:00", "Bonus", "A"), (f"{D - timedelta(days=2)} 09:00", "Bonus", "B")], name=f"announcements_{D - timedelta(days=3)}_{D}.parquet")
+    assert daily.ca_symbols(D)[0] == ["A"]
+
+
+def test_symbols_without_a_corporate_actions_file_are_reported_not_passed_and_blank_or_missing_tickers_are_dropped(world):
+    world.add_ca("HAVE")
+    _ann(world, [(f"{D} 10:00", "Dividend", "HAVE"), (f"{D} 10:00", "Dividend", "NOFILE"), (f"{D} 10:00", "Dividend", None), (f"{D} 10:00", "Dividend", "  "),
+                 (f"{D} 11:00", "Bonus", "HAVE")])
+    assert daily.ca_symbols(D) == (["HAVE"], ["NOFILE"])
+
+
+def test_symbols_are_distinct_sorted_and_may_hold_ampersand_or_hyphen(world):
+    world.add_ca("M&M", "BAJAJ-AUTO", "TCS")
+    _ann(world, [(f"{D} 10:00", "Dividend", t) for t in ("TCS", "M&M", "BAJAJ-AUTO", "TCS")])
+    assert daily.ca_symbols(D)[0] == ["BAJAJ-AUTO", "M&M", "TCS"]
+
+
+def test_no_chunk_for_the_day_or_an_empty_one_gives_nothing(world):
+    assert daily.ca_symbols(D) == ([], [])
+    _ann(world, [])
+    assert daily.ca_symbols(D) == ([], [])
+
+
+def test_the_command_for_the_symbols_is_one_argv_list_with_refresh_from_the_day(world):
+    world.add_ca("TCS", "INFY")
+    world.ann([(f"{D} 10:00", "Dividend", "TCS"), (f"{D} 10:00", "Stock split", "INFY")])
+    world.run()
+    ca = [c for c in world.calls if c[1] == "data.ingest_corporate_actions"]
+    assert len(ca) == 1 and ca[0][2:] == ["--refresh-from", str(D), "--symbols", "INFY", "TCS"]
+
+
+def test_a_chunk_without_the_category_column_is_a_failure_with_a_notice_not_a_silent_skip(world):
+    pd.DataFrame({"PUBLISHED_DATE": [pd.Timestamp(D)], "TICKER": ["A"]}).to_parquet(world.dirs["announcements"] / f"announcements_{D}_{D}.parquet")
+    world.mp.setattr(world, "_write_step", lambda step, args: None) if False else None
+    (world.dirs["announcements"] / f"announcements_{D}_{D}.parquet").exists()
+    assert world.run() == 1 and "crash" in world.owner_text() or "corporate" in world.owner_text()
+
+
+def test_known_gap_a_lower_case_ticker_in_the_announcement_is_left_to_the_weekly_scan(world):
+    """INFO: matching a corporate-actions file is case-sensitive."""
+    world.add_ca("TCS")
+    _ann(world, [(f"{D} 10:00", "Dividend", "tcs")])
+    assert daily.ca_symbols(D) == ([], ["tcs"])
+
+
+def test_known_gap_a_category_with_stray_spaces_is_not_matched(world):
+    """INFO: ' Dividend ' (padding) is not in the list; NSE does not pad today."""
+    world.add_ca("A")
+    _ann(world, [(f"{D} 10:00", " Dividend ", "A")])
+    assert daily.ca_symbols(D) == ([], [])
+
+
+# ------------------------------------------------------------------------------------------------------------------ the command line
+def test_the_ingester_command_lines_use_the_day_only_and_never_the_weekend_pass(world):
+    world.run()
+    for c in world.ingest_calls():
+        assert "--weekends" not in c
+        if c[1] in ("data.ingest_fii_dii",):
+            assert c[2:] == []
+        elif c[1] == "data.ingest_nsdl_fpi":
+            assert c[2:4] == ["--start", f"{D:%Y-%m}-01"]
+        else:
+            assert c[2:] == ["--start", str(D), "--end", str(D)]
+
+
+def test_the_job_is_not_in_the_job_list_and_the_weekly_module_names_no_daily_function():
+    src = (ROOT / "scripts" / "run_data_refresh.py").read_text(encoding="utf-8")
+    assert "run_data_refresh_daily" in src       # only the docstring reference
+    assert "def write_notice" not in src and "CA_CATEGORIES" not in src
+
+
+@pytest.mark.parametrize("content", ['{"pid": "x"}', '{"pid": [1]}'])
+def test_KNOWN_GAP_a_lock_whose_pid_is_not_a_number_crashes_acquire_with_a_type_error(world, content):
+    """INFO: the lock is only ever written by this code, so a malformed pid needs a hand edit; pid_alive() does not guard the type."""
+    (world.state_dir / rdr.LOCK_NAME).write_text(content, encoding="utf-8")
+    with pytest.raises(TypeError):
+        world.run()
+
+
+def test_a_lock_with_a_null_pid_is_treated_as_dead_and_broken_at_once(world):
+    (world.state_dir / rdr.LOCK_NAME).write_text('{"pid": null}', encoding="utf-8")
+    assert world.run() == 0 and world.calls
