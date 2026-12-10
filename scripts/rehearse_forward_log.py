@@ -262,6 +262,31 @@ def write_report(sub: Path, header: dict, results: list[StepResult], stopped: st
     return path
 
 
+# ---------------------------------------------------------------------------------------------------------------- the model year
+def preflight_problems(weeks, sessions, model_year: int) -> list[str]:
+    """Why a rehearsal with these weeks and this model year cannot work, before any step runs. (a) decide() loads the models of the decision date's year, so
+    every chosen week must be in `model_year`; (b) fit-models (m4_training) refuses while the session calendar ends before `model_year`."""
+    out = []
+    off = [w[0] for w in weeks if w[0].year != model_year]
+    if off:
+        out.append(f"--model-year {model_year}, but the decision week(s) {", ".join(str(d.date()) for d in off)} are in {", ".join(str(y) for y in sorted({d.year for d in off}))}: "
+                   f"decide() loads the models of the decision date's year, so the models must be of that year")
+    if len(sessions) == 0 or pd.Timestamp(sessions[-1]) < pd.Timestamp(year=model_year, month=1, day=1):
+        out.append(f"the session calendar ends before {model_year} (last session {pd.Timestamp(sessions[-1]).date() if len(sessions) else 'none'}): "
+                   f"fit-models cannot train the {model_year} models until the calendar reaches the first session of {model_year}")
+    return out
+
+
+def write_refusal_report(sub: Path, started: str, weeks, problems: list[str]) -> Path:
+    L = ["# Forward-log rehearsal report", "", f"Folder: `{sub}`", f"Started: {started}", "Weeks: " + ", ".join(str(w[0].date()) for w in weeks), "",
+         "## Steps", "", "| # | step | exit | wall s | peak RSS MB (sampled) | OS peak working set so far (MB) |", "|---|---|---|---|---|---|",
+         f"| 0 | preflight (model year) | {EXIT_REFUSED} | 0.0 | 0 | n/a |", "", "**REFUSED at step 0 (preflight): no step ran, fit-models included.**", ""]
+    L += [f"- {p}" for p in problems] + [""]
+    path = sub / "rehearsal_report.md"
+    path.write_text("\n".join(L) + "\n", encoding="utf-8")
+    return path
+
+
 # ---------------------------------------------------------------------------------------------------------------- the run
 def _model_hash(sub: Path, name="models", year=2027):
     try:
@@ -396,7 +421,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--window-end", default="2026-10-31")
     p.add_argument("--calibration-from", default="2026-01-02")
     p.add_argument("--calibration-to", default="2026-01-30")
-    p.add_argument("--model-year", type=int, default=2027)
+    p.add_argument("--model-year", type=int, default=None, help="the year of the models (default: the year of the chosen weeks; decide() loads the models of the decision date's year)")
     p.add_argument("--check-determinism", action="store_true", help="fit the models a second time into models_b and compare the PREDICTIONS of every saved model on a fixed probe matrix")
     return p
 
@@ -417,6 +442,15 @@ def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=
         live = go_live_date(provider.sessions(), weeks[0][0])
     except RehearsalRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    if args.model_year is None:
+        args.model_year = weeks[0][0].year                                  # a week list that spans a year end is then refused below (the later weeks)
+    problems = preflight_problems(weeks, provider.sessions(), args.model_year)
+    if problems:
+        msg = "; ".join(problems)
+        logger.error("refused: {}", msg)
+        print(f"refused: {msg}", file=sys.stderr)
+        write_refusal_report(sub, now.isoformat(timespec="seconds"), weeks, problems)
         return EXIT_REFUSED
     return rehearse(sub, provider=provider, weeks=weeks, crosses=crosses, go_live=live, args=args, m4_rows=m4_rows,
                     started=now.isoformat(timespec="seconds"), probe_factory=probe_factory, model_loader=model_loader)

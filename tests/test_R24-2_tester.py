@@ -259,7 +259,7 @@ def test_without_the_flag_the_report_says_determinism_was_not_tested(real, tmp_p
     monkeypatch.setattr(R.rfl, "main", D.Recorder())
     R.main(["--out-base", str(tmp_path / "plain")], provider_factory=D.StubProvider, now=NOW, m4_rows=lambda T, h: None)
     text = next((tmp_path / "plain").rglob("rehearsal_report.md")).read_text(encoding="utf-8")
-    assert "Determinism: not tested" in text and "2027 integrity hash" in text and "aa" in text
+    assert "Determinism: not tested" in text and "2026 integrity hash" in text and "aa" in text
 
 
 # ================================================================================================================ round 2

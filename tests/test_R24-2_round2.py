@@ -49,7 +49,7 @@ def fake_loader(path):
     return FakeModel(float(Path(path).read_text().split("|")[0]))
 
 
-def write_models(root, year=2027, coef=2.0, nudge=0.0):
+def write_models(root, year=2026, coef=2.0, nudge=0.0):
     d = Path(root) / str(year)
     d.mkdir(parents=True)
     (d / "manifest.json").write_text("{}")
@@ -90,21 +90,21 @@ def go(tmp_path, monkeypatch, rec, extra=(), probe=probe_factory):
 # ---------------------------------------------------------------------------------------------------------------- probe matrix
 # ---------------------------------------------------------------------------------------------------------------- fingerprint and comparison
 def test_the_fingerprint_is_the_sha256_of_the_float64_predictions_in_h_run_seed_order_and_ignores_file_bytes(tmp_path):
-    X = probe_factory(2027)[0]
+    X = probe_factory(2026)[0]
     write_models(tmp_path / "a")
     write_models(tmp_path / "b")                                                       # different guid bytes, same predictions
-    fa, preds = R.prediction_fingerprint(tmp_path / "a", 2027, X, loader=fake_loader)
-    fb, _ = R.prediction_fingerprint(tmp_path / "b", 2027, X, loader=fake_loader)
+    fa, preds = R.prediction_fingerprint(tmp_path / "a", 2026, X, loader=fake_loader)
+    fb, _ = R.prediction_fingerprint(tmp_path / "b", 2026, X, loader=fake_loader)
     want = hashlib.sha256(b"".join(np.asarray(X[:, 0] * 2.0, dtype="float64").tobytes() for _ in range(len(fl.HORIZONS) * len(fl.RUNS) * 5))).hexdigest()
     assert fa == fb == want and len(preds) == len(fl.HORIZONS) * len(fl.RUNS) * 5
 
 
 def test_one_last_bit_in_one_model_changes_the_fingerprint_and_shows_in_the_max_difference(tmp_path):
-    X = probe_factory(2027)[0]
+    X = probe_factory(2026)[0]
     write_models(tmp_path / "a")
     write_models(tmp_path / "b", nudge=2.0 * np.finfo(float).eps)
-    fa, pa = R.prediction_fingerprint(tmp_path / "a", 2027, X, loader=fake_loader)
-    fb, pb = R.prediction_fingerprint(tmp_path / "b", 2027, X, loader=fake_loader)
+    fa, pa = R.prediction_fingerprint(tmp_path / "a", 2026, X, loader=fake_loader)
+    fb, pb = R.prediction_fingerprint(tmp_path / "b", 2026, X, loader=fake_loader)
     diff, same = R.compare_predictions(pa, pb)
     assert fa != fb and not same and diff > 0
     assert R.compare_predictions(pa, pa) == (0.0, True)
