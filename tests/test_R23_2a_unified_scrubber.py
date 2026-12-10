@@ -378,10 +378,10 @@ def test_after_a_pem_block_the_rest_of_the_message_is_kept():
 
 
 def test_a_pem_block_that_began_before_the_tail_window_never_leaks_its_body():
-    body = "\n".join("QUJD" + f"{i:04d}" + "Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9" for i in range(80))      # about 5,000 characters
+    body = "\n".join("QUJD" + f"{i:04d}" + "Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9Zq4Wm7Xv2Pk9" for i in range(400))      # about 25,000 characters: longer than the rule's own bound, so only the tail-window rule covers the part that is left
     bad = []
-    for shift in range(0, 5200, 97):
-        text = "x " * 3000 + "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----" + " tail " * ((S.EXC_HALF - 40 + shift) // 6)
+    for shift in range(0, 4600, 61):                                                  # text after the END line: the tail window starts in the body, at the END line, or after it
+        text = "x " * 3000 + "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----" + " tail " * (shift // 6)
         if "Zq4Wm7Xv2Pk9" in S.scrub_exception(text):
             bad.append(shift)
     assert not bad, bad
