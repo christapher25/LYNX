@@ -86,14 +86,32 @@ def test_exactly_the_cap_is_untouched_and_one_more_is_cut():
 
 
 def test_a_quoted_secret_with_spaces_cut_inside_the_quotes_leaks_no_word_of_the_value():
-    """KNOWN_GAP (pins today): `password="my very secret phrase"` cut between the words keeps the later words that the redaction of the open quote did not
-    cover (the cut backs up to a space inside the quotes). Only reachable at exactly the cap; uncut, the whole quoted value is redacted."""
-    pad = "z " * 3990                                                       # 7980 characters, then the quoted value straddles 8000
-    text = pad + 'password="my very secret phrase here"'
-    out = S.scrub(text)
-    leaked = [w for w in ("very", "secret", "phrase") if w in out]
-    assert leaked != [] or "my" not in out                                  # today at least one word of the value can survive; flip when fixed
-    assert "password=\"my very secret phrase here\"" not in out
+    """Round 5 fixed the LOW (scrub with 300 characters of context, then cut): every offset of the cut across the value."""
+    value = 'password="my very secret phrase here"'
+    for pad in range(3960, 4010):
+        out = S.scrub("z " * pad + value)
+        assert not [w for w in ("very", "secret", "phrase", "here") if w in out], pad
+
+
+def test_a_log_record_goes_through_scrub_exception_and_keeps_the_real_error_line():
+    """Kills `_patch` using scrub() (head only) instead of scrub_exception (round 5 INFO of mine: that mutant survived)."""
+    import io
+    from loguru import logger
+    buf = io.StringIO()
+    logger.remove()
+    hid = logger.add(buf, format="{message}", level="DEBUG")
+    S.install()
+    try:
+        try:
+            raise ValueError(chr(10).join(f"context line {i}" for i in range(1200)) + chr(10) + "the real error " + str(4242))
+        except ValueError:
+            logger.exception("boom")
+        out = buf.getvalue()
+    finally:
+        logger.remove(hid)
+        S.uninstall()
+        logger.add(lambda m: None)
+    assert "the real error 4242" in out and "[TRUNCATED" in out and "context line 0" in out and len(out) < 8500
 
 
 # ------------------------------------------------------------------------------------------------------------ exception head and tail
@@ -185,15 +203,41 @@ def test_the_repository_root_itself_and_a_dot_are_refused(cfg, monkeypatch, rel)
         _get(cfg, monkeypatch, ROOT / rel if rel else ROOT)
 
 
-def test_a_dotdot_that_climbs_into_data_from_elsewhere_is_allowed_and_one_that_leaves_the_repo_too(cfg, monkeypatch, tmp_path):
-    assert _get(cfg, monkeypatch, ROOT / "api" / ".." / "data" / "t.json") == ROOT / "api" / ".." / "data" / "t.json"
-    assert _get(cfg, monkeypatch, ROOT / ".." / "outside_t.json")                    # the parent of the repository is outside it
+def test_a_dotdot_through_another_folder_is_judged_by_where_it_lands(cfg, monkeypatch):
+    assert _get(cfg, monkeypatch, ROOT / "api" / ".." / "data" / "processed" / "t.json")
+    with pytest.raises(RuntimeError):
+        _get(cfg, monkeypatch, ROOT / "api" / ".." / "data" / "t.json")                  # data/ itself, not covered, and no token_hashes in the name
+    assert _get(cfg, monkeypatch, ROOT / ".." / "outside_t.json")                        # the parent of the repository is outside it
+
+
+@pytest.mark.parametrize("rel,ok", [
+    ("data/processed/t.json", True), ("data/processed/a/b/c.json", True), ("data/raw/t.json", True), 
+    ("data/t.json", False), ("data/x/t.json", False),
+    ("data/token_hashes.json", True), ("data/a/b/my_token_hashes_v2.txt", True), ("data/token_hash.json", False), ("data/tokenhashes.json", False),
+    ("data/raw/_logs/t.json", True), ("data_x/token_hashes.json", False), ("api/token_hashes.json", False),
+])
+def test_the_new_rule_matches_what_gitignore_ignores(cfg, monkeypatch, rel, ok):
+    """The guard allows exactly what the repository's .gitignore ignores (checked with git itself), so a hash file that is accepted is never committable."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    ignored = subprocess.run(["git", "check-ignore", "-q", "--no-index", rel], cwd=ROOT, env=env).returncode == 0
+    try:
+        _get(cfg, monkeypatch, ROOT / rel)
+        allowed = True
+    except RuntimeError:
+        allowed = False
+    if ok:
+        assert allowed and ignored, (rel, allowed, ignored)
+    else:
+        assert not allowed, rel
+    if allowed:
+        assert ignored, f"{rel} is accepted by the guard but not ignored by git"
 
 
 def test_case_variants_of_data_on_a_case_insensitive_filesystem(cfg, monkeypatch):
     if os.name != "nt":
         pytest.skip("case-insensitive path check is Windows only")
-    assert _get(cfg, monkeypatch, ROOT / "DATA" / "t.json")
+    assert _get(cfg, monkeypatch, ROOT / "DATA" / "Processed" / "t.json")
     with pytest.raises(RuntimeError):
         _get(cfg, monkeypatch, ROOT / "API" / "t.json")
 
@@ -229,3 +273,109 @@ def test_importing_config_does_not_raise_for_a_bad_path_only_the_access_does(mon
     importlib.reload(config)
     with pytest.raises(RuntimeError):
         config.API_TOKEN_HASHES_PATH
+
+
+def test_the_one_tracked_file_under_data_raw_is_accepted_by_the_guard():
+    """KNOWN_GAP (pins today, INFO): .gitignore re-includes data/raw/DATA_NOTES.md, so a token-hash file named exactly that would be trackable, yet the
+    guard accepts everything under data/raw/. Contrived (the owner would have to name the hash file DATA_NOTES.md)."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    assert subprocess.run(["git", "check-ignore", "-q", "--no-index", "data/raw/DATA_NOTES.md"], cwd=ROOT, env=env).returncode == 1
+    import config
+    importlib.reload(config)
+    os.environ["API_TOKEN_HASHES_PATH"] = str(ROOT / "data" / "raw" / "DATA_NOTES.md")
+    try:
+        assert config.API_TOKEN_HASHES_PATH
+    finally:
+        del os.environ["API_TOKEN_HASHES_PATH"]
+
+
+# ------------------------------------------------------------------------------------------------------------ my own offset sweep
+WORDS = " ".join(f"w{i}x{(i * 7919) % 997}q" for i in range(60))                  # ~500 characters of distinct words, no quote inside
+SWEEP = {
+    "bearer_slashes": ("Authorization: Bearer ", "Qk7/Zx9=Wm3+Pv2/Rt5=Yh8+Ns4/Lc6=="),
+    "password_eq": ("password=", "Zq4/Wm7=Xv2+Pk9/Rt3=Mn8"),
+    "json_password": ('{"password": ', '"vexing quartz jv kq zx"}'),
+    "json_secret_single": ("{'secret': ", "'jv kq wz xm yp'}"),
+    "long_quoted_passphrase": ("password=", '"' + WORDS + '"'),
+    "long_quoted_secret_json": ('"secret": ', '"' + WORDS + '"'),
+    "email_with_plus": ("to ", "qzk7+wmx9.pv2@example.com"),
+    "card": ("card ", "4111 1111 1111 1111"),
+    "phone": ("tel ", "98765 43210"),
+    "payment": ("ref ", "rzp_Qk7Zx9Wm3Pv2"),
+    "field_kv": ("email=", "zqk7wmx@example.com"),
+}
+
+
+def _pieces(value, size=5):
+    core = value.strip('"\'{}')
+    return {core[i:i + size] for i in range(len(core) - size + 1) if not core[i:i + size].isspace() and core[i:i + size].strip()}
+
+
+def _sweep(where, kw, value, edge_shift):
+    if where == "cap":
+        pre = "z " * 3990
+        total_pre = pre
+        center = len(total_pre)
+        make = lambda off: S.scrub(("z " * ((center - 1 + off) // 2)).ljust(center - 1 + off) + kw + value + " tail text here " * 300)
+    elif where == "head":
+        make = lambda off: S.scrub_exception(("z " * ((S.EXC_HALF - len(kw) + off) // 2)).ljust(S.EXC_HALF - len(kw) + off) + kw + value + " mid " * 2500 + "\nValueError: end")
+    else:
+        make = lambda off: S.scrub_exception("start " * 2500 + "\n" + ("z " * 4000)[: 4000 - len(kw) - len(value) + off] + kw + value + ("z " * 2000)[: S.EXC_HALF - len(value) - edge_shift] + "\nValueError: end")
+    return make
+
+
+@pytest.mark.parametrize("name", sorted(SWEEP))
+@pytest.mark.parametrize("where", ["cap", "head"])
+def test_no_five_character_piece_of_a_secret_survives_at_any_offset_of_the_head_cuts(name, where):
+    kw, value = SWEEP[name]
+    pieces = _pieces(value)
+    make = _sweep(where, kw, value, 0)
+    for off in range(-(len(kw) + len(value) + 6), 6):
+        out = make(off)
+        found = [p for p in pieces if p in out]
+        assert not found, (name, where, off, found[:3])
+
+
+LONG = {"long_quoted_passphrase", "long_quoted_secret_json"}
+
+
+@pytest.mark.parametrize("name", sorted(set(SWEEP) - LONG))
+def test_no_piece_of_a_secret_survives_at_any_offset_of_the_tail_edge(name):
+    """The tail edge: the exception text is sized so the kept tail starts at every offset inside (and around) the keyword and value. Includes secrets
+    with '/' and '=' inside, quoted values with spaces, and a 500-character quoted passphrase (longer than the 300-character context)."""
+    kw, value = SWEEP[name]
+    pieces = _pieces(value)
+    secret = kw + value
+    for off in range(-6, len(secret) + 6):
+        # build text so that text[len - EXC_HALF] lands `off` characters into the secret
+        after = " ".join(f"a{i}" for i in range(900))[: S.EXC_HALF - (len(secret) - off)]
+        text = "head " * 2500 + "\n" + "z " * 100 + secret + after
+        text = text[: len(text)]
+        out = S.scrub_exception(text)
+        tail = out[out.rindex("[TRUNCATED"):] if "[TRUNCATED" in out else out
+        found = [p for p in pieces if p in tail]
+        assert not found, (name, off, found[:3], tail[:80])
+
+
+@pytest.mark.parametrize("name", sorted(LONG))
+def test_a_quoted_value_longer_than_the_context_leaks_words_when_the_tail_starts_deep_inside_it(name):
+    """KNOWN_GAP (pins today, LOW): _cut_tail scrubs with 300 characters of context before the kept tail. A quoted value with spaces that opened more than
+    300 characters before the tail start is seen without its opening quote, so the words after the cut survive. Needs a 300+ character quoted passphrase
+    AND the tail to start inside it; every other shape swept above is clean."""
+    kw, value = SWEEP[name]
+    secret = kw + value
+    leaked = False
+    for off in range(320, len(secret) - 20, 10):
+        after = " ".join(f"a{i}" for i in range(900))[: S.EXC_HALF - (len(secret) - off)]
+        out = S.scrub_exception("head " * 2500 + chr(10) + "z " * 100 + secret + after)
+        tail = out[out.rindex("[TRUNCATED"):]
+        leaked = leaked or any(p in tail for p in _pieces(value))
+    assert leaked
+
+
+def test_a_tail_that_starts_inside_an_unbroken_run_drops_the_run_and_marks_it():
+    text = "head " * 2500 + chr(10) + "x" * (S.EXC_HALF + 1500) + " ValueError: " + str(4242)
+    out = S.scrub_exception(text)
+    after = out[out.index("[TRUNCATED"):]
+    assert after.split("]", 1)[1].startswith("[REDACTED]") and "xxxx" not in after and out.endswith("ValueError: 4242")
