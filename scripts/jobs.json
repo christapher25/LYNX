@@ -463,9 +463,17 @@
     "data_refresh": {
       "description": "Owner 2026-11-10 item 3 (weekly): the nine ingesters in order, then the downstream chain (corporate-actions refresh, adjust_prices, universe, delivery, pledging, circuits, fno with --list-orphans-only, flows, breadth) and the history guard LAST (owner-approved corrections and late fills; no exemption). Resumable: ingesters skip dates on disk; downstream steps resume from data/processed/data_refresh_checkpoint.json for the same --start and day. Deletes nothing; orphans are listed. Stops at the first failing step. A guard failure = stop and ask the owner. Expected about 1 hour (corporate-actions refresh about 31 min at one request per 0.6 s). RAM gate 2 GB. Update --start before each scheduled run to the last date already on disk.",
       "module": "scripts.run_data_refresh",
-      "args": ["--downstream", "--start", "2026-12-07"],
-      "resume_args": ["--downstream", "--start", "2026-12-07"],
-      "max_hours": 3,
+      "args": ["--downstream", "--start", "2026-12-07", "--step-timeout-hours", "4"],
+      "resume_args": ["--downstream", "--start", "2026-12-07", "--step-timeout-hours", "4"],
+      "max_hours": 6,
+      "log_dir": "logs/jobs"
+    },
+    "data_refresh_daily": {
+      "description": "R26 (owner 2026-12-10): daily data update for today's NSE trading day (IST). Skips weekends and holidays of the committed list (exit 0) and REFUSES a year without one. Runs the ten ingesters for the day (a missing file fails as 'not yet published'), corporate actions only for symbols whose announcement subject or category holds an owner term (buybacks never), the downstream rebuild chain and the history guard. Atomic writes, deletes nothing; daily checkpoint (a rerun resumes, the guard always re-runs); one lock shared with the weekly data_refresh; on failure a dated notice under the first line of LYNX_OWNER_FILE (else logs/data_refresh_daily_FAILED.md). 'start' at 20:30; 'start --resume' at 22:30 is the final attempt. Signals and the forward log stay weekly.",
+      "module": "scripts.run_data_refresh_daily",
+      "args": [],
+      "resume_args": ["--final-attempt"],
+      "max_hours": 2,
       "log_dir": "logs/jobs"
     },
     "build_universe": {
