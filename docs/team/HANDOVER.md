@@ -1,5 +1,58 @@
 # LYNX tab-team handover
 
+## STOP OF 2026-12-10 (written by LEAD on the owner's STOP FOR THE WEEK; newest first, older sections follow unchanged)
+
+Team: LEAD, DEV-A, DEV-B (restarted 2026-12-10 for PRISM), TESTER. All roles stopped with nothing uncommitted. NO job is running. Nothing was pushed, and no branch or data was deleted. The full trail of decisions is `logs/agent_team_decisions.md`. The live board is `LYNX-team\` (copied to `docs/team/board/` in this commit).
+
+### 1. Progress this week
+- **Forward log (B1)**: built and rehearsed on real data.
+  - Rehearsal run 20261210_100422 passed all 13 steps: 2026 models fitted twice with identical prediction fingerprints, January 2026 calibration, four September 2026 weeks decided including a holiday week, matured, chain verified.
+  - Gated arms published nothing in four weeks (min p 0.0077 vs a BH bar of about 0.0017), consistent with M4 NO-GO; ungated publishes 10 per run.
+  - The Kish ESS precision fix (R25-4) is in, with FORWARD_PREREG amendment 1 (562095f).
+- **Daily data update (R26, owner row)**: merged and run for real.
+  - Run 20261210_222602: 35.4 min, exit 0, history guard PASSED. Data are now to 2026-12-10. The owner accepted 40 min for now.
+  - The 2026 NSE holiday list was committed (f9ab364, from NSE/CMTR/71775 + 72260, mechanically checked against the bhavcopy files).
+  - The corporate-actions scan can no longer stall (R26b: a 60 s total deadline per request, proved on real plain and TLS sockets).
+- **Security**:
+  - user store with per-user crypto-shred keys (R23-1b);
+  - one log scrubber switched on for the API and every job child (R23-2a);
+  - a Windows key-store race found and fixed (content-digest stamp);
+  - database passwords rotated inside Postgres and Neo4j, every port on 127.0.0.1 only (owner item R, 17/17 PASS).
+- **PRISM track**:
+  - the pre-registration was approved by the owner (R27-P0, D1-D6 as proposed; D6: Yahoo US data for local unlabelled pretraining only, never committed or redistributed, A4 decides before any commercial release);
+  - the labeling guide and tool were merged, with the owner-approved items marked;
+  - the 500-item sample was drawn at `data/labeling/items.csv` (git-ignored; 50 double, kept out of the 20-item warm-up).
+
+### 2. Merged to main this week (first parent, newest first)
+1d4f7d2 R27-P0 · 35dcefa labeling guide approved items · f9ab364 2026 holidays · 2b6e73b R23-2a · 267b19c R27-L0 · eeb7969 R26b · d2b71cd owner job list (daily job, weekly 4 h step limit) · b75cdb7 R26 · bc49dfd R23-1b · 57ac3f9 R24-5 · c6a5fce owner job list (rehearsal 2026) · 68e3134 R24-4 · 75c25d9 R23-0c · 271f400 R23-1c · 562095f FORWARD_PREREG amendment 1 · 97b90b3 R25-4 · d69ff5e owner job list · 816b9cc R25-6 · ff78fd9 R23-0b · 036dca6 R25-2 · 887a637 R23-1a · 1ac657a R25-5, plus this handover commit.
+Every merge had TESTER APPROVED for the exact head, LEAD security CLEAR, and the CI-equivalent run passing on a scratch merge.
+
+### 3. Open branches
+| Branch @ head | State |
+|---|---|
+| row23/rate-limits @ 32fb10a | R23-2b WIP (DEV-A). Rate limits; Redis integration tests not run (no Redis up). Not reviewed. State note: reports/R23-2b-dev.md |
+| app/api-snapshot @ 9c8b7e8 (2026-12-07) | old; superseded by the merged APP-1 work; kept, not deleted |
+| tester/R20-1, R20-5, R20-6, R21-2, R21-5 (Nov) | old tester branches whose work reached main by other routes; kept |
+All other dev and tester branches of this week are merged.
+
+### 4. The owner's pending items
+- None blocking.
+- Optional: register the two Windows tasks "LYNX daily refresh" (20:30) and "... retry" (22:30). The commands are in OWNER.md item Z; the XML is in LYNX-team\schtasks\. The weekly "LYNX data refresh" is re-enabled.
+- At the turn of the year: the NSE 2027 holiday circular (not published as of 2026-12-10). The daily run and the forward log refuse 2027 days until it is filled and checked. Then fit the 2027 models after the 2027-01-03 refresh, record the hashes, build the calibration file, and go-live waits for the owner's go.
+
+### 5. First task for each role on restart
+- **DEV-A**: finish R23-2b (rate limits; tasks/R23-2.md part 2b; WIP 32fb10a), send READY, then R23-2c passkeys (py_webauthn approved: pinned, pip-audit clean).
+- **DEV-B**: R27-P1, the PRISM data pipeline only (float16 per-ticker arrays, lazy windowing, fold-boundary split, N14 and leakage tests; no training), per docs/vanta/PRISM_PREREG.md §6. The US path goes in .env as SIGNALFORGE_OHLCV_DIR. MLflow is approved for P2 only.
+- **First free developer**: R26c, the incremental daily rebuild (tasks/R26c.md; target under 15 min; equivalence with a full rebuild proved by tests; LEAD's real-data equivalence check after the merge).
+- **TESTER**: review R23-2b when READY, then R27-P1.
+- **LEAD**: review in arrival order. Before every merge run the scrubber/IO checklists where relevant: hostile timing, straddle at every cut with whitespace-terminated padding, fail-closed, and network deadlines on a real loopback server. No merge to main while a forward-log job runs. Gate the commit command itself on the RAM figure (a breach on 2026-12-10 is logged).
+
+### 6. Lessons of this week (all in the decision log)
+- Tests with fakes missed real-socket behaviour (R26b), worktree junctions (R27-L0) and Windows mtime granularity (Vault race). Check real I/O behaviour where it matters.
+- Twice a probe artifact (padding glued to a keyword) faked scrubber leaks. Padding must end in whitespace.
+- Scratch folders get a fresh name, an exists-guard and an ancestry check (a reused name once tested the wrong merge).
+- The daily path needed the current year's holiday list, which no brief foresaw. A new data path needs a "what does day one need" check.
+
 ## STOP OF 2026-11-16 (written by LEAD on the owner's STOP FOR TODAY; newest first, the 2026-11-13 handover follows unchanged)
 
 Lean mode today: LEAD, DEV-A, TESTER. All loops are stopped. NO job is running. Nothing was pushed, no branch or data deleted. Nothing from row 21 has been applied to data.

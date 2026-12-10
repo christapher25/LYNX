@@ -1,0 +1,50 @@
+CHANGES at e387767 (R27-L0): two items. The output guard lets a path under a linked corpus folder through, and the guide's "no double items in the warm-up" is not what the sampler does. The types, examples, span rule, resume, atomic save, determinism and kappa all check out.
+
+# R27-L0 test and verify report (TESTER, 2026-12-10)
+Head **e387767** on r27/labeling-guide. Tester branch **tester/R27-L0** (that head + tests/test_R27-L0_tester.py: 62 tests + 3 strict xfails), nothing pushed. Synthetic data and temp folders only; sample.py was never run on the real archive and nothing was written into data/. I read the archive (read-only) only to check the 22 quoted examples and, on a copy of 12 files in a temp folder, to run the sampler.
+
+## CHANGES 1 (the hard rule "no write into data/raw"): the guard fails when a corpus folder is a link
+`label.check_out_path` compares `out.resolve()` with `RAW_DATA_DIR.resolve()`. In every linked worktree here `data/raw/announcements` (and each sibling) is a junction into the MAIN checkout. `data/raw/announcements/items.csv` resolves to `LYNX_V1\data\raw\announcements\...`, which is not under the worktree's `data\raw`, so it is ALLOWED, and `sample.py --out` / `label.py --out` would write into the main checkout's archive. `data/raw/x.csv`, `data/raw/../raw/y.csv` and an upper-cased path are refused correctly. A synthetic junction layout reproduces it without touching real data (`test_the_guard_also_covers_a_synthetic_junction_like_layout`, strict xfail) and a second strict xfail does it with the real folder. Fix: also refuse paths under `ANNOUNCEMENTS_DIR.resolve()` and under the unresolved `RAW_DATA_DIR` (check both spellings), and under the `--source` folder that sample.py reads (today only equality with the input file is checked).
+
+## CHANGES 2 (guide vs sampler): the warm-up
+The guide says the first 20 items are a warm-up and "do not use the double items for it". The sampler picks the 50 doubles at random positions: on a 57,000-row sample of the archive the first 20 items held 2 doubles, and with 50 of 500 chosen at random at least one of the first 20 is double in about 88% of draws. Either keep the doubles out of the first 20 positions in `draw` (and add a test), or change the guide to "skip the items marked double in the warm-up". Pinned (`test_no_double_item_is_among_the_first_20_the_warm_up`, strict xfail).
+
+## What matches
+- **18 types:** the guide's 18 headings, `label.EVENT_TYPES` and v6 L741-746 are the same list in the same order. The other cited lines say what the guide says: polarity L748 (-1, 0, +1; the tool stores -1/0/1), magnitude L750, horizon L752, source_span L756, confidence and related L754/L758 (not recorded, as the guide says), the 500 hand labels L1320 and L1992-1994, extractive L760-766.
+- **22 examples:** all 22 quoted texts are verbatim rows of the archive (ticker, month file and full text equal); the 20 `span:` stretches are exact substrings and each is accepted by `label.validate`. (AKZOINDIA's text occurs on 09-18, 09-20 and 09-23; the guide's 09-20 is one of them.)
+- **Span rule:** refused: changed capital, one space less or more, trailing space missing/added, blank or whitespace, a longer string. Accepted: double spaces, a newline, the rupee sign, the whole text, copied exactly. Hostile texts (`=SUM`, `+1-1`, `@cmd`, quotes, CRLF, 20k characters, non-Latin, leading/trailing spaces) round-trip through items and labels unchanged.
+- **Vocabularies and fields:** every value outside them is refused (case, aliases, `+` stored form); "no" must leave the event fields empty; is_event must be exactly yes/no.
+- **Session:** an interrupt mid-item saves only finished items and the next run resumes; `:s` leaves the item pending; `:q` stops at once; a wrong answer is asked again; `--double-only` then a full run adds the rest; another labeller's file, a changed item set or a hand-edited bad value is refused and the file is not rewritten.
+- **Atomic save:** a writer that dies mid-save leaves the old file whole; a stale `.tmp` does not block the next save.
+- **Sampler:** same seed gives the same 500 whatever the file split and order; another seed differs; 500 distinct ids, exactly 50 double, no duplicate text; allocation is square-root proportional, sums to n, never exceeds a stratum; category case and spacing merge and small ones pool; blank texts dropped; ids do not depend on row order; an existing sample is never overwritten (both the check and the `x` mode); the source folder is byte-identical afterwards; more than exists is refused.
+- **Agreement:** kappa equals a hand-computed value; perfect = 1, complete disagreement = -1, one value only = None (not 1, not a crash), nothing common = n/a; only items both labelled count; types are compared only where both said event; the report and CLI print n/a cleanly.
+- The labels folder is ignored by git (`git check-ignore`).
+
+## LOW / INFO (pinned or noted)
+- **LOW: a failed save crashes the session.** If `labels_X.csv` is open in another program (Excel locks it on Windows), `os.replace` raises PermissionError, nothing catches it, the traceback ends the run and the item just typed is lost (earlier items are safe). Catch OSError in `run`, say "close the file in the other program", and let the person press Enter to retry. Pinned.
+- **INFO: the span prompt is one line,** so a span that crosses a line break in the text can only be entered with `=` (whole text).
+- **INFO: "source_span_overlap"** is containment either way; two spans that overlap only partly count as different (pinned). Say "contained" in the guide if that is the intent.
+- **INFO: `sample.py` writes `items.csv` directly** (mode `x`); a crash leaves a truncated file that then blocks a re-draw until it is deleted by hand. Write to a `.tmp` and rename.
+- **INFO: two sessions of the same labeller on one output file** would overwrite each other's items (last writer wins).
+- **Guide wording that will cost agreement** (recommend a line each before labelling starts): polarity of the most common `other` events is not given (dividend `+` or `0`? fire or strike `-`?); a narrowing loss under results_beat/miss; polarity of a non-executive director's resignation (only CEO/CFO are listed as `-`); `immediate` vs `short` for a penalty "already imposed" vs a rating change.
+
+## Suites (3 passes)
+tests/test_R27-L0_tester.py + DEV-B's tests/test_R27-L0_labeling.py: 93 passed, 3 xfailed, each pass.
+
+## Mutants (scratch copy of e387767 + my file; each killed by a named test)
+span check off; blank span accepted; case-insensitive span; save not atomic; no replace; another labeller's file accepted; resume ignores finished items; no-event fields allowed; polarity stored as "+1"; raw-data guard off; existing-sample check off; linear instead of square-root allocation; seed ignored; no text de-duplication; kappa chance term wrong; undefined kappa reported as 1; types compared on all items. (The `x` to `w` open-mode mutant survives because the earlier exists-check already refuses: a redundant guard.)
+
+## Verdict
+CHANGES at e387767: (1) close the output-path hole, (2) make the warm-up rule and the sampler agree. The rest is as pinned above.
+
+---
+# Round 2 (head 13e6d1f): APPROVED at 13e6d1f
+Tester branch **tester/R27-L0r2** (13e6d1f + my round 2 tests). Both CHANGES items are fixed; one LOW remains.
+- **Output guard, real layout:** from the linked worktree, every one of these is refused: `data/raw/announcements`, `data/raw/bhavcopy`, `data/raw/_logs` (worktree side), main's `data/raw/announcements`, `data/raw`, `data/processed`, the worktree's `data/processed` junction, `tools/`, both repo roots, an upper-cased path and `data/labeling/../raw/...`. Allowed: `data/labeling/labels_AB.csv`, a temp folder, the Desktop. Synthetic junction (a link inside a temp RAW dir to a folder elsewhere): refused for the link, its target, the target's parent and every corpus folder, not only announcements. The sampler's own `--source` folder is refused. The repo rule (any path inside a git repository except under LABELING_DIR) works with a `.git` file as in a worktree.
+- **Warm-up:** 60 seeds at n=500, double=50: never a double in positions 1-20, always exactly 50; at the limit (480 doubles) positions 21-500 are all double; 481 refused; the chosen items are identical with or without doubles.
+- **Locked file:** retries 3 times at once; if still locked it says so and asks; Enter retries (works after 2 full rounds); `:q`, Ctrl+C or end of input at the question writes `labels_X.unsaved.csv` and the next run takes it up and deletes it; if the rescue file cannot be written it asks again and loses nothing; a rescue file that is another labeller's, has a bad value, or lacks saved items is refused and nothing is rewritten.
+- **sample.py:** writes through a `.tmp`; a failed replace leaves nothing behind; a file that appears while drawing is not replaced ("appeared while drawing"); an existing sample is still refused; the tmp is gone after success.
+- **The two tests that changed from asserting a crash** (mine, `test_a_failed_save_loses_nothing...`, and DEV-B's locked-file test): both now assert the item is kept (rescue file has both items, labels file untouched) and the retry then completes; they fail on the mutants "no rescue write", "no retry" and "rescue ignored".
+- **LOW (pinned, strict xfail):** Ctrl+C during the 0.5 s retry pause of a locked save is caught by `run`, which prints "Finished items are saved" although the item being saved is neither in the labels file nor in the rescue file. Fix: write the rescue file in `persist` on KeyboardInterrupt too.
+- Suites: 114 passed, 1 xfailed, each of 3 passes (my file + DEV-B's). Mutants killed by a named test: warm-up slice off, no retry, no rescue write, rescue ignored, rescue subset check off, no late exists check, tmp left (mine); no realpath spelling, no link-target parent, no child corpus folders, source folder unprotected, no repo rule, labeling exempt always, rescue not unlinked (DEV-B's). The "double limit off" mutant is equivalent (`random.sample` raises anyway).
+APPROVED at 13e6d1f.

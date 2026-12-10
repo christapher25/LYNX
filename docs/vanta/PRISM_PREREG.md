@@ -1,6 +1,6 @@
 # PRISM pretraining: pre-registration (R27-P0)
 
-Status: **PROPOSED, awaiting the owner's approval.** Nothing has been built, trained or downloaded. Once approved and committed, nothing below may change except by an amendment under section 7.
+Status: **APPROVED by the owner on 2026-12-10**, with D1-D6 as proposed in section 0. D6 carries the owner's condition: the Yahoo-sourced US data is for local unlabelled pretraining only, never committed or redistributed, and before any commercial release ablation A4 decides whether it stays. Nothing has been built, trained or downloaded. From this commit on, nothing below may change except by an amendment under section 7.
 
 Authority: the owner's order of 2026-12-10 (brief `R27-P0`). "v6 Lnnn" means line nnn of `docs/LYNX-v6-Final-Architecture-and-Setup-Documentation.txt`. "owner" means the owner's frozen list. "fixed here" means v6 and the owner leave it open, so this document sets it once, with a reason and with no search.
 
