@@ -103,7 +103,7 @@ def test_compose_keeps_the_postgres_host_port_override_and_the_data_volume():
 
 def test_neo4j_ports_are_the_browser_and_bolt_ports_on_localhost():
     assert sorted(compose()["services"]["neo4j"]["ports"]) == ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
-    assert compose()["services"]["redis"]["ports"] == ["127.0.0.1:6379:6379"]
+    assert compose()["services"]["redis"]["ports"] == ["127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"]     # R23-0c: follows REDIS_HOST_PORT, default 6379
 
 
 def test_redis_requires_password():
