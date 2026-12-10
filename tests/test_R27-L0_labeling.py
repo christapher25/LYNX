@@ -250,3 +250,47 @@ def test_agreement_and_kappa(tmp_path):
     assert r["is_event"] == {"n": 4, "agree": 0.75, "kappa": 0.5}
     assert r["event_type"] == {"n": 1, "agree": 1.0, "kappa": None}      # one category only: kappa undefined, not zero
     assert r["source_span_overlap"] == {"n": 1, "agree": 1.0}
+
+
+# --- round 2 (TESTER): linked corpus folders, and the warm-up -------------------------------------
+
+def link(at, to):
+    """A directory link: a junction on Windows (as data/raw/* are in a linked worktree), else a symlink."""
+    to.mkdir(parents=True, exist_ok=True)
+    at.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(to), str(at))
+    else:
+        os.symlink(to, at, target_is_directory=True)
+    return at
+
+
+def test_a_corpus_folder_that_is_a_link_is_still_part_of_data_raw(tmp_path, monkeypatch):
+    raw, elsewhere = tmp_path / "raw", tmp_path / "main" / "raw" / "announcements"
+    corpus = link(raw / "announcements", elsewhere)
+    monkeypatch.setattr(config, "RAW_DATA_DIR", raw)
+    monkeypatch.setattr(config, "ANNOUNCEMENTS_DIR", corpus)
+    for out in (corpus / "items.csv", elsewhere / "items.csv", elsewhere.parent / "x.csv", raw / "ANNOUNCEMENTS" / "y.csv"
+                if os.name == "nt" else raw / "announcements" / "y.csv"):
+        with pytest.raises(ValueError):
+            label.check_out_path(out, tmp_path / "in.csv")
+    label.check_out_path(tmp_path / "main" / "labels.csv", tmp_path / "in.csv")
+
+
+def test_the_sampler_does_not_write_into_its_source_folder(tmp_path):
+    src = archive(tmp_path / "src")
+    with pytest.raises(ValueError):
+        sample.main(["--source", str(src), "--out", str(src / "sub" / "items.csv"), "--n", "30", "--double", "0", "--min-stratum", "10"])
+    assert not (src / "sub").exists()
+
+
+def test_the_warm_up_holds_no_double_item(tmp_path):
+    for seed in range(20):
+        rows = read(draw(tmp_path, f"s{seed}", seed=seed, n=60, double=30))
+        assert all(r["double"] == "no" for r in rows[:sample.WARM_UP]) and sum(r["double"] == "yes" for r in rows) == 30
+
+
+def test_more_doubles_than_items_after_the_warm_up_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        draw(tmp_path, "a", n=30, double=11)

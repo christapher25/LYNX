@@ -91,12 +91,31 @@ def load_done(path: Path, items: list[dict], labeller: str) -> list[dict]:
     return rows
 
 
+def _spellings(path: Path) -> list[Path]:
+    """A path as written (absolute, ".." removed) and with every link followed; case ignored where the file system ignores it."""
+    return [Path(os.path.normcase(p)) for p in (os.path.abspath(path), os.path.realpath(path))]
+
+
+def _protected() -> list[Path]:
+    """data/raw and the corpus folders in it. In a linked worktree each corpus is a junction into the main checkout, so the folder
+    it points to (and that checkout's data/raw) is protected too."""
+    raw = Path(config.RAW_DATA_DIR)
+    folders = [raw, Path(config.ANNOUNCEMENTS_DIR)]
+    if raw.is_dir():
+        folders += [child for child in raw.iterdir() if child.is_dir()]
+    roots = [root for folder in folders for root in _spellings(folder)]
+    return roots + [r.parent for r in roots if r.parent.name == os.path.normcase(raw.name)]
+
+
 def check_out_path(out: Path, source: Path) -> None:
-    resolved = Path(out).resolve()
-    if resolved == Path(source).resolve():
+    """Refuses an output that is the input, or lies inside the source folder or data/raw, however the path is spelled."""
+    spellings = _spellings(out)
+    if spellings[1] == _spellings(source)[1]:
         raise ValueError("the output file must not be the input file")
-    if resolved.is_relative_to(Path(config.RAW_DATA_DIR).resolve()):
-        raise ValueError(f"nothing is written under {config.RAW_DATA_DIR}")
+    forbidden = _protected() + (_spellings(source) if Path(source).is_dir() else [])
+    for root in forbidden:
+        if any(s.is_relative_to(root) for s in spellings):
+            raise ValueError(f"nothing is written under {root}")
 
 
 def save(path: Path, rows: list[dict]) -> None:

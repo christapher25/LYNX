@@ -196,9 +196,9 @@ How long the event takes to play out, from the day of the announcement.
 ## Checking that we agree
 
 - 50 of the 500 items are marked `double`. A second person labels them without seeing the first person's file and without discussing them.
-- Run `python tools/labeling/agreement.py labels_AB.csv labels_CD.csv`. It reports the share of equal answers and Cohen's kappa for event or not, type, polarity, magnitude and horizon, and how often the two spans overlap.
+- Run `python tools/labeling/agreement.py labels_AB.csv labels_CD.csv`. It reports the share of equal answers and Cohen's kappa for event or not, type, polarity, magnitude and horizon, and how often one span is contained in the other (a partial overlap counts as different).
 - **(proposed)** If kappa is below 0.6 for "event or not" or for event type, the two compare their disagreements, the guide is made clearer, and those items are labelled again. The first-round figures are kept and reported.
-- The first 20 items are a warm-up to talk through together; do not use the double items for it.
+- The first 20 items are a warm-up to talk through together; do not use the double items for it (the sampler never puts one among the first 20).
 
 ## Using the tool
 

@@ -25,6 +25,7 @@ from tools.labeling import label
 SOURCE_COLUMNS = ["PUBLISHED_AT", "TICKER", "ISIN", "COMPANY_NAME", "CATEGORY", "TEXT", "SEQ_ID"]
 ITEM_COLUMNS = ["item_id", "published_at", "ticker", "company", "category", "text", "double"]
 SEED = 20261210
+WARM_UP = 20      # the first items are talked through together (LABELING_GUIDE.md), so none of them is double-labelled
 POOLED = "(other categories)"
 
 
@@ -72,15 +73,15 @@ def allocate(sizes: dict[str, int], n: int) -> dict[str, int]:
 
 
 def draw(pool: pd.DataFrame, n: int, double: int, seed: int, min_stratum: int) -> list[dict]:
-    if not 0 <= double <= n:
-        raise ValueError("--double must be between 0 and --n")
+    if not 0 <= double <= max(n - WARM_UP, 0):
+        raise ValueError(f"--double must be between 0 and --n minus the {WARM_UP} warm-up items")
     pool = pool.assign(stratum=strata(pool["CATEGORY"], min_stratum))
     groups = {name: group["item_id"].tolist() for name, group in pool.groupby("stratum", sort=True)}   # already sorted by item_id
     take = allocate({k: len(v) for k, v in groups.items()}, n)
     chosen = [i for name in sorted(groups) for i in random.Random(f"{seed}:{name}").sample(groups[name], take[name])]
     rng = random.Random(f"{seed}:order")
     rng.shuffle(chosen)
-    shared = set(rng.sample(chosen, double))
+    shared = set(rng.sample(chosen[WARM_UP:], double))
     rows = pool.set_index("item_id").loc[chosen]
     return [{"item_id": i, "published_at": r.PUBLISHED_AT, "ticker": r.TICKER, "company": r.COMPANY_NAME, "category": r.CATEGORY,
              "text": r.TEXT, "double": "yes" if i in shared else "no"} for i, r in zip(chosen, rows.itertuples())]
