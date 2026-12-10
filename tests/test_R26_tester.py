@@ -900,3 +900,14 @@ def test_scrub_keeps_the_scheme_and_the_user_name_of_a_credential():
     assert daily.scrub("redis://:pw12345@h/0") == "redis://[REDACTED]@h/0"
     assert daily.scrub("postgresql://usr:Sup3rSecretPw@host/db") == "postgresql://[REDACTED]@host/db"
     assert daily.scrub("login bob:Secret99@host ok") == "login bob:[REDACTED]@host ok"
+
+
+def test_the_cut_through_a_run_leaves_exactly_the_whole_words_before_it():
+    assert daily.scrub("w " * 999 + "abcdefghij" * 5) == "w " * 999 + "[cut]"
+
+
+@pytest.mark.parametrize("hostile", ["://" + "a-" * 50000, "://" + "a." * 50000, "://" + "a+" * 50000], ids=["dash_scheme", "dot_scheme", "plus_scheme"])
+def test_a_hostile_scheme_run_with_the_url_marker_present_is_fast(hostile):
+    t0 = time.perf_counter()
+    daily.scrub(hostile)
+    assert time.perf_counter() - t0 < 0.05
