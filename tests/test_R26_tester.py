@@ -767,7 +767,6 @@ def test_a_scrub_of_a_long_hostile_line_does_not_hold_the_lock_for_seconds(world
 _PAD = "x " * 990
 
 
-@pytest.mark.xfail(strict=True, reason="R26 round 4 CHANGES: a secret that straddles the 2000-character cut leaves its first part in the notice")
 @pytest.mark.parametrize("tail,leak", [
     (" err EnvSecretValue12345 tail", "EnvSecretValue1"),                              # env value cut in the middle (needs the env var below)
     (" postgresql://usr:Sup3rSecretPw@host/db", "Sup3rSe"),                             # URL credential cut before the @
@@ -780,7 +779,6 @@ def test_a_secret_straddling_the_line_cut_does_not_leave_its_first_part(monkeypa
     assert leak not in daily.scrub(line)
 
 
-@pytest.mark.xfail(strict=True, reason="R26 round 4 CHANGES: a literal NUL-digit-NUL in the log text breaks the Bearer/Basic placeholder restore, the scrub falls back to the unscrubbed line")
 def test_a_line_carrying_the_placeholder_shape_does_not_switch_off_the_personal_scrub():
     assert "asha@example.com" not in daily.scrub("\x005\x00 asha@example.com")
 
@@ -844,3 +842,51 @@ def test_resolve_does_not_resolve_one_file_twice_when_the_owner_file_is_the_fall
     world.late.clear()
     world.run()
     assert (world.tmp / "logs" / "data_refresh_daily_FAILED.md").read_text(encoding="utf-8").count("- resolved") == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 5
+def test_scrub_never_returns_its_input_after_an_internal_exception(monkeypatch):
+    class Boom:
+        def sub(self, *a, **k):
+            raise RuntimeError("regex engine fault")
+    monkeypatch.setattr(daily, "_NAMED_SECRET", Boom())
+    line = "client_secret=ZzTop99 asha@example.com"
+    out = daily.scrub(line)
+    assert out == "[line withheld: scrub failed]" and out != line
+
+
+def test_a_failure_in_the_environment_pass_also_fails_closed(monkeypatch):
+    monkeypatch.setattr(daily.os, "environ", None)                       # .items() raises AttributeError
+    assert daily.scrub("password=Abc123456789") == "[line withheld: scrub failed]"
+
+
+def test_a_nul_in_the_input_is_escaped_as_text():
+    out = daily.scrub("a\x00b \x005\x00 asha@example.com")
+    assert "\x00" not in out.replace("\\x00", "") and "asha@example.com" not in out and "\\x00" in out
+
+
+def test_the_cut_drops_a_partial_run_and_marks_it():
+    out = daily.scrub("w " * 999 + "abcdefghij" * 5)                         # a long run straddles the 2000-character cut
+    assert out.endswith("[cut]") and "abcdefghij" not in out and out.count("w") == 999
+    exact = daily.scrub("w " * 999 + "ab")                                    # exactly 2000 characters: nothing is cut
+    assert exact == "w " * 999 + "ab"
+    on_space = daily.scrub("w " * 1000 + "tail")                              # the cut falls on whitespace: the whole head stays
+    assert on_space == "w " * 1000 + "[cut]"
+
+
+def test_the_hard_bound_cuts_back_to_whitespace_and_drops_the_partial_run():
+    cut = daily._hard_cut("w " * 60000 + "x" * 50, 100000)
+    assert cut.endswith("[cut]") and len(cut) <= 100005 and "x" not in cut
+    assert daily._hard_cut("ab " * 10, 100000) == "ab " * 10
+
+
+def test_the_worst_100k_timing_figure(capsys):
+    worst = 0.0
+    for s in ("a" * 100000, "a-" * 50000, "token" * 20000, "a." * 50000, "a:" * 50000, "w " * 50000, "x" * 99000 + "token:", "Bearer " + "a" * 100000,
+              "https://" + "a" * 100000 + "@", "password=" + "a" * 100000, "a@" * 50000, "1" * 100000, "1 " * 50000):
+        t0 = time.perf_counter()
+        daily.scrub(s)
+        worst = max(worst, time.perf_counter() - t0)
+    with capsys.disabled():
+        print(f"\nworst 100k scrub: {worst * 1000:.1f} ms")
+    assert worst < 0.05
