@@ -25,6 +25,7 @@ apart from the backup file. It is read only from the environment variable `LYNX_
    `rotate` again changes nothing. Old values stay readable until rotated.
 7. **Retire an old key.** `python -m api.privacy retire <key id> --records <records>` drops the old key, and only when no value uses it and it is not
    the active key.
+   Run `retire` with the API stopped: a running API handle re-reads the key store when it changes, but a value it writes between the admin's check and the retire could still be lost.
 
 ## Drill (run before launch and after any change to this code)
 

@@ -38,6 +38,16 @@ def unregistered_personal_fields(models) -> list[str]:
     return sorted(bad)
 
 
+def unregistered_personal_columns(metadata) -> list[str]:
+    """`table.column` for every SQLAlchemy column whose name looks personal but is not in the register (R23-1b: the user store's tables are checked too)."""
+    bad = []
+    for table in metadata.tables.values():
+        for col in table.columns:
+            if _PERSONAL_HINT.search(col.name) and col.name not in PERSONAL_FIELDS and col.name != "email_idx":
+                bad.append(f"{table.name}.{col.name}")
+    return sorted(bad)
+
+
 def parse_register_doc(path: Path) -> dict[str, tuple[str, str]]:
     """The register table of PERSONAL_DATA.md: | `field` | purpose | retention |."""
     out = {}

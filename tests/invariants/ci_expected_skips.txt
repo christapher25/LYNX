@@ -9,3 +9,4 @@ tests/invariants/test_delivery_row_date.py::test_known_mismatched_real_file_is_d
 tests/invariants/test_delivery_row_date.py::test_real_archive_slice_containing_all_five_never_invents_their_filename_dates | raw delivery data not present
 tests/invariants/test_pitstore_invariants.py::test_real_block_files_truncation_invariance | Stage 10 feature files not present
 tests/invariants/test_R23_0a_dev_safety.py::test_compose_refuses_to_start_without_the_passwords_when_docker_is_there | MAY-SKIP: no docker CLI on this machine (GitHub's runners have it and run the test)
+tests/test_R23-1b_postgres.py::test_the_user_store_round_trips_on_postgres_in_a_temporary_schema | MAY-SKIP: needs LYNX_PG_INTEGRATION=1 and DATABASE_URL

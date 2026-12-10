@@ -158,6 +158,13 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     async def _unavailable(request: Request, exc: _Unavailable):
         return JSONResponse(status_code=503, content={"detail": exc.detail})
 
+    @app.exception_handler(Exception)
+    async def _server_error(request: Request, exc: Exception):
+        """DATA-8: a generic 500 body, with no stack trace and no personal value. The detail goes to the log; it is cleaned once R23-2 installs the scrubber
+        (until then nothing personal is handled by any route)."""
+        logger.opt(exception=exc).error("api {} {} -> 500 unhandled error", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": "internal error"}, headers={"Cache-Control": "no-store"})
+
     def require(tier: str):
         def dep(request: Request) -> Snapshot:
             table = load_token_hashes(tok_path())
