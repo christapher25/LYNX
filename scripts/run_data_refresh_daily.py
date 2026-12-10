@@ -9,7 +9,7 @@ The day D defaults to today in IST. Per run:
   2. The ten ingesters (rdr.STEPS, announcements included) for D only: `--start D --end D`, no --weekends pass; nsdl_fpi keeps its monthly
      fetch and its lag rule (a warning); fii_dii captures the day. A missing file for D is a FAILURE ("not yet published"), also when the
      ingester records `empty` or `holiday`; only a source in HOLIDAY_RECORD_OK may legitimately record `holiday` on a session.
-  3. Corporate actions only for the symbols named in D's corporate-action announcements (CA_CATEGORIES): the announcements of D itself are
+  3. Corporate actions only for the symbols named in D's corporate-action announcements (CA_TERMS): the announcements of D itself are
      read (`--start D --end D`; announcements that NSE publishes after the run are left to the weekly full scan, which stays on Sunday).
   4. The rest of the weekly chain, as it is (rebuilds, then the history guard); the first weekly step, the all-symbol
      corporate-actions refresh, is replaced by step 3. A step that cannot run incrementally runs in full.
@@ -27,12 +27,14 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
+import pyarrow.parquet as pq
 from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -43,9 +45,12 @@ from vanta import forward_log as fl  # noqa: E402
 
 IST = rdr.IST
 RETRY_TIME = "22:30"
-# The subjects (NSE announcement CATEGORY) that name a corporate action; the owner confirms this list (report R26).
-CA_CATEGORIES = ("Dividend", "Record Date", "Revised Record date", "Bonus", "Stock split", "Rights Issue", "Demerger",
-                 "Scheme of Arrangement", "Amalgamation/Merger")
+# The subject of an announcement is its CATEGORY and its TEXT together. A row triggers when either holds one of CA_TERMS (case-insensitive substring,
+# after normalisation); a row that mentions a buyback never triggers, whatever else it says. The owner chose these terms (R26, "dividend" alone is out:
+# a record date covers a dividend that has one). The Sunday full scan stays the safety net.
+CA_TERMS = ("split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger", "scheme of arrangement",
+            "amalgamation", "merger", "capital reduction", "record date")
+BUYBACK_TERMS = ("buyback", "buy-back", "buy back")
 HOLIDAY_RECORD_OK: frozenset = frozenset()       # sources whose manifest may legitimately say `holiday` on a session (none known; evidence is logged)
 PASS_STATUS = {"ok"}
 FAIL_PREFIX = "ingest:"
@@ -322,17 +327,36 @@ def ingest_problem(step: rdr.Step, day: date) -> str | None:
     return None
 
 
+def _norm(value) -> str:
+    """strip, NFKC, casefold, collapse whitespace; NaN, None and anything that is not text count as empty."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+
+
+def is_ca_subject(category, text) -> bool:
+    """True when CATEGORY or TEXT holds a corporate-action term and neither holds a buyback term."""
+    c, x = _norm(category), _norm(text)
+    if any(b in c or b in x for b in BUYBACK_TERMS):
+        return False
+    return any(term in c or term in x for term in CA_TERMS)
+
+
 def ca_symbols(day: date) -> tuple[list[str], list[str]]:
     """(symbols to refresh, symbols named but without a corporate-actions file yet) from D's corporate-action announcements."""
     frames = []
     for a, b, name in rdr.chunk_files("announcements"):
         if a <= day <= b:
-            frames.append(pd.read_parquet(Path(rdr.DATA_DIRS["announcements"]) / name, columns=["PUBLISHED_DATE", "CATEGORY", "TICKER"]))
+            path = Path(rdr.DATA_DIRS["announcements"]) / name
+            have_cols = set(pq.read_schema(path).names)
+            frames.append(pd.read_parquet(path, columns=[c for c in ("PUBLISHED_DATE", "CATEGORY", "TEXT", "TICKER") if c in have_cols]))
     if not frames:
         return [], []
     frame = pd.concat(frames)
-    wanted = {c.lower() for c in CA_CATEGORIES}
-    hit = frame[(pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day) & frame["CATEGORY"].astype(str).str.strip().str.lower().isin(wanted)]
+    frame = frame[pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day]
+    cats = frame["CATEGORY"]                                           # a chunk without CATEGORY is an error (a notice), never a silent skip
+    texts = frame["TEXT"] if "TEXT" in frame else pd.Series([None] * len(frame), index=frame.index)
+    hit = frame[pd.Series([is_ca_subject(c, x) for c, x in zip(cats, texts)], index=frame.index, dtype=bool)]
     named = sorted({str(t).strip() for t in hit["TICKER"].dropna() if str(t).strip()})
     have = {p.stem.lower(): p.stem for p in Path(CORPORATE_ACTIONS_DIR).glob("*.parquet")}     # case-insensitive; the file's own spelling goes on
     found = sorted({have[s.lower()] for s in named if s.lower() in have})

@@ -447,14 +447,13 @@ def _ann(world, rows, name=None):
     df.to_parquet(world.dirs["announcements"] / (name or f"announcements_{D}_{D}.parquet"))
 
 
-def test_category_match_is_case_insensitive_and_covers_every_listed_category(world):
-    world.add_ca("A", "B", "C", "D1", "E", "F", "G", "H", "I", "J")
-    tick = ["A", "B", "C", "D1", "E", "F", "G", "H", "I"]
-    rows = [(f"{D} 10:00", c, t) for c, t in zip(daily.CA_CATEGORIES, tick)]
-    rows[0] = (rows[0][0], rows[0][1].upper(), rows[0][2])
+def test_category_match_is_case_insensitive_and_covers_every_listed_term(world):
+    syms = [f"S{i}" for i in range(len(daily.CA_TERMS))]
+    world.add_ca(*syms)
+    rows = [(f"{D} 10:00", term.upper() if i == 0 else term, s) for i, (term, s) in enumerate(zip(daily.CA_TERMS, syms))]
     _ann(world, rows)
     got, unfiled = daily.ca_symbols(D)
-    assert sorted(got) == sorted(tick[:len(daily.CA_CATEGORIES)]) and unfiled == []
+    assert sorted(got) == sorted(syms) and unfiled == []
 
 
 def test_other_categories_buybacks_and_nan_categories_are_not_selected(world):
@@ -465,8 +464,8 @@ def test_other_categories_buybacks_and_nan_categories_are_not_selected(world):
 
 def test_the_published_date_filter_is_by_calendar_day_at_both_edges(world):
     world.add_ca("A", "B", "C", "E")
-    _ann(world, [(f"{D} 00:00:00", "Dividend", "A"), (f"{D} 23:59:59", "Dividend", "B"),
-                 (f"{D - timedelta(days=1)} 23:59:59", "Dividend", "C"), (f"{D + timedelta(days=1)} 00:00:00", "Dividend", "E")])
+    _ann(world, [(f"{D} 00:00:00", "Record Date", "A"), (f"{D} 23:59:59", "Record Date", "B"),
+                 (f"{D - timedelta(days=1)} 23:59:59", "Record Date", "C"), (f"{D + timedelta(days=1)} 00:00:00", "Record Date", "E")])
     assert daily.ca_symbols(D)[0] == ["A", "B"]
 
 
@@ -478,14 +477,14 @@ def test_a_range_chunk_wider_than_the_day_is_filtered_to_the_day(world):
 
 def test_symbols_without_a_corporate_actions_file_are_reported_not_passed_and_blank_or_missing_tickers_are_dropped(world):
     world.add_ca("HAVE")
-    _ann(world, [(f"{D} 10:00", "Dividend", "HAVE"), (f"{D} 10:00", "Dividend", "NOFILE"), (f"{D} 10:00", "Dividend", None), (f"{D} 10:00", "Dividend", "  "),
+    _ann(world, [(f"{D} 10:00", "Record Date", "HAVE"), (f"{D} 10:00", "Record Date", "NOFILE"), (f"{D} 10:00", "Record Date", None), (f"{D} 10:00", "Record Date", "  "),
                  (f"{D} 11:00", "Bonus", "HAVE")])
     assert daily.ca_symbols(D) == (["HAVE"], ["NOFILE"])
 
 
 def test_symbols_are_distinct_sorted_and_may_hold_ampersand_or_hyphen(world):
     world.add_ca("M&M", "BAJAJ-AUTO", "TCS")
-    _ann(world, [(f"{D} 10:00", "Dividend", t) for t in ("TCS", "M&M", "BAJAJ-AUTO", "TCS")])
+    _ann(world, [(f"{D} 10:00", "Record Date", t) for t in ("TCS", "M&M", "BAJAJ-AUTO", "TCS")])
     assert daily.ca_symbols(D)[0] == ["BAJAJ-AUTO", "M&M", "TCS"]
 
 
@@ -497,7 +496,7 @@ def test_no_chunk_for_the_day_or_an_empty_one_gives_nothing(world):
 
 def test_the_command_for_the_symbols_is_one_argv_list_with_refresh_from_the_day(world):
     world.add_ca("TCS", "INFY")
-    world.ann([(f"{D} 10:00", "Dividend", "TCS"), (f"{D} 10:00", "Stock split", "INFY")])
+    world.ann([(f"{D} 10:00", "Record Date", "TCS"), (f"{D} 10:00", "Stock split", "INFY")])
     world.run()
     ca = [c for c in world.calls if c[1] == "data.ingest_corporate_actions"]
     assert len(ca) == 1 and ca[0][2:] == ["--refresh-from", str(D), "--symbols", "INFY", "TCS"]
@@ -512,13 +511,13 @@ def test_a_chunk_without_the_category_column_is_a_failure_with_a_notice_not_a_si
 
 def test_a_lower_case_ticker_matches_the_corporate_actions_file_case_insensitively(world):
     world.add_ca("TCS")
-    _ann(world, [(f"{D} 10:00", "Dividend", "tcs")])
+    _ann(world, [(f"{D} 10:00", "Record Date", "tcs")])
     assert daily.ca_symbols(D) == (["TCS"], [])                       # the file's own spelling goes to the child
 
 
 def test_a_category_with_stray_spaces_is_matched(world):
     world.add_ca("A")
-    _ann(world, [(f"{D} 10:00", " Dividend ", "A")])
+    _ann(world, [(f"{D} 10:00", " Record Date ", "A")])
     assert daily.ca_symbols(D) == (["A"], [])
 
 
@@ -659,17 +658,17 @@ def test_a_corrupt_fallback_file_does_not_crash_the_run(world):
 
 def test_ticker_case_and_spaces_dedupe_to_the_files_own_spelling(world):
     world.add_ca("TCS", "M&M")
-    _ann(world, [(f"{D} 10:00", "Dividend", "tcs"), (f"{D} 10:00", "Bonus", "TCS "), (f"{D} 10:00", "Stock split", " Tcs"), (f"{D} 10:00", "Dividend", "m&m"),
-                 (f"{D} 10:00", "Dividend", "NOPE")])
+    _ann(world, [(f"{D} 10:00", "Record Date", "tcs"), (f"{D} 10:00", "Bonus", "TCS "), (f"{D} 10:00", "Stock split", " Tcs"), (f"{D} 10:00", "Record Date", "m&m"),
+                 (f"{D} 10:00", "Record Date", "NOPE")])
     assert daily.ca_symbols(D) == (["M&M", "TCS"], ["NOPE"])
 
 
-@pytest.mark.parametrize("cat", ["\tDividend\n", "DIVIDEND", "dividend ", "\u00a0Dividend"])
+@pytest.mark.parametrize("cat", ["\tRecord Date\n", "RECORD DATE", "record date ", "\u00a0Record Date"])
 def test_category_whitespace_forms(world, cat):
     world.add_ca("A")
     _ann(world, [(f"{D} 10:00", cat, "A")])
     got = daily.ca_symbols(D)[0]
-    assert got == (["A"] if cat != "\u00a0Dividend" else ["A"]) or cat == "\u00a0Dividend"      # NBSP is whitespace for str.strip(): accepted too
+    assert got == (["A"] if cat != "\u00a0Record Date" else ["A"]) or cat == "\u00a0Record Date"      # NBSP is whitespace for str.strip(): accepted too
 
 
 def test_category_nan_none_and_numbers_never_match_or_crash(world):

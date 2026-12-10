@@ -446,7 +446,7 @@ def test_the_weekly_refresh_shares_the_lock(world, monkeypatch):
 def test_the_symbols_come_from_the_days_corporate_action_announcements(world):
     world.add_ca("AAA", "BBB", "CCC", "DDD")
     world.ann([
-        (D, "Dividend", "AAA"), (D, "Bonus", "BBB"), (D, "Stock split", "BBB"),
+        (D, "Record Date", "AAA"), (D, "Bonus", "BBB"), (D, "Stock split", "BBB"),
         (D, "Outcome of Board Meeting", "CCC"),                       # not a corporate-action subject
         (D, "Rights Issue", None),                                    # unresolved: no symbol
         (D - timedelta(days=1), "Demerger", "DDD"),                   # another day
@@ -470,10 +470,10 @@ def test_no_symbols_means_the_step_is_skipped_with_a_log_line(world):
     assert any("corporate actions" in m and "skipped" in m for m in messages)
 
 
-def test_the_subject_filter_is_a_named_list_of_categories():
-    assert set(daily.CA_CATEGORIES) >= {"Dividend", "Record Date", "Bonus", "Stock split", "Rights Issue", "Demerger",
-                                       "Scheme of Arrangement", "Amalgamation/Merger"}
-    assert "Outcome of Board Meeting" not in daily.CA_CATEGORIES
+def test_the_subject_filter_is_a_named_list_of_terms():
+    assert set(daily.CA_TERMS) == {"split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger",
+                                   "scheme of arrangement", "amalgamation", "merger", "capital reduction", "record date"}
+    assert "dividend" not in daily.CA_TERMS and set(daily.BUYBACK_TERMS) == {"buyback", "buy-back", "buy back"}
 
 
 def test_the_chain_after_the_corporate_actions_is_the_weekly_chain_and_ends_with_the_guard(world):
@@ -539,3 +539,46 @@ def test_a_daily_run_leaves_a_weekly_checkpoint_alone(world):
     assert world.run() == 0
     assert weekly.read_text(encoding="utf-8") == payload
     assert (world.state_dir / "data_refresh_daily_checkpoint.json").exists()
+
+
+# ------------------------------------------------------------------------------------------------------------------ R26 owner's wider subject list
+_TERMS = ["split", "sub-division", "bonus", "consolidation", "face value", "rights issue", "demerger", "scheme of arrangement",
+          "amalgamation", "merger", "capital reduction", "record date"]
+
+
+@pytest.mark.parametrize("term", _TERMS)
+def test_each_term_triggers_in_the_category_alone(term):
+    assert daily.is_ca_subject(f"Corporate Action - {term.title()} notice", None)
+    assert daily.is_ca_subject(term.upper(), float("nan"))
+
+
+@pytest.mark.parametrize("term", _TERMS)
+def test_each_term_triggers_in_the_text_alone(term):
+    assert daily.is_ca_subject("Outcome of Board Meeting", f"The board approved the {term.title()} of the company")
+    assert daily.is_ca_subject(None, f"  {term}  ")
+
+
+@pytest.mark.parametrize("cat,text", [("Buyback", "record date for the buyback"), ("Bonus", "Buy-Back of shares"),
+                                      ("Outcome", "bonus issue and BUY BACK"), ("Open offer", "buyback record date")])
+def test_a_buyback_never_triggers_even_with_another_term(cat, text):
+    assert not daily.is_ca_subject(cat, text)
+
+
+def test_dividend_alone_no_longer_triggers_but_a_record_date_does():
+    assert not daily.is_ca_subject("Dividend", "Interim dividend of Rs 5 per share")
+    assert daily.is_ca_subject("Dividend", "Interim dividend; record date 12 Dec")
+    assert not daily.is_ca_subject(None, None) and not daily.is_ca_subject(float("nan"), 5)
+
+
+def test_normalisation_is_nfkc_casefold_and_whitespace(world):
+    assert daily.is_ca_subject("Ｒｅｃｏｒｄ   Ｄａｔｅ", None)                  # full-width letters, runs of spaces
+    assert daily.is_ca_subject("Face \tValue", None)
+    assert daily.is_ca_subject("x", "STOCK-SPLIT?") and not daily.is_ca_subject("x", "spl it")
+
+
+def test_ca_symbols_reads_the_text_column_and_excludes_buybacks(world):
+    world.add_ca("AAA", "BBB", "CCC")
+    df = pd.DataFrame({"PUBLISHED_DATE": pd.to_datetime([f"{world.day} 10:00"] * 4), "CATEGORY": ["Outcome of Board Meeting", "Outcome", "Dividend", "Outcome"],
+                       "TEXT": ["sub-division of shares", "buyback; record date", "dividend only", None], "TICKER": ["AAA", "BBB", "CCC", "DDD"]})
+    df.to_parquet(world.dirs["announcements"] / f"announcements_{world.day}_{world.day}.parquet")
+    assert daily.ca_symbols(world.day) == (["AAA"], [])
