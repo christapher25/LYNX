@@ -33,6 +33,7 @@ credentials.json
 !/data/raw/DATA_NOTES.md
 /data/processed/
 /data/constituents/
+/data/labeling/
 
 # --- logs and per-run evidence --------------------------------------------------------------------
 /logs/
