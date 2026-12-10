@@ -117,10 +117,10 @@ def _run(tmp_path, monkeypatch, view_on=True):
 
 def test_decide_gets_past_the_price_guard_with_the_disk_end_months_after_the_weeks(tmp_path, monkeypatch, real):
     code, h, text = _run(tmp_path, monkeypatch)
-    assert "prices after T" not in text                                                     # the live guard did not fire
+    assert "prices after T are on disk" not in text.split("## What the rehearsal does not test")[0]      # the live guard did not fire
     assert "decide 2026-09-04" in text and h.calls[:4] == ["fit-models", "calibrate", "mature-calibration", "go-live"]
     first = text.split("### decide 2026-09-04", 1)[1].split("###", 1)[0]
-    assert "no models for 2026" in first or "exit" in text                                    # it reached the checks that come after the guard
+    assert "no models for 2026" in first                                                       # it reached the checks that come after the guard
 
 
 def test_without_the_view_decide_is_refused_exactly_as_in_the_real_run(tmp_path, monkeypatch, real):
