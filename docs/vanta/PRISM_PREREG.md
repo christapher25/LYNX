@@ -1,0 +1,216 @@
+# PRISM pretraining: pre-registration (R27-P0)
+
+Status: **PROPOSED, awaiting the owner's approval.** Nothing has been built, trained or downloaded. Once approved and committed, nothing below may change except by an amendment under section 7.
+
+Authority: the owner's order of 2026-12-10 (brief `R27-P0`). "v6 Lnnn" means line nnn of `docs/LYNX-v6-Final-Architecture-and-Setup-Documentation.txt`. "owner" means the owner's frozen list. "fixed here" means v6 and the owner leave it open, so this document sets it once, with a reason and with no search.
+
+Boundaries (owner): nothing in PRISM touches the `vanta/` results, the M1-M4 reports, `docs/vanta/FORWARD_PREREG.md` or the forward log. CLAUDE.md "Forbidden" applies: no pretraining across a fold boundary, a cutoff for every fold's encoder (N14), no architecture search, no LLM in the decision path.
+
+## 0. Points the owner must decide before P1
+
+Each has a proposed value in the text. Approval of this document approves them.
+
+| # | Point | Proposed | Section |
+|---|---|---|---|
+| D1 | The encoder used by the 2027 fold: cut off before 2027, or before 2026 | before 2026, so the 2026 calibration weeks are unseen | 3 |
+| D2 | NSE symbols with no adjusted-price file (2,390 of 5,522) | left out of the corpus | 2 |
+| D3 | Which "about 40" index series | a fixed list of 37 | 2 |
+| D4 | The A18 "material loss" threshold, which v6 does not give | loss worse by more than 2%, or rank IC lower by more than 0.005 | 4 |
+| D5 | PRISM's own forward log (the B1 log may not be touched) | a separate log, approved separately | 4 |
+| D6 | The US data's source and terms (Yahoo through `yfinance`, mixed adjustment) | use it, unlabelled, local only | 2 |
+
+## 1. Design
+
+### 1.1 Frozen by the owner (v6 agrees)
+
+| Item | Value | Source |
+|---|---|---|
+| Model | patch transformer: 6 layers, d_model 256, 8 heads | owner; v6 L825-827 ("about 5 million parameters") |
+| Patch | 5 trading days | owner; v6 L804-806 |
+| Mask | 40% of patches, chosen at random | owner; v6 L805-806 |
+| Loss | mean squared error on masked patches only | owner; v6 L806-808 |
+| Windows | 250 days, stride 5 | owner; v6 L820 |
+| Split | per fold, by time, with an embargo | owner; v6 L833-839 |
+| Warm start (WFP) | fold k continues from fold k-1's checkpoint, with a 20% replay of older sequences | owner; v6 L841-861 |
+| Lineage test | N14 | owner; v6 L863-865, L1664-1668 |
+
+### 1.2 Fixed here
+
+| Item | Value | Reason |
+|---|---|---|
+| Input per day | 5 values: log(open/prev close), log(high/prev close), log(low/prev close), log(close/prev close), log(1+volume); plus 1 volume-missing flag | v6 L810-812 names price and volume coupling; returns do not depend on the price scale |
+| Missing volume | volume that is missing or 0 sets the flag; the volume entry is held at 0 only where the flag is 1, and is left out of the loss | CLAUDE.md forbids unmarked zero-fill |
+| Delivery, F&O, flows | not used in pretraining | the US series have none |
+| Normalisation | per window, each of the 5 values minus its window mean, divided by its window standard deviation (floor 1e-6), then clipped to [-5, 5] | uses only the window itself, so it cannot see past the window's end; the clip limits bad ticks |
+| Window | 250 rows of the 6 values (251 closes) = 50 patches of 5 | owner's 250 and 5 |
+| Gap rule | a series is split where two rows are more than 30 calendar days apart | a window should not join two unrelated periods |
+| Stride anchor | window ends every 5 rows from the start of each series | owner's stride 5; deterministic |
+| Patch embedding | linear, 30 values to 256 | standard for a patch transformer |
+| Positional encoding | learned, 50 positions | fixed window length |
+| Mask handling | a masked patch's embedding is replaced by one learned mask token; the encoder sees all 50 positions | simplest form; no separate decoder |
+| Masked patches | exactly 20 of 50 per window, drawn again at every step | 40% |
+| Blocks | pre-norm, GELU, feed-forward width 1024, dropout 0.1 | 4 x d_model gives about 4.77 million parameters, matching v6's "about 5 million" |
+| Output head | linear, 256 to 30; used for pretraining only | |
+| Optimiser | AdamW, betas (0.9, 0.95), weight decay 0.05, gradient clip 1.0 | common for masked reconstruction |
+| Learning rate | first fold: peak 3e-4; later folds: peak 1e-4; linear warm-up over 5% of the steps, then cosine to 0 | a warm start continues and does not restart |
+| Optimiser state | reset at each fold; only model weights carry over | one rule that needs no stored optimiser |
+| Batch size | 512 windows | fits the memory budget in section 5 |
+| Epochs | first fold 10; later folds 5 over (new windows + replay) | v6 L861 sets the step budget "at Stage 21 from the loss curve". The frozen value is a fixed epoch count, so that no budget is chosen after seeing a curve |
+| Replay | 20% of the windows eligible at the previous cutoff, drawn uniformly without replacement, once per fold | owner; v6 L858-860 |
+| Precision | fp16 mixed precision | owner's brief; 4 GB card |
+| Seed | one encoder seed (0) per fold; it drives initialisation, replay, masking and order | budget; downstream seed counts are not set here |
+| Early stopping | none; the last epoch is the checkpoint | no validation-based choice inside pretraining |
+
+Where v6 and the owner differ:
+
+- **Hardware.** v6 L777 and L328 place pretraining on a cloud T4. The owner's plan, **frozen here**, is the local RTX 3050 Ti.
+- **Later-fold budget.** v6 L861: fixed at Stage 21 from the loss curve. **Frozen here:** 5 epochs.
+
+## 2. Corpus on disk (read-only counts, 2026-12-10)
+
+A "window" is 250 daily rows with a prior close, stride 5. Counts are before any fold cutoff.
+
+| Corpus | Path | Series | Rows | Date span | Windows |
+|---|---|---|---|---|---|
+| NSE adjusted | `config.ADJUSTED_PRICES_DIR` (`data/processed/adjusted/*.parquet`) | 3,132 (2,989 with 250 rows or more) | 7,941,176 | 1994-11-03 to 2026-12-07 | 1,436,643 |
+| US (SignalForge) | `SIGNALFORGE_OHLCV_DIR` (P1 adds it to `config.py` from `.env`) | 803 (802 with 250 or more) | 3,909,283 | 2004-01-02 to 2026-05-29 | 742,200 |
+| NSE indices (the 37 below) | `data/raw/indices/*.parquet` | 37 | 103,315 | 2012-02-21 to 2026-12-09 | 16,673 before the last cutoff (section 3) |
+
+The NSE and US window counts in this table ignore the gap rule and the prior-close row, so P1's counts will be slightly lower.
+
+### NSE
+
+- Columns used: `DATE`, `ADJ_OPEN`, `ADJ_HIGH`, `ADJ_LOW`, `ADJ_CLOSE`, `ADJ_VOLUME`. Series `EQ` only (that is what the files hold). The previous close is the previous row's `ADJ_CLOSE`.
+- A later split multiplies a whole earlier window by one factor. Log returns and the per-window normalisation remove it, so later corporate actions do not leak into a window.
+- Raw bhavcopy (7,982 daily files, 1994-11-03 to 2026-12-09) holds 5,522 `EQ` symbols and 10,171,333 rows. **2,390 of them have no adjusted file** (2,226,299 rows, 348,805 windows): Stage 4 writes a file only for symbols with a corporate-action file. Their actions are unknown to us, so an unadjusted split could sit inside a window. **Proposed (D2): leave them out.**
+- v6 L815 expects "about 1,500 tickers"; the disk holds more.
+
+### US (SignalForge) at `C:\Users\chris\PycharmProjects\SFP\data\raw\ohlcv\` (read only, never written)
+
+- Columns: `date, open, high, low, close, volume, adj_close, ticker`; the same set in all 803 files.
+- No duplicate dates, no gap over 10 days, no missing or non-positive open, high, low or close. 4,563 rows have zero volume (treated as missing). 105 daily close moves exceed 50% (kept; the clip in 1.2 limits them).
+- 560 series start in 2004; 590 start by 2006.
+- **Adjustment: not uniform.** `adj_close` is empty in 3,904,464 of 3,909,283 rows; it is filled only in the last days (every file is empty up to 2026-05-19 or 05-20). The fetcher (`SFP\pipeline\fetch_ohlcv.py`) calls Yahoo through `yfinance` with `auto_adjust=False`. The level of old `close` values (AAPL 0.319 on 2004-01-02) shows they are split-adjusted, and suggests dividend adjustment too; this is an inference, not verified. P1 uses `open, high, low, close` and ignores `adj_close`. Returns inside a window are unaffected by a constant scale; an unadjusted break would show as one large move.
+- **Provenance and terms:** Yahoo Finance data, collected by the owner's SignalForge project. Yahoo's terms limit use to personal use and no redistribution (from general knowledge; not checked online). The data is used unlabelled (v6 L576), stays on this machine and is never committed or copied into LYNX.
+- The tickers come from a 2026 constituent list, so the set has survivor bias. For unlabelled pretraining this is accepted and recorded.
+- v6 L576 says "about 800 tickers, 20 years": 803 tickers and 22 years on disk.
+
+### Index series (D3)
+
+v6 L815 says "about 40 index series". The folder holds 231 names. Rule used once, now frozen as this list: names with at least 2,700 sessions on 2026-12-10, without India VIX, bond, rate, total-return, price-return, inverse, leverage, futures, arbitrage, dividend-point and USD series.
+
+Nifty 50, Nifty 100, Nifty 200, Nifty 500, Nifty Next 50, Nifty Midcap 50, Nifty Midcap Liquid 15, Nifty Alpha 50, Nifty High Beta 50, Nifty Low Volatility 50, Nifty100 Equal Weight, Nifty100 Liquid 15, Nifty50 Value 20, Nifty Dividend Opportunities 50, Nifty Growth Sectors 15, Nifty Shariah 25, Nifty50 Shariah, Nifty500 Shariah, Nifty Auto, Nifty Bank, Nifty CPSE, Nifty Commodities, Nifty Energy, Nifty FMCG, Nifty Financial Services, Nifty IT, Nifty India Consumption, Nifty Infrastructure, Nifty MNC, Nifty Media, Nifty Metal, Nifty PSE, Nifty PSU Bank, Nifty Pharma, Nifty Private Bank, Nifty Realty, Nifty Services Sector.
+
+The list was chosen by present-day history length. This affects only which unlabelled series are used.
+
+### Commands run
+
+Run from the worktree with the main venv python and `-I`. All open files for reading only.
+
+```
+# series, rows, span, windows
+pq.read_table(f, columns=["DATE"])            for f in data/processed/adjusted/*.parquet
+pq.read_table(f, columns=["SYMBOL","SERIES"]) for f in data/raw/bhavcopy/*.parquet   # SERIES == "EQ"
+pd.read_csv(f)                                for f in SFP/data/raw/ohlcv/*.csv
+pd.read_parquet(f, columns=["INDEX_NAME","DATE","CLOSE","VOLUME"]) for f in data/raw/indices/*.parquet
+windows(n) = 0 if n < 250 else (n - 250)//5 + 1                        # the first table
+cutoff(Y)  = sessions[sessions.searchsorted(Y-01-01) - 60]             # sessions = bhavcopy file dates
+eligible   = sum over series of (sorted_dates[250::5] < cutoff(Y))     # section 3
+index list = names with >= 2700 rows not matching VIX|G-?sec|Rate|\bTR\b|\bPR\b|Inverse|Leverage|Futures|Arbitrage|Dividend Points|USD
+```
+
+## 3. Folds and leakage rules
+
+**Folds** are M4's (rolling: 4 years train, 1 validate, 1 test): test years 2015 to 2025. 2016 to 2025 are judged; 2015 is scored because it supplies the first calibration window. Then the 2027 fold that the forward period needs.
+
+**Cutoff.** For test year Y, the cutoff is the NSE session 60 sessions before the first session of Y (60 is the longest label horizon; v6 L1234-1236). A window is eligible only if its **last** date is strictly before the cutoff. US and index windows use the same calendar date.
+
+The counts below do not apply the gap rule, so P1's will be slightly lower.
+
+| Test year | Cutoff | NSE | US | Index | Eligible windows | New since previous |
+|---|---|---|---|---|---|---|
+| 2015 | 2014-09-29 | 639,196 | 300,347 | 160 | 939,703 | all (from scratch) |
+| 2016 | 2015-10-05 | 696,625 | 335,563 | 256 | 1,032,444 | 92,741 |
+| 2017 | 2016-10-05 | 754,610 | 371,255 | 354 | 1,126,219 | 93,775 |
+| 2018 | 2017-10-05 | 813,739 | 407,148 | 1,987 | 1,222,874 | 96,655 |
+| 2019 | 2018-10-03 | 872,223 | 443,681 | 3,800 | 1,319,704 | 96,830 |
+| 2020 | 2019-10-03 | 932,752 | 480,678 | 5,613 | 1,419,043 | 99,339 |
+| 2021 | 2020-10-07 | 993,448 | 518,919 | 7,497 | 1,519,864 | 100,821 |
+| 2022 | 2021-10-06 | 1,054,278 | 557,726 | 9,313 | 1,621,317 | 101,453 |
+| 2023 | 2022-10-06 | 1,119,883 | 596,691 | 11,161 | 1,727,735 | 106,418 |
+| 2024 | 2023-10-04 | 1,189,670 | 636,059 | 12,976 | 1,838,705 | 110,970 |
+| 2025 | 2024-10-04 | 1,259,434 | 675,825 | 14,824 | 1,950,083 | 111,378 |
+| 2026 cutoff (used for 2027) | 2025-10-06 | 1,335,748 | 715,813 | 16,673 | 2,068,234 | 118,151 |
+
+**The 2027 fold (D1).** The forward log's gate calibrates 2027 on scores for 2026 weeks made by the same models (`FORWARD_PREREG` section 3). An encoder pretrained on 2026 prices would have seen those weeks, so its calibration scores would not be comparable with live ones. **Proposed:** the 2027 fold uses the checkpoint with the 2026 cutoff (2025-10-06). That satisfies N14 for 2027 as well. No 2027 checkpoint is trained.
+
+**Replay** is drawn only from windows eligible at the previous cutoff, so it is older than the current cutoff by construction.
+
+**N14.** Every ancestor of a fold's encoder checkpoint has a data cutoff no later than that checkpoint's cutoff, and that cutoff is at or before the fold's test start minus the embargo. A checkpoint whose lineage contains a later cutoff is rejected (v6 L1664-1668, L1555-1560).
+
+**Lineage record.** Beside each checkpoint, a manifest holds: fold, cutoff date, SHA-256 of the weights file, SHA-256 of the parent's manifest (none for the first), a hash of the input file list with sizes and content hashes, the eligible window count, the maximum window end date actually fed to the model, code commit, config hash and seed. A verifier walks the chain to the root, rechecks every hash and every date, and refuses on any failure. v6 L863-865 records the lineage in MLflow; the same fields are logged there when MLflow is available, and the manifest chain is the record that N14 tests. No new dependency is added without the owner.
+
+## 4. Evaluation
+
+**What this pre-registration covers:** the encoder. The supervised head and anything else between the encoder and the gate (v6 L1056 onward) are **not** fixed here; they need their own committed amendment before any run that reads a label.
+
+**The bar is B1 as in M4** (v6 L1329-1333): the same candidates, labels, costs, impact floor, folds, arms (a), (b), (c) and ungated top 10; h = 20 and h = 60 judged, h = 5 reported; q = 0.30, tau = 26 weeks, ESS floor 200, cap 10, 52-week window; five runs; and the same five criteria as `M4_PREREG.md` section 4 (as `FORWARD_PREREG.md` section 6 applies them).
+
+**Historical folds** (2016-2025) are run and reported under the heading **"heavily reused period, not confirmatory"**.
+
+**The forward log is the deciding test (owner).** The existing log holds B1 only and may not be touched. **Proposed (D5):** PRISM gets its own log, in its own folder, under the same rules (decision deadline, hash chain, one judgement after 52 matured weeks, no interim results), compared with the B1 log over the same weeks. Building and starting it needs its own plan and the owner's approval. If it starts later than B1's log, only the shared weeks are compared.
+
+**Named ablations (v6 L1395-1400):**
+
+- **A17:** gate calibration on all scored candidates (FCC) against published names only. Reported; FCC stays either way.
+- **A18:** warm-started against from-scratch pretraining on three folds. Frozen folds: 2017, 2021, 2025. Compared on held-out reconstruction loss (windows ending in the test year, loss counted only on masked patches inside the test year; no training) and on downstream rank IC. **Proposed threshold (D4):** a material loss is a mean held-out loss more than 2% worse, or a mean rank IC lower by more than 0.005. Then v6 L875-880 applies: from-scratch training on the headline folds only, reported with the reduced fold count. These test-year data are reused history.
+
+**Also required by v6:** A14 (remove pretraining; tested against B1, L1386).
+
+**What kills PRISM** (any one):
+
+1. **Pretraining learns nothing:** on any A18 fold the held-out masked loss is not below both (a) predicting 0 (the window mean) and (b) repeating the last unmasked patch.
+2. **Historical futility:** at both h = 20 and h = 60, PRISM's seed-mean net return per published signal is below B1's in arm (a) **and** its seed-mean FDR is above 0.35. Historical folds can kill; they can never confirm.
+3. **Forward:** at both judged horizons, the PRISM log fails the five criteria, or its net return per published signal is not above B1's over the same weeks.
+4. **N14 or any invariant fails** and cannot be fixed without changing a frozen value: the run is void.
+
+A kill is reported as a result. No value in this document is retuned after any of them.
+
+## 5. GPU and time budget: RTX 3050 Ti Laptop, 4 GB
+
+Checked: `nvidia-smi` shows 4,096 MiB (driver 617.42); `torch` 2.14.0+cu126 reports CUDA available. Everything below is an **estimate** that P2's smoke run will measure.
+
+- **Parameters:** about 4.74 M in the 6 blocks (attention 0.26 M and feed-forward 0.53 M per block) plus about 0.03 M for embedding, positions, mask token and head: **about 4.8 M**.
+- **GPU memory at batch 512, fp16:** about 2.4 MB of activations per window, so about 1.2 GB; weights, gradients and AdamW state about 0.1 GB; CUDA context and fragmentation about 0.8 GB. **About 2.1 GB**, under the 3.2 GB limit.
+- **Work per window:** about 0.49 GFLOP forward, about 1.5 GFLOP with the backward pass.
+- **Speed:** at an assumed 1.5 TFLOP/s sustained, about **1,000 windows/s**; a laptop that throttles may give 400/s.
+
+| Work | Windows processed | At 1,000/s | At 400/s |
+|---|---|---|---|
+| First fold (2015), 10 epochs | 9.4 M (about 16 min per epoch at 1,000/s) | 2.6 h | 6.5 h |
+| One later fold, 5 epochs over 0.28-0.51 M windows | 1.4-2.5 M | 23-42 min | 1-1.8 h |
+| All 11 later folds | 21.4 M | 6.0 h | 15 h |
+| A18 from-scratch (2017, 2021, 2025), 10 epochs | 46 M | 13 h | 32 h |
+| **Total** | **about 77 M** | **about 22 h** | **about 53 h** |
+
+**When it may run:** only when `run_job.py status data_refresh` and `status data_refresh_daily` show no running data job, never from 20:30 to 23:00, and never while another data job holds RAM. Long runs follow the project's job rules (the main checkout, LEAD). A checkpoint is written every epoch so a run can stop before the window and resume. If the smoke run shows under 3.2 GB cannot hold batch 512, the batch size is the one value that may be lowered (to 256 or 128, with the same number of epochs), by an amendment.
+
+## 6. Data pipeline outline for P1
+
+- One array per series, `float16`, shape (rows, 6), holding the raw (not yet normalised) daily values, with a parallel date array. About 12 M rows x 6 x 2 bytes is about 150 MB.
+- Lazy windowing: an index of (series, start row) pairs; each window is cut and normalised in `float32` when its batch is built. Windows are never all materialised.
+- The fold split is applied to the index: a pair is included only if the window's last date is before the cutoff.
+- Reads only. Output goes to a new PRISM folder under `config.py`; the US folder comes from `.env` as `SIGNALFORGE_OHLCV_DIR` and is never hard-coded.
+- Tests P1 writes first, each shown to fail on a deliberately broken version:
+  - a window whose last date is on or after the cutoff is refused (US and NSE);
+  - a chain with an ancestor cutoff later than a descendant's, or than the fold's, is rejected (N14);
+  - a changed weights file or manifest breaks the chain;
+  - normalisation of a window does not change when rows after it change, or when the whole price history is multiplied by a constant;
+  - missing volume is flagged and left out of the loss;
+  - replay contains no window newer than the previous cutoff.
+
+## 7. Not pre-registered, and how things change
+
+Not fixed here: the supervised head and its training; the graph network (R-GAT) and its edges; knowledge-graph, news and delivery inputs; ablations A4 to A8; the PRISM forward log; inference scheduling.
+
+Any change to a frozen value, and any item above before it is used, needs a numbered amendment section appended here, with the reason and the effect on earlier results, approved by the owner and committed **before** use, as `FORWARD_PREREG.md` section 9 does. A value is never changed after the result it affects has been seen.
