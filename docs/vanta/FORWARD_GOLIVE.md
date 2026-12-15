@@ -1,6 +1,6 @@
 # Forward log go-live checklist: first entry Monday 4 January 2027
 
-Status: LEAD's working checklist, written 2026-12-15. It changes nothing in `FORWARD_PREREG.md`, which governs. Every command below goes
+Status: **APPROVED by the owner on 2026-12-15**, with risk flag 1's fix approved (AF.6: FORWARD_PREREG §9 amendment 2; build task R24-6, target merged by 24 Dec). The fix stays blocked if the 2027 holiday list is not verified by Mon 28 Dec. Every command goes through `scripts/run_job.py` with an entry in `scripts/jobs.json`, which the owner commits. Signals only.
 through `scripts/run_job.py` with an entry in `scripts/jobs.json`, which the owner commits. Signals only: nothing here places a trade.
 
 ## 0. What the code requires (read from `scripts/run_forward_log.py` and `vanta/forward_log.py` at 8663f5e)
@@ -19,7 +19,8 @@ through `scripts/run_job.py` with an entry in `scripts/jobs.json`, which the own
   - `decide` refuses any T < D. For T = 2027-01-01, D must be 2027-01-01 or earlier, **so go-live must be recorded on or before Friday 1 January (IST)**.
   - FORWARD_PREREG section 4 orders the go **after** the models and the calibration file are in place.
 
-### >>> RISK FLAG 1 (HIGH): as built, 4 January leaves about three hours on New Year's Day evening
+### >>> RISK FLAG 1: RESOLVED BY THE OWNER'S AF.6 APPROVAL (2026-12-15), subject to R24-6 merging and the list being verified by 28 Dec
+### (original text) as built, 4 January leaves about three hours on New Year's Day evening
 The 2027 models can exist only after about 21:00 IST on Friday 1 Jan. The calibration takes about 2.2 h after that. The owner's go and `go-live --date 2027-01-01` must then land before 23:59 IST the same day.
 - Any slip (late bhavcopy, a refresh retry at 22:30, a failed step, the owner unavailable that evening) pushes the first entry to **Monday 11 January** (T = 2027-01-08).
 - **Proposed fix (needs the owner, as a pre-go-live amendment under FORWARD_PREREG section 9):**
@@ -35,7 +36,8 @@ Everything above needs `docs/vanta/nse_holidays_2027.json` filled and verified: 
 - NSE published the 2026 list on **12 December 2025** (NSE/CMTR/71775). As of 2026-12-10 the 2027 circular was not out (decision log).
 - **If it is not published by Monday 28 December, 4 January is not achievable**, and LEAD tells the owner that day.
 
-### >>> RISK FLAG 2b (HIGH, found 2026-12-15): NSE's website and API moved to www.nseindia.in
+### >>> RISK FLAG 2b: host approved (OWNER AE, 2026-12-15: exactly www.nseindia.in, certificate organisation check, warm-up on that host; in R26d). Holiday API checked on it 2026-12-15: 2026 dates only (20), so the 2027 list is NOT yet published.
+### (original text) NSE's website and API moved to www.nseindia.in
 `www.nseindia.com` (homepage and API) now answers 301 to `www.nseindia.in`.
 - The holiday API, announcements, FII/DII and the corporate-actions scan all call www.nseindia.com.
 - Under the owner's rule (only nseindia.com unless approved), they stop until the owner answers OWNER item AE.

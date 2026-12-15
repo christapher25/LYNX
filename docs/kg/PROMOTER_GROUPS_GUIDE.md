@@ -1,6 +1,6 @@
 # Promoter groups: how to fill and verify `PROMOTER_GROUPS_TEMPLATE.csv`
 
-Status: PROPOSED with `KG_DESIGN.md` (2026-12-15). It feeds the `same_promoter_group` edge. v6 §8.2 expects about 35 groups and about 150 listed companies (Tata, Reliance, Adani, Birla, Bajaj, JSW, Vedanta and others).
+Status: APPROVED with `KG_DESIGN.md` (owner, 2026-12-15). It feeds the `same_promoter_group` edge. v6 §8.2 expects about 35 groups and about 150 listed companies (Tata, Reliance, Adani, Birla, Bajaj, JSW, Vedanta and others).
 
 ## Columns
 | column | rule |

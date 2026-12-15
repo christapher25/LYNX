@@ -1,6 +1,6 @@
 # Announcement extractor (Qwen3 + QLoRA): pre-registration
 
-Status: **PROPOSED, 2026-12-15 (LEAD). Not approved. Nothing is downloaded, trained or run.** STOP for the owner's approval. Points marked
+Status: **APPROVED by the owner on 2026-12-15, with two changes written in below**: (a) an adjudication rule for the 50 double items before they enter the locked test (§2a); (b) the backfill is capped to universe stocks, 2015 onward, in event-bearing categories (§7a). O-1 to O-5 are approved as proposed; O-6 is replaced by §7a. Nothing is downloaded, trained or run yet. From this commit on, changes go through §9.
 **(O-n)** are LEAD's proposals on things the owner's brief does not fix; approval of this document approves them.
 
 Authority: the owner's order of 2026-12-15. Also:
@@ -57,6 +57,18 @@ Nothing else is chosen on it.
   - **Train, 300**, including the 20 warm-up items, which were discussed together and are not independent judgements.
 - The assignment file and its SHA-256 are committed **before** any training. The test items' labels are stored in a file the training code refuses to open (path check plus a test).
 - **The locked test is opened once**, for the final fine-tuned model and the prompt-only comparison together, in one logged run. A second opening is reported as such and voids the verdict.
+
+## 2a. Adjudication of the 50 double items (owner change (a), 2026-12-15)
+
+1. The owner labels all 500 items, and a second teammate labels the 50 double items blind (`label.py --double-only`).
+2. **Kappa first.** Cohen's kappa for each field is computed on the two ORIGINAL label files, before any discussion. Both original files are kept unchanged and hashed in the split commit.
+3. **Adjudication.** For each double item where the two labels differ on any field (event or not, type, polarity, magnitude, horizon, or source_span):
+   - the two labellers meet and agree one label;
+   - it is written to `labels_adjudicated.csv` with a one-line reason;
+   - if they cannot agree, the owner's label stands, and the item is marked `unresolved` (it stays in the test set; the count is reported).
+4. The adjudicated label is the gold label for that item in the locked test. Items with identical labels need no adjudication.
+5. Adjudication happens before the split is committed, and before any model output for these items exists.
+6. **Nobody looks at the other 450 items' model outputs during adjudication**, and no model has run on any item at that point.
 
 ## 3. Human ceiling (owner)
 
@@ -139,8 +151,23 @@ Method:
 
 **GPU-hour estimate (an estimate, NOT measured):**
 - At 1 to 3 items per second for a 4-bit 4B model with constrained greedy JSON on a 4 GB laptop GPU, 829,436 items take **about 77 to 230 GPU hours**. The 1.7B model is roughly 2 to 3 times faster.
-- **(O-6)** A deterministic pre-filter on `CATEGORY` drops routine filings (trading-window closures, newspaper publications, compliance certificates and the like). It is allowed only if it keeps at least 98% of the labelled events among the 500 items. Its list is fixed on the train and tune items and reported on the test.
+- (Superseded by §7a, owner change (b).) ~~O-6: a deterministic pre-filter on `CATEGORY` drops routine filings (trading-window closures, newspaper publications, compliance certificates and the like). It is allowed only if it keeps at least 98% of the labelled events among the 500 items. Its list is fixed on the train and tune items and reported on the test.
 - The real throughput is measured on 1,000 tune-period items before the backfill is scheduled. The backfill runs as a resumable job, outside the daily-refresh window, under the RAM gate.
+
+
+## 7a. Backfill cap (owner change (b), 2026-12-15)
+
+The extraction backfill covers only: **universe stocks** (ticker in that year's point-in-time top-700), **published 2015-01-01 or later**, and **one of the 51 event-bearing NSE categories below** (exact category name, case-insensitive; fixed here, no other filter).
+
+**Final count: 188,022 announcements**, inside the owner's 150,000-200,000 target. Universe stocks from 2015 on total 660,902 in 319 categories; the 51 listed categories keep 188,022. Counted 2026-12-15, read-only, from `data/raw/announcements/` (2026 to 12-12).
+
+**GPU-hour estimate: about 17 to 52 GPU hours** for Qwen3-4B 4-bit at 1 to 3 items per second (an estimate, NOT measured; the 1,000-item throughput measurement of §7 replaces it before scheduling). Qwen3-1.7B would be roughly 2 to 3 times faster.
+
+**What the cap leaves out (reported, not hidden):** the largest excluded categories are routine or mixed. Mixed ones: "Updates" (86,883), "General Updates" plus "General updates" (26,183), "Analysts/Institutional Investor Meet/Con. Call Updates" (96,109). Some events will sit in them.
+- When the labels exist, the share of labelled events (in all 500 items) whose category is outside the list is computed and reported, with its count by type.
+- It is not a gate: the cap is the owner's choice. If more than 10% of labelled events fall outside the list, LEAD reports it to the owner before the backfill runs.
+
+Included categories (51): Press Release; Press Release (Revised); Outcome of Board Meeting; Financial Result Updates; Financial Results Updates; Integrated Filing- Financial; Disclosure under SEBI Takeover Regulations; Disc. under Reg.30 of SEBI (SAST) Reg.2011; Credit Rating; Credit Rating- Revision; Credit Rating- New; Credit Rating- Others; Change in Director(s); Change in Management; Appointment; Appointment of Director; Resignation; Resignation of Director/KMP/SMP; Resignation of Director; Resignation of Independent director; Cessation; Change in Auditors; Acquisition; Amalgamation/Merger; Scheme of Arrangement; Bagging/Receiving of orders/contracts; Action(s) taken or orders passed; Action(s) initiated or orders passed; Pendency of Litigation(s)/dispute(s) or the outcome impacting the Company; Corporate Insolvency Resolution Process; Defaults on Payment of Interest/Principal; Qualified Institutional Placement; Preferential issue; Raising of Funds; Issue of Securities; Capacity addition; Commencement of commercial production/operations; Diversification/Disinvestment; Agreements; Memorandum of Understanding/Agreements; Strikes/Lockouts/Disturbances; Disclosure of material issue; Disclosure of other UPSI/material event; Buyback; Public Announcement - Buyback of Shares; Bonus; Dividend; Monthly Business Updates; Suspension of Trading; Demise.
 
 ## 8. Output and lineage
 

@@ -102,3 +102,10 @@ Each amendment is committed before the trial run and before the first logged dec
      - A recompute of every M4 decision at h = 5, 20 and 60 (108,780 decisions per arm per horizon) changed 0 decisions, and every published count is identical.
      - `scripts/check_ess_change.py` over all 114 stored M2 and M4 arm logs (12,400,920 gate calls) found 0 calls with exactly 200 equal-weight rows, 0 within 1e-6 of the floor, and 0 flags that differ from the exact rule.
    - **The M4 verdict and the frozen model of section 2 stand unchanged.**
+
+2. **The year boundary for fit-models from the verified holiday list (approved by the owner on 2026-12-15, OWNER.md item AF.6; build task R24-6).**
+   - **The problem:** `fit-models --year Y` needs the first session of Y as the fold boundary, and it took that only from the bhavcopy files. So the 2027 models could not exist before Friday 1 January's file arrived (about 21:00 IST). Meanwhile go-live must be recorded on or before 1 January for a first entry on 4 January, and it is never backdated.
+   - **The change:** when the files do not yet reach Y, the boundary is taken from the committed, verified year-Y holiday list, with the same `extend_calendar` that `decide` already uses.
+   - **What did not change:** the training years (Y-5 to Y-2), purge, embargo, validation year, B1 values, seeds, manifest and hashes. A test proves that fitting from the list and fitting after the first file arrives give identical predictions. The manifest records which source set the boundary.
+   - **Condition:** the 2027 list must be verified by the owner by Monday 2026-12-28. Otherwise the change is not used, and the first entry moves to the next feasible Monday.
+   - **Effect on history:** none. No model has been fitted for 2027, and the 2026 rehearsal models are not part of the log.

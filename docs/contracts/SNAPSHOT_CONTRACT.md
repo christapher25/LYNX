@@ -1,6 +1,6 @@
 # Signal snapshot contract, schema_version 2 (signed)
 
-Status: PROPOSED by LEAD, 2026-12-15, on the owner's order. **The API today serves schema_version 1** (`api/snapshot.py`, APP-1), which has no signature and no disclaimer field: the server attaches the disclaimer. Version 2 adds the owner's requirements (an explicit version, the disclaimer in the file, an Ed25519 signature with a key id, the data-through date) and keeps every v1 rule. Moving the API to v2 is a separate reviewed task. Until it is merged, v1 stays the served format.
+Status: **APPROVED by the owner on 2026-12-15.** **The API today serves schema_version 1** (`api/snapshot.py`, APP-1), with no signature and no disclaimer field (the server attaches it). Version 2 adds the owner's requirements (explicit version, the disclaimer in the file, an Ed25519 signature with a key id, the data-through date) and keeps every v1 rule. Moving the API to v2 is a separate reviewed task. Until it is merged, v1 stays the served format.
 
 Signals only: the snapshot carries research signals and never an order. There is no stop and no target: the baseline is hold-to-horizon (M3_PREREG §3).
 

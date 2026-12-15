@@ -1,6 +1,6 @@
 # Knowledge graph: point-in-time design
 
-Status: **PROPOSED, 2026-12-15 (LEAD). Not approved. Nothing is built or run.** STOP for the owner's approval. Points marked **(O-n)** are LEAD's proposals; approving this document approves them. Data gaps are marked **GAP-n**.
+Status: **APPROVED by the owner on 2026-12-15.** Proposals O-1 to O-5 are approved. GAP-2 is investigated below (owner: check data/constituents and v6's notes first). Data row N1 is proposed, not approved. Nothing is built yet.
 
 Authority: the owner's order of 2026-12-15; v6 §7.2-7.3 (extractor and knowledge graph), §8.2 (graph edges); CLAUDE.md:
 - no generative judgement in the knowledge graph: every fact is extractive or rule-derived and carries its source;
@@ -59,6 +59,22 @@ No `confidence` column feeds features (O-1). v6 lists confidence, but a self-rep
 | weight | float or NULL | only where the type defines one |
 | source | string | URL, file plus row, or SEQ_ID plus source_span |
 | verified | bool | for hand-filled rows: a second person checked the source |
+
+## 2a. GAP-2 investigated (owner's instruction, 2026-12-15)
+
+- **`data/constituents/`** exists, and is linked in every worktree, but it is **empty**: 0 files; the folder was created 2026-09-02.
+- **v6 notes:**
+  - L563, data sources table: "Historical constituents: NSE index-change announcements; assembled by hand. Tedious, and a ...". The source is NSE's index-change announcements, put together by hand.
+  - L650: the Stage 5 universe was meant to be "built from historical index constituents ... never today's index projected backwards".
+  - L1509: "Walk-forward uses historical constituents only".
+  - The project instead built Stage 5 from trailing turnover (top 700), which needs no constituent list, so the hand assembly was never done.
+- **`data/raw/indices/`** holds daily index levels only, with no members.
+- **Conclusion:** no historical constituent data exists anywhere on disk. **Proposed data row N1 (needs the owner's approval):**
+  - hand-assemble, as v6 L563 says, the dated additions and removals of the Nifty-family indices the edge uses, from NSE's index-change announcements;
+  - each row is (index, symbol, ISIN, effective_date, action, source URL, verbatim quote), verified by a second person like the promoter CSV;
+  - stored under `data/constituents/`;
+  - the fetching host must be approved (www.nseindia.in is approved; niftyindices.com is not).
+- Until N1 exists, index_comembership is absent (PRISM_PREREG §8, A1, item A1.2a).
 
 ## 3. Edge types (owner's list)
 
