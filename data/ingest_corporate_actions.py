@@ -43,6 +43,7 @@ import argparse
 import json
 import random
 import socket
+import ssl
 from collections import Counter
 import sys
 import time
@@ -107,8 +108,11 @@ BACKOFF_JITTER_S = 1.0
 PROGRESS_EVERY = 100                     # refresh mode: one INFO line per this many symbols
 STALL_SECONDS = 300                      # refresh mode: no symbol finished for this long -> a WARNING naming the in-flight symbols
 WATCHDOG_POLL_S = 15
-NSE_HOST = "www.nseindia.com"            # the host every request goes to (bootstrap, API, probe DNS)
-ALLOWED_HOSTS = frozenset({"www.nseindia.com"})   # hosts a redirect may lead to: exact match only (OWNER item AE decides about www.nseindia.in)
+NSE_HOST = "www.nseindia.in"             # the host every request goes to (warm-up, API, probe DNS); www.nseindia.com 301s here (OWNER AE, 2026-12-15)
+NSE_BASE = f"https://{NSE_HOST}"
+ALLOWED_HOSTS = frozenset({"www.nseindia.com", "www.nseindia.in"})   # hosts a redirect may lead to: exact match only (OWNER AE)
+CERT_CHECKED_HOSTS = frozenset({"www.nseindia.in"})                  # a new TLS connection to these must carry the organisation below
+EXPECTED_CERT_ORG = "National Stock Exchange of India Ltd."
 MAX_REDIRECT_HOPS = 3                    # same-host redirects followed by hand, all inside the one request deadline
 BREAKER_THRESHOLD = 20                   # consecutive connection-class failures (all workers) that trip the breaker
 BREAKER_COOLDOWN_S = 300                 # wait before the first probe; later probes wait BREAKER_COOLDOWN_S, then 2 x BREAKER_COOLDOWN_S
@@ -225,8 +229,25 @@ class _GuardedHTTPConnection(_GuardMixin, HTTPConnection):
     pass
 
 
+def check_peer_certificate(cert, host: str) -> None:
+    """For a host in CERT_CHECKED_HOSTS: the verified server certificate (getpeercert(): the TLS layer has already validated the chain and the
+    name) must carry exactly one subject organizationName and it must be EXPECTED_CERT_ORG. An empty or missing certificate, no organisation
+    or another one raises ssl.SSLError (a requests.SSLError, so it counts toward the breaker). Verification is never switched off."""
+    if host not in CERT_CHECKED_HOSTS:
+        return
+    orgs = [value for rdn in (cert or {}).get("subject", ()) for key, value in rdn if key == "organizationName"]
+    if orgs != [EXPECTED_CERT_ORG]:
+        raise ssl.SSLError(f"certificate of {host} does not carry organizationName {EXPECTED_CERT_ORG!r} (found {orgs or 'none'})")
+
+
 class _GuardedHTTPSConnection(_GuardMixin, HTTPSConnection):
-    pass
+    def connect(self):
+        super().connect()
+        try:
+            check_peer_certificate(self.sock.getpeercert() if hasattr(self.sock, "getpeercert") else None, self.host)
+        except ssl.SSLError:
+            _kill_socket(self.sock)
+            raise
 
 
 class _GuardedHTTPPool(HTTPConnectionPool):
@@ -258,7 +279,7 @@ def _reject_odd_characters(text: str) -> None:
 
 
 def _check_redirect_target(target: str) -> None:
-    """Raise RedirectError unless `target` is https://www.nseindia.com[:443]/... as BOTH urllib.parse and urllib3 (the parser requests connects
+    """Raise RedirectError unless `target` is https://<an ALLOWED_HOSTS host>[:443]/... as BOTH urllib.parse and urllib3 (the parser requests connects
     with) read it. Anything the two parsers could read differently is refused: a backslash, whitespace or control character, userinfo."""
     _reject_odd_characters(target)
     try:
@@ -428,7 +449,7 @@ def get_session() -> requests.Session:
     _rate_limit()
     session.headers.update(BASE_HEADERS)
     try:
-        _http_get(session, "https://www.nseindia.com")
+        _http_get(session, NSE_BASE + "/")
     except (requests.RequestException, ValueError):
         pass   # confirmed in probing: the API responds even when this 403s; a stalled or oversized bootstrap is treated the same
     return session
@@ -550,10 +571,10 @@ class _Breaker:
             return False
         try:
             session = get_session()                # a fresh session: new cookies from the homepage
-            body = _http_get(session, "https://www.nseindia.com/api/corporates-corporateActions",
+            body = _http_get(session, NSE_BASE + "/api/corporates-corporateActions",
                              params={"index": "equities", "symbol": PROBE_SYMBOL, "from_date": f"01-01-{_today().year}",
                                      "to_date": f"31-12-{_today().year}"},
-                             headers={"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-actions"})
+                             headers={"Referer": NSE_BASE + "/companies-listing/corporate-filings-actions"})
             ok = isinstance(json.loads(body), list)
         except Exception as exc:                   # noqa: BLE001 - any failure of the probe is a failed probe
             self.last_error = type(exc).__name__
@@ -619,7 +640,7 @@ def fetch_symbol_year(
 ) -> list[dict]:
     """One symbol, one calendar year. Returns raw NSE records (unparsed). Up to MAX_ATTEMPTS tries (tenacity backoff), each
     bounded by REQUEST_DEADLINE_S; the last error is raised."""
-    url = "https://www.nseindia.com/api/corporates-corporateActions"
+    url = NSE_BASE + "/api/corporates-corporateActions"
     params = {
         "index": "equities",
         "symbol": symbol,
@@ -639,7 +660,7 @@ def fetch_symbol_year(
             _rate_limit()
             try:
                 body = _http_get(session, url, params=params,
-                                 headers={"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-actions"})
+                                 headers={"Referer": NSE_BASE + "/companies-listing/corporate-filings-actions"})
             except Exception as exc:                   # noqa: BLE001 - classified, then re-raised unchanged
                 if _BREAKER is not None and is_connection_class(exc):
                     _BREAKER.record_failure(exc)

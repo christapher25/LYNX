@@ -3,6 +3,7 @@ a fake getaddrinfo and an injected sleep; the real constants are scaled down whe
 from __future__ import annotations
 
 import socket
+import ssl as ssl_module
 import threading
 import time
 from datetime import date
@@ -14,6 +15,7 @@ from loguru import logger
 from data import ingest_corporate_actions as ing
 
 TODAY = date(2026, 11, 10)
+REAL_GET_SESSION = ing.get_session                 # before any test patches it
 FROM = date(2026, 9, 1)
 GOOD = b"[]"
 
@@ -337,10 +339,10 @@ def chain_handler(hops, final_location="https://www.nseindia.com/api/final"):
 
 
 def test_a_redirect_to_another_host_is_not_followed_names_the_host_and_counts(env):
-    world = env.install(lambda s, url, params, n: Resp(status=302, location="https://www.nseindia.in/api/x"))
+    world = env.install(lambda s, url, params, n: Resp(status=302, location="https://www.nseindia.co.in/api/x"))
     with pytest.raises(ing.RedirectError) as err:
         ing._http_get(world.new_session(), "https://www.nseindia.com/api/x")
-    assert "www.nseindia.in" in str(err.value)
+    assert "www.nseindia.co.in" in str(err.value)
     assert len(world.calls) == 1                                       # not followed
     assert ing.is_connection_class(err.value)
     b = ing._start_breaker()
@@ -384,12 +386,13 @@ def test_requests_are_made_with_allow_redirects_false(env):
     assert seen["allow_redirects"] is False
 
 
-def test_the_allowlist_is_only_the_nse_com_host():
-    assert ing.NSE_HOST == "www.nseindia.com"
-    assert ing.ALLOWED_HOSTS == frozenset({"www.nseindia.com"}) and isinstance(ing.ALLOWED_HOSTS, frozenset)
+def test_the_allowlist_is_exactly_the_two_approved_hosts():
+    assert ing.NSE_HOST == "www.nseindia.in" and ing.NSE_BASE == "https://www.nseindia.in"
+    assert ing.ALLOWED_HOSTS == frozenset({"www.nseindia.com", "www.nseindia.in"}) and isinstance(ing.ALLOWED_HOSTS, frozenset)
 
 
-@pytest.mark.parametrize("host", ["evil-nseindia.com", "www.nseindia.com.evil.net", "nseindia.com", "api.www.nseindia.com", "www.nseindia.in"])
+@pytest.mark.parametrize("host", ["evil-nseindia.com", "www.nseindia.com.evil.net", "nseindia.com", "api.www.nseindia.com", "nseindia.in",
+                                  "www.nseindia.in.evil.net", "evil-nseindia.in", "www.nseindia.co.in"])
 def test_the_host_match_is_exact_no_suffix_or_wildcard(host):
     with pytest.raises(ing.RedirectError) as err:
         ing._check_redirect_target(f"https://{host}/x")
@@ -397,8 +400,10 @@ def test_the_host_match_is_exact_no_suffix_or_wildcard(host):
 
 
 def test_the_allowlist_is_one_constant_that_the_check_reads(monkeypatch):
-    monkeypatch.setattr(ing, "ALLOWED_HOSTS", frozenset({"www.nseindia.com", "www.nseindia.in"}))
-    ing._check_redirect_target("https://www.nseindia.in/x")           # only a change of the constant opens a host
+    ing._check_redirect_target("https://www.nseindia.in/x")
+    monkeypatch.setattr(ing, "ALLOWED_HOSTS", frozenset({"www.nseindia.com"}))
+    with pytest.raises(ing.RedirectError):
+        ing._check_redirect_target("https://www.nseindia.in/x")       # only the constant opens a host
 
 
 # ---------------------------------------------------------------------------------------------------------------- sessions
@@ -537,3 +542,97 @@ def test_a_resolver_error_that_is_not_an_oserror_is_a_failed_probe(env):
     env.mp.setattr(ing, "_getaddrinfo", lambda host, port: (_ for _ in ()).throw(UnicodeError("label too long")))
     b = ing._Breaker()
     assert b._probe() is False and b.last_probe_dns_failed
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 3 (OWNER AE)
+ORG = "National Stock Exchange of India Ltd."
+
+
+def cert(*orgs, extra=()):
+    subject = tuple((("organizationName", o),) for o in orgs) + (( ("commonName", "nseindia.in"),),) + tuple(extra)
+    return {"subject": subject}
+
+
+def test_the_right_organisation_passes_the_certificate_check():
+    ing.check_peer_certificate(cert(ORG), "www.nseindia.in")
+
+
+@pytest.mark.parametrize("bad", [cert("Evil Corp"), cert(), {}, None, cert(ORG, ORG), cert(ORG, "Evil Corp"),
+                                 cert("National Stock Exchange of India Ltd"), cert(ORG.lower())])
+def test_a_wrong_missing_or_doubled_organisation_is_refused(bad):
+    with pytest.raises(ssl_module.SSLError):
+        ing.check_peer_certificate(bad, "www.nseindia.in")
+
+
+def test_other_hosts_are_not_certificate_checked():
+    ing.check_peer_certificate({}, "www.nseindia.com")
+
+
+def test_a_certificate_refusal_is_connection_class_so_it_counts_toward_the_breaker():
+    assert ing.is_connection_class(ssl_module.SSLError("org")) is False or isinstance(ssl_module.SSLError("x"), OSError)
+    assert ing.is_connection_class(requests.exceptions.SSLError("org"))
+
+
+class FakeTlsSock:
+    def __init__(self, peer):
+        self.peer, self.closed = peer, False
+
+    def getpeercert(self):
+        return self.peer
+
+    def shutdown(self, how):
+        pass
+
+    def detach(self):
+        self.closed = True
+        return -1
+
+
+@pytest.mark.parametrize("peer,ok", [(cert(ORG), True), (cert("Evil Corp"), False), ({}, False)])
+def test_the_guarded_connection_checks_the_peer_certificate_after_connecting(monkeypatch, peer, ok):
+    from urllib3.connection import HTTPSConnection
+
+    def fake_connect(self):
+        self.sock = FakeTlsSock(peer)
+    monkeypatch.setattr(HTTPSConnection, "connect", fake_connect)
+    conn = ing._GuardedHTTPSConnection("www.nseindia.in", 443)
+    if ok:
+        conn.connect()
+    else:
+        with pytest.raises(ssl_module.SSLError):
+            conn.connect()
+        assert conn.sock.closed                                           # the socket is dropped, never used
+
+
+def test_the_connection_to_the_dot_com_host_is_not_certificate_checked(monkeypatch):
+    from urllib3.connection import HTTPSConnection
+    monkeypatch.setattr(HTTPSConnection, "connect", lambda self: setattr(self, "sock", FakeTlsSock({})))
+    ing._GuardedHTTPSConnection("www.nseindia.com", 443).connect()
+
+
+def test_the_warm_up_and_the_api_requests_go_to_the_dot_in_host(env):
+    seed_many(env.out, 2)
+    world = env.install(lambda s, url, params, n: Resp())
+    env.mp.setattr(ing, "get_session", REAL_GET_SESSION)                              # use the real bootstrap with a fake requests.Session
+    env.mp.setattr(ing.requests, "Session", lambda: world.new_session())
+    ing.run_refresh(FROM, workers=1)
+    assert world.calls[0][1] == "https://www.nseindia.in/" and world.calls[0][2] is None     # the warm-up is on .in itself
+    api = [c for c in world.calls if c[2] is not None]
+    assert api and all(c[1] == "https://www.nseindia.in/api/corporates-corporateActions" for c in api)
+
+
+def test_the_probe_warms_up_on_dot_in_and_resolves_the_dot_in_host(env):
+    resolved = []
+    env.mp.setattr(ing, "_getaddrinfo", lambda host, port: resolved.append(host) or [("ok",)])
+    world = env.install(lambda s, url, params, n: Resp())
+    env.mp.setattr(ing, "get_session", REAL_GET_SESSION)
+    env.mp.setattr(ing.requests, "Session", lambda: world.new_session())
+    assert ing._Breaker()._probe() is True
+    assert resolved == ["www.nseindia.in"]
+    assert world.calls[0][1] == "https://www.nseindia.in/" and world.calls[1][1].startswith("https://www.nseindia.in/api/")
+
+
+def test_a_redirect_from_dot_com_to_dot_in_is_followed_with_the_same_path(env):
+    world = env.install(lambda s, url, params, n: Resp(status=301, location="https://www.nseindia.in/api/x") if n == 1 else Resp())
+    assert ing._http_get(world.new_session(), "https://www.nseindia.com/api/x") == GOOD
+    assert [c[1] for c in world.calls] == ["https://www.nseindia.com/api/x", "https://www.nseindia.in/api/x"]
