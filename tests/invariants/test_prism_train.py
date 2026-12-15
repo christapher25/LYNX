@@ -241,3 +241,17 @@ def test_the_run_refuses_without_mlflow(monkeypatch):
     monkeypatch.setitem(sys.modules, "mlflow", None)       # makes `import mlflow` raise ImportError
     with pytest.raises(RuntimeError, match="mlflow"):
         tracking.require_mlflow()
+
+
+def test_concat_joins_two_indexes_in_order():
+    _, idx = _corpus()
+    a, b = idx.take(np.arange(3)), idx.take(np.arange(5, 9))
+    c = windows.concat(a, b)
+    assert len(c) == 7 and list(c.end[:3]) == list(a.end) and list(c.end[3:]) == list(b.end)
+
+
+def test_the_final_state_is_checkpointed_so_resume_has_something_to_continue(tmp_path):
+    ss, idx = _corpus()
+    sub = _small_index(windows.eligible(idx, CUTOFF), 8)
+    train.train_fold(ss, sub, _cfg(epochs=1), tmp_path / "r", device="cpu")
+    assert (tmp_path / "r" / "checkpoint.pt").exists()

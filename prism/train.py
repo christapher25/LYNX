@@ -78,8 +78,8 @@ def assert_before_cutoff(index: windows.WindowIndex, cutoff: date) -> date | Non
 def masked_mse(pred: torch.Tensor, target: torch.Tensor, loss_mask: torch.Tensor) -> torch.Tensor:
     """Mean squared error over the masked, non-missing entries of the 5 values (the flag column is never a target)."""
     err = (pred[..., :5].float() - target[..., :5].float()) ** 2
-    m = loss_mask.to(err.dtype)
-    return (err * m).sum() / m.sum().clamp_min(1.0)
+    keep = loss_mask.bool()
+    return torch.where(keep, err, torch.zeros_like(err)).sum() / keep.sum().clamp_min(1).to(err.dtype)    # a NaN or huge unmasked target never reaches the sum
 
 
 def make_batch(series_list, index: windows.WindowIndex, rows: np.ndarray, rng: np.random.Generator):
@@ -104,17 +104,19 @@ def _rng_state(mask_rng: np.random.Generator) -> dict:
             "numpy": mask_rng.bit_generator.state}
 
 
-def save_checkpoint(path: Path, model, opt, scaler, step: int, mask_rng, cfg: FoldConfig) -> None:
+def save_checkpoint(path: Path, model, opt, scaler, step: int, mask_rng, cfg: FoldConfig, n_windows: int) -> None:
     tmp = Path(str(path) + ".tmp")
     torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "scaler": scaler.state_dict(), "step": step,
-                "rng": _rng_state(mask_rng), "config_hash": cfg.config_hash()}, tmp)
+                "rng": _rng_state(mask_rng), "config_hash": cfg.config_hash(), "n_windows": int(n_windows)}, tmp)
     tmp.replace(path)
 
 
-def load_checkpoint(path: Path, model, opt, scaler, mask_rng, cfg: FoldConfig) -> int:
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+def load_checkpoint(path: Path, model, opt, scaler, mask_rng, cfg: FoldConfig, n_windows: int) -> int:
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     if ck["config_hash"] != cfg.config_hash():
         raise RuntimeError("checkpoint belongs to a different fold configuration")
+    if ck.get("n_windows") != int(n_windows):
+        raise RuntimeError(f"checkpoint was written for a different window index ({ck.get('n_windows')} windows, now {n_windows})")
     model.load_state_dict(ck["model"])
     opt.load_state_dict(ck["opt"])
     scaler.load_state_dict(ck["scaler"])
@@ -170,7 +172,7 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
     ckpt = out_dir / "checkpoint.pt"
     step = 0
     if resume and ckpt.exists():
-        step = load_checkpoint(ckpt, model, opt, scaler, mask_rng, cfg)
+        step = load_checkpoint(ckpt, model, opt, scaler, mask_rng, cfg, len(index))
     t0 = time.time()
     win_seen = 0
     model.train()
@@ -214,9 +216,9 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
                     tracker.log({k: v for k, v in rec.items() if k != "step"}, step)
             end_of_epoch = (b + 1 == steps_per_epoch)
             if end_of_epoch or (cfg.ckpt_every_steps and step % cfg.ckpt_every_steps == 0):
-                save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg)
+                save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))
             if stop_after_steps is not None and step >= stop_after_steps:
-                save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg)
+                save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))
                 result.steps, result.windows_seen, result.seconds = step, win_seen, time.time() - t0
                 return result
             if cfg.max_minutes is not None and (time.time() - t0) > cfg.max_minutes * 60:
@@ -225,6 +227,7 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
         if step >= total:
             break
     result.steps, result.windows_seen, result.seconds = step, win_seen, time.time() - t0
+    save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))       # the final state, so --resume has something to continue from
     weights = out_dir / f"prism_fold{cfg.fold}.pt"
     torch.save(model.state_dict(), weights)
     result.weights_path = weights

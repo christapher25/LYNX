@@ -61,7 +61,8 @@ def main(argv=None) -> int:
     ap.add_argument("--batch", type=int, default=train.BATCH)
     ap.add_argument("--limit", type=int, default=None, help="series per corpus (testing only)")
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="continue the newest run folder (or --run-dir); refused if it has no checkpoint")
+    ap.add_argument("--run-dir", type=Path, default=None, help="an existing run folder to resume")
     ap.add_argument("--out-root", type=Path, default=None, help="override config.PRISM_DIR (worktree checks: never write under data/)")
     ap.add_argument("--mlflow-uri", default=None, help="override config.PRISM_MLFLOW_URI")
     ap.add_argument("--i-am-lead", action="store_true", help="required for a real (non-smoke) fold")
@@ -69,6 +70,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if not args.smoke and not args.i_am_lead:
         print("refusing: a real fold is LEAD's; use --smoke, or pass --i-am-lead", file=sys.stderr)
+        return 2
+    if not args.smoke and args.fold != 2015 and args.parent_dir is None:
+        print("refusing: a later fold needs --parent-dir (the previous fold's folder); without it the chain would start a new root", file=sys.stderr)
         return 2
     tracking.require_mlflow()                             # refuses with a clear message when mlflow is missing
     on_gpu = args.device.startswith("cuda")
@@ -82,14 +86,27 @@ def main(argv=None) -> int:
     fold = 2015 if args.smoke else args.fold
     cutoff = windows.fold_cutoff(fold, sessions)
     run_id = time.strftime("%Y%m%d_%H%M%S")
-    out = Path(args.out_root or config.PRISM_DIR) / ("smoke" if args.smoke else f"fold{fold}") / run_id
+    parent_of_runs = Path(args.out_root or config.PRISM_DIR) / ("smoke" if args.smoke else f"fold{fold}")
+    out = parent_of_runs / run_id
+    if args.resume:
+        out = args.run_dir or (max((d for d in parent_of_runs.iterdir() if d.is_dir()), default=None, key=lambda d: d.name)
+                               if parent_of_runs.exists() else None)
+        if out is None or not (Path(out) / "checkpoint.pt").exists():
+            print(f"refusing --resume: no run folder with a checkpoint under {parent_of_runs}", file=sys.stderr)
+            return 2
+        out = Path(out)
+    elif args.run_dir is not None:
+        print("refusing: --run-dir is only for --resume", file=sys.stderr)
+        return 2
     series, files = _load(args.limit)
     idx = windows.build_index(series)
     elig = windows.eligible(idx, cutoff)
     if not args.smoke and fold != 2015:
-        prev = windows.fold_cutoff(fold - 1, sessions)
-        rep = windows.replay(idx, prev, 0.2, 0)
-        logger.info("replay: {} windows from before {}", len(rep), prev)
+        prev = windows.fold_cutoff(2025 if fold == 2027 else fold - 1, sessions)
+        new = elig.take(elig.end_date >= np.datetime64(prev, "D"))             # windows not yet eligible at the previous cutoff
+        rep = windows.replay(idx, prev, 0.2, 0)                                # 20% of those that were, drawn without replacement
+        logger.info("later fold: {} new windows + {} replay windows (from before {})", len(new), len(rep), prev)
+        elig = windows.concat(new, rep)
     logger.info("fold {} cutoff {} series {} eligible windows {}", fold, cutoff, len(series), len(elig))
     parent_w = parent_m = None
     if args.parent_dir is not None:
@@ -121,7 +138,8 @@ def main(argv=None) -> int:
     wps = res.windows_seen / max(1e-9, res.seconds)
     print(f"SUMMARY steps={res.steps} windows_per_s={wps:.0f} peak_alloc_MiB={res.peak_alloc_mib:.0f} "
           f"peak_reserved_MiB={res.peak_reserved_mib:.0f} batch={res.batch_used if res.batch_used == batch else batch} "
-          f"loss_first={res.loss_first:.5f} loss_last={res.loss_last:.5f} out={out}")
+          f"loss_first={'n/a' if res.loss_first is None else format(res.loss_first, '.5f')} "
+          f"loss_last={'n/a' if res.loss_last is None else format(res.loss_last, '.5f')} out={out}")
     return 0
 
 
