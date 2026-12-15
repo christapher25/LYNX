@@ -118,11 +118,15 @@ def test_mask_is_redrawn_every_step_and_deterministic_under_the_seed():
 def test_a_window_ending_on_the_cutoff_fails_the_trainer_assertion(tmp_path):
     ss, idx = _corpus()
     cut_day = idx.end_date[3]
-    cfg = _cfg(cutoff=date.fromisoformat(str(cut_day)))
+    cut = date.fromisoformat(str(cut_day))
+    upto = idx.take(idx.end_date <= cut_day)                # the latest window ends exactly ON the cutoff
+    assert upto.end_date.max() == cut_day
     with pytest.raises(AssertionError, match="cutoff"):
-        train.train_fold(ss, idx, cfg, tmp_path / "r", device="cpu")
-    ok = windows.eligible(idx, cut_day)
-    assert train.assert_before_cutoff(ok, date.fromisoformat(str(cut_day))) is not None
+        train.assert_before_cutoff(upto, cut)
+    with pytest.raises(AssertionError, match="cutoff"):
+        train.train_fold(ss, upto, _cfg(cutoff=cut), tmp_path / "r", device="cpu")
+    before = windows.eligible(idx, cut_day)                 # strictly before: accepted
+    assert train.assert_before_cutoff(before, cut) < cut
 
 
 def test_a_finished_fold_writes_a_manifest_that_verifies(tmp_path):
