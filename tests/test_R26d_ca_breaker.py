@@ -462,3 +462,65 @@ def test_the_breaker_is_gone_after_a_run(env):
     env.install(lambda s, url, params, n: Resp())
     ing.run_refresh(FROM, workers=1)
     assert ing._BREAKER is None
+
+
+# ---------------------------------------------------------------------------------------------------------------- round 1 (TESTER findings)
+@pytest.mark.parametrize("location", [
+    "https://evil.com\\@www.nseindia.com/x",               # urlparse reads host www.nseindia.com, urllib3/requests connect to evil.com
+    "https://user@www.nseindia.com/x",
+    "https://user:pw@www.nseindia.com/x",
+    "https://www.nseindia.com:8443/x",
+    "https://www.nseindia.com\t/x",
+    "https://www.nseindia.com/x y",
+    "https://www.nseindia.com.evil.com/x",
+    "https://evil.com#@www.nseindia.com/x",
+    "https://evil.com?@www.nseindia.com/x",
+    "//evil.com/x",
+    "ftp://www.nseindia.com/x",
+])
+def test_a_redirect_target_that_two_parsers_could_read_differently_is_refused_with_no_second_request(env, location):
+    world = env.install(lambda s, url, params, n: Resp(status=302, location=location))
+    with pytest.raises(ing.RedirectError):
+        ing._http_get(world.new_session(), "https://www.nseindia.com/api/x")
+    assert len(world.calls) == 1
+
+
+def test_the_host_checked_is_the_host_requests_connects_to():
+    from urllib3.util import parse_url
+    target = "https://evil.com\\@www.nseindia.com/x"
+    connects_to = parse_url(requests.Request("GET", target).prepare().url).host
+    assert connects_to == "evil.com"
+    with pytest.raises(ing.RedirectError):
+        ing._check_redirect_target(target)
+
+
+@pytest.mark.parametrize("target", ["https://www.nseindia.com/x", "https://WWW.NSEINDIA.COM/x?a=1", "https://www.nseindia.com:443/x"])
+def test_plain_nse_targets_still_pass_the_redirect_check(target):
+    ing._check_redirect_target(target)
+
+
+def test_a_reset_in_the_middle_of_a_body_counts_as_connection_class():
+    assert ing.is_connection_class(requests.exceptions.ChunkedEncodingError("IncompleteRead"))
+    assert ing.is_connection_class(requests.exceptions.ContentDecodingError("bad"))
+
+
+@pytest.mark.parametrize("where", ["probe", "sleep"])
+def test_an_unexpected_error_in_the_trip_path_never_leaves_workers_blocked(env, where):
+    env.mp.setattr(ing, "BREAKER_THRESHOLD", 2)
+    if where == "probe":
+        env.mp.setattr(ing._Breaker, "_probe", lambda self: (_ for _ in ()).throw(RuntimeError("surprise")))
+    else:
+        env.mp.setattr(ing, "_breaker_sleep", lambda s: (_ for _ in ()).throw(RuntimeError("surprise")))
+    b = ing._Breaker()
+    b.record_failure(requests.ConnectionError("x"))
+    with pytest.raises(RuntimeError):
+        b.record_failure(requests.ConnectionError("x"))
+    assert b.stopped and b.gate.is_set()
+    with pytest.raises(ing.BreakerOpen):
+        b.before_request()
+
+
+def test_a_resolver_error_that_is_not_an_oserror_is_a_failed_probe(env):
+    env.mp.setattr(ing, "_getaddrinfo", lambda host, port: (_ for _ in ()).throw(UnicodeError("label too long")))
+    b = ing._Breaker()
+    assert b._probe() is False and b.last_probe_dns_failed

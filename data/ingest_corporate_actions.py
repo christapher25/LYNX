@@ -71,6 +71,7 @@ except ModuleNotFoundError:
     from data.corporate_action_parser import parse_subject, adjustment_factor   # run as a module / imported by tests
 from loguru import logger as log
 from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.util import parse_url
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
 
@@ -250,6 +251,30 @@ def _ensure_guard(session) -> None:
         session._ca_guarded = True
 
 
+def _reject_odd_characters(text: str) -> None:
+    if any(ch == "\\" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise RedirectError("redirect target with a backslash, whitespace or control character")
+
+
+def _check_redirect_target(target: str) -> None:
+    """Raise RedirectError unless `target` is https://www.nseindia.com[:443]/... as BOTH urllib.parse and urllib3 (the parser requests connects
+    with) read it. Anything the two parsers could read differently is refused: a backslash, whitespace or control character, userinfo."""
+    _reject_odd_characters(target)
+    try:
+        stdlib, wire = urlparse(target), parse_url(target)
+    except Exception as exc:                                  # noqa: BLE001 - an unparsable target is refused
+        raise RedirectError(f"unparsable redirect target ({type(exc).__name__})") from exc
+    hosts = {(stdlib.hostname or "").lower(), (wire.host or "").lower()}
+    if hosts != {NSE_HOST}:
+        raise RedirectError(f"redirect to another host: {wire.host or stdlib.hostname}")
+    if wire.auth is not None or stdlib.username is not None or stdlib.password is not None or "@" in (wire.netloc or ""):
+        raise RedirectError(f"redirect target with userinfo on {NSE_HOST}")
+    if stdlib.scheme != "https" or wire.scheme != "https":
+        raise RedirectError(f"redirect to a non-https URL on {NSE_HOST}")
+    if wire.port not in (None, 443):
+        raise RedirectError(f"redirect to port {wire.port} on {NSE_HOST}")
+
+
 def _redirect_location(resp) -> str | None:
     """The Location of a 3xx answer that has one, else None."""
     if getattr(resp, "status_code", 200) not in (301, 302, 303, 307, 308):
@@ -283,14 +308,11 @@ def _http_get(session, url: str, params: dict | None = None, headers: dict | Non
                 location = _redirect_location(resp)
                 if location is None:
                     break
+                _reject_odd_characters(location)                # before urljoin, which silently drops tabs and newlines
                 target = urljoin(cur_url, location)
-                parts = urlparse(target)
                 getattr(resp, "close", lambda: None)()
                 resp = None
-                if (parts.hostname or "").lower() != NSE_HOST:
-                    raise RedirectError(f"redirect to another host: {parts.hostname}")
-                if parts.scheme != "https":
-                    raise RedirectError(f"redirect to a non-https URL on {NSE_HOST}")
+                _check_redirect_target(target)
                 if hop == MAX_REDIRECT_HOPS:
                     raise RedirectError(f"more than {MAX_REDIRECT_HOPS} redirects")
                 cur_url, cur_params = target, None
@@ -424,7 +446,8 @@ def _breaker_sleep(seconds: float) -> None:
 def is_connection_class(exc: BaseException) -> bool:
     """A failure that says the network or NSE is unreachable, as opposed to a bad answer: any ConnectionError (SSL, DNS, reset), any
     Timeout (also the request deadline), HTTP 403, 429 or 5xx, and a redirect that was refused. A 200 with a bad body is not."""
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout, RedirectError)):
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, RedirectError, requests.exceptions.ChunkedEncodingError,
+                        requests.exceptions.ContentDecodingError)):
         return True
     return isinstance(exc, HTTPStatusError) and (exc.status in (403, 429) or exc.status >= 500)
 
@@ -492,30 +515,34 @@ class _Breaker:
                 session.close()
             except Exception:                      # noqa: BLE001 - discarding; a close error changes nothing
                 pass
-        if over:
-            log.error("circuit breaker: trip {} exceeds the {} allowed; stopping without a probe", self.trips, BREAKER_MAX_TRIPS)
-            self.stop()
-            return
-        for i in range(BREAKER_MAX_PROBES):
-            wait = BREAKER_COOLDOWN_S * (2 if i >= 2 else 1) + random.uniform(0, BREAKER_JITTER_S)
-            log.warning("circuit breaker open: probe {}/{} after {:.0f} s", i + 1, BREAKER_MAX_PROBES, wait)
-            _breaker_sleep(wait)
-            self.probes += 1
-            if self._probe():
-                with self.lock:
-                    self.count = 0
-                    self.tripping = False
-                    self.generation += 1
-                    self.gate.set()
-                log.info("circuit breaker closed after probe")
+        try:
+            if over:
+                log.error("circuit breaker: trip {} exceeds the {} allowed; stopping without a probe", self.trips, BREAKER_MAX_TRIPS)
+                self.stop()
                 return
-        self.stop()
+            for i in range(BREAKER_MAX_PROBES):
+                wait = BREAKER_COOLDOWN_S * (2 if i >= 2 else 1) + random.uniform(0, BREAKER_JITTER_S)
+                log.warning("circuit breaker open: probe {}/{} after {:.0f} s", i + 1, BREAKER_MAX_PROBES, wait)
+                _breaker_sleep(wait)
+                self.probes += 1
+                if self._probe():
+                    with self.lock:
+                        self.count = 0
+                        self.tripping = False
+                        self.generation += 1
+                        self.gate.set()
+                    log.info("circuit breaker closed after probe")
+                    return
+            self.stop()
+        except BaseException:                      # a surprise in the trip path must never leave the other workers blocked at the gate
+            self.stop()
+            raise
 
     def _probe(self) -> bool:
         self.last_probe_dns_failed = False
         try:
             _getaddrinfo(NSE_HOST, 443)
-        except OSError as exc:
+        except Exception as exc:                   # noqa: BLE001 - any resolver failure is a DNS failure
             self.last_probe_dns_failed = True
             self.last_error = type(exc).__name__
             log.warning("breaker probe: DNS for {} failed ({})", NSE_HOST, type(exc).__name__)
