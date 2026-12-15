@@ -215,3 +215,23 @@ def test_edges_survive_a_parquet_round_trip_with_open_ends_and_as_of_agrees(tmp_
     back = pd.read_parquet(E.write_edges(ed, "corr_knn", tmp_path, "v1"))
     for day in (date(2023, 7, 3), date(2023, 12, 15), date(2024, 6, 28)):
         pd.testing.assert_frame_equal(E.as_of(ed, day).reset_index(drop=True), E.as_of(back, day).reset_index(drop=True), check_dtype=False)
+
+
+# ---- added after the mutant run ------------------------------------------------------------------------------------------------------------
+def test_tied_correlations_break_by_symbol_name_not_column_order():
+    base = _returns(1)["S00"]
+    r = pd.DataFrame({n: base for n in ["Z", "Q", "M", "B", "A"]})                  # identical series, columns deliberately not in name order
+    ed = E.corr_knn_edges(r, SESS, _uni(r), k=1, start=date(2023, 9, 1))
+    first = ed[ed.valid_from == ed.valid_from.min()].set_index("src").dst
+    assert first["Z"] == "A" and first["Q"] == "A" and first["A"] == "B"
+
+
+@pytest.mark.parametrize("valid, kept", [(99, False), (100, True)])
+def test_the_hundred_valid_returns_rule_at_the_boundary(valid, kept):
+    r = _returns(4)
+    T = [s for s in E.month_starts(SESS) if s > date(2023, 9, 1)][0]
+    i = SESS.index(T)
+    r.iloc[i - 120:i - 120 + (120 - valid), 0] = np.nan                                # S00 has exactly `valid` returns in the window
+    ed = E.corr_knn_edges(r, SESS, _uni(r), start=T)
+    live = ed[ed.valid_from == pd.Timestamp(T)]
+    assert (("S00" in set(live.src)) == kept) and (("S00" in set(live.dst)) == kept)
