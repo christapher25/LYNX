@@ -168,6 +168,7 @@ def _commands(step: Step, range_args: list[str]) -> list[list[str]]:
 
 # ------------------------------------------------------------------------------------------ downstream chain (R20-9)
 GUARD_STEP = "history_guard"
+NSE_UNREACHABLE_RC = 3   # data.ingest_corporate_actions: the circuit breaker stopped the scan (R26d)
 # R20-14: the 2026-12-08 baseline already holds the pre-cutoff corrections, so no --expected-changes and no exemption.
 GUARD_FILLS = "docs/agent-team/corrections/2026-12-08_guard_expected_fills.json"
 CHECKPOINT_PATH = PROCESSED_DATA_DIR / "data_refresh_checkpoint.json"
@@ -292,8 +293,12 @@ def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0
         if name == GUARD_STEP:
             guard_line = last
         if rc != 0:
-            rows.append((name, f"FAILED (exit {rc})", secs))
-            if name == GUARD_STEP:
+            unreachable = name == "corporate_actions" and rc == NSE_UNREACHABLE_RC
+            rows.append((name, "FAILED (NSE unreachable, breaker open)" if unreachable else f"FAILED (exit {rc})", secs))
+            if unreachable:
+                logger.error("downstream step {} FAILED: NSE unreachable, the circuit breaker stopped the scan (exit {}): {}", name, rc,
+                             " ".join(cmd[1:]))
+            elif name == GUARD_STEP:
                 logger.error("history guard FAILED: stop, do not use the rebuilt data until the owner decides (exit {})", rc)
             elif rc == 124:
                 logger.error("downstream step {} FAILED: timed out after {}s: {}", name, timeout, " ".join(cmd[1:]))
