@@ -52,6 +52,8 @@ UNIVERSE_DIR = PROCESSED_DATA_DIR / "universe"
 FORWARD_LOG_DIR = PROCESSED_DATA_DIR / "forward_log"          # R24-1: the forward paper log (its own folder; the old paper_log is untouched)
 FORWARD_LOG_HEAD_FILE = PROJECT_ROOT / "docs" / "vanta" / "forward_log_head.txt"     # the latest block hash; the owner commits it
 FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R24-2: trial runs on real data; never the real log folder
+PRISM_DIR = PROCESSED_DATA_DIR / "prism"     # R27-P1: PRISM pretraining outputs (nothing is written there by the P1 pipeline)
+SIGNALFORGE_OHLCV_DIR = Path(os.environ["SIGNALFORGE_OHLCV_DIR"]) if os.environ.get("SIGNALFORGE_OHLCV_DIR") else None     # R27-P1: read-only US daily files; None when unset, never a default path
 
 
 # R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
