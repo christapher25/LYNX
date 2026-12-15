@@ -268,6 +268,11 @@ def test_a_long_announcement_is_cut_at_a_word_boundary_and_flagged(master):
     assert r.status == "non_event" and len(shown) < len(text)
     assert shown.split()[-1] in words or shown.split()[-1] == "order."                           # whole words only
     assert re.fullmatch(r"word\d+", shown.split()[-1])
+    masked_full = masking.mask(text, ["Alpha Industries Limited"]).text
+    assert masked_full.startswith(shown) and masked_full[len(shown)].isspace()                    # the cut falls between words, never inside one
+    for n in range(200, 600, 7):                                                                   # whatever the budget, the cut is on a word boundary
+        cut, flag = pm.truncate_to_budget(masked_full, n, lambda t: len(t))
+        assert flag and masked_full.startswith(cut) and masked_full[len(cut)].isspace() and len(cut) <= n
     p = pm.build_prompt("A", masking.mask(text, ["Alpha Industries Limited"]).text, ex.backend.count_tokens)
     assert p.truncated and ex.backend.count_tokens(p.text) + pm.ANSWER_TOKENS <= pm.MAX_TOKENS
 
