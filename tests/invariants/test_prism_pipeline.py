@@ -351,3 +351,11 @@ def test_a_window_end_fed_on_or_after_the_cutoff_is_rejected(tmp_path):
     m1 = _mk(tmp_path, "a", date(2018, 1, 1), max_end=date(2018, 1, 1))
     with pytest.raises(lineage.LineageError, match="window end"):
         lineage.verify_chain(m1, TEST_START, SESSIONS)
+
+
+def test_segments_split_on_exactly_more_than_30_days():
+    base = np.array(["2020-01-01", "2020-01-31", "2020-03-02"], dtype="datetime64[D]")     # gaps 30 and 31
+    assert windows.segments(base) == [(0, 2), (2, 3)]
+    raw = np.array(["2020-01-01", "2020-01-31", "2020-03-02"], dtype="datetime64[D]")
+    s = corpus.build_series(raw, [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 1])
+    assert len(s.dates) == 1 and s.dates[0] == raw[1]                     # 30-day gap keeps its row, 31-day drops it
