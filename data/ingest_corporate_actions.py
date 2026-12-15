@@ -107,7 +107,8 @@ BACKOFF_JITTER_S = 1.0
 PROGRESS_EVERY = 100                     # refresh mode: one INFO line per this many symbols
 STALL_SECONDS = 300                      # refresh mode: no symbol finished for this long -> a WARNING naming the in-flight symbols
 WATCHDOG_POLL_S = 15
-NSE_HOST = "www.nseindia.com"
+NSE_HOST = "www.nseindia.com"            # the host every request goes to (bootstrap, API, probe DNS)
+ALLOWED_HOSTS = frozenset({"www.nseindia.com"})   # hosts a redirect may lead to: exact match only (OWNER item AE decides about www.nseindia.in)
 MAX_REDIRECT_HOPS = 3                    # same-host redirects followed by hand, all inside the one request deadline
 BREAKER_THRESHOLD = 20                   # consecutive connection-class failures (all workers) that trip the breaker
 BREAKER_COOLDOWN_S = 300                 # wait before the first probe; later probes wait BREAKER_COOLDOWN_S, then 2 x BREAKER_COOLDOWN_S
@@ -265,14 +266,14 @@ def _check_redirect_target(target: str) -> None:
     except Exception as exc:                                  # noqa: BLE001 - an unparsable target is refused
         raise RedirectError(f"unparsable redirect target ({type(exc).__name__})") from exc
     hosts = {(stdlib.hostname or "").lower(), (wire.host or "").lower()}
-    if hosts != {NSE_HOST}:
+    if len(hosts) != 1 or not hosts <= ALLOWED_HOSTS:
         raise RedirectError(f"redirect to another host: {wire.host or stdlib.hostname}")
     if wire.auth is not None or stdlib.username is not None or stdlib.password is not None or "@" in (wire.netloc or ""):
-        raise RedirectError(f"redirect target with userinfo on {NSE_HOST}")
+        raise RedirectError(f"redirect target with userinfo")
     if stdlib.scheme != "https" or wire.scheme != "https":
-        raise RedirectError(f"redirect to a non-https URL on {NSE_HOST}")
+        raise RedirectError(f"redirect to a non-https URL")
     if wire.port not in (None, 443):
-        raise RedirectError(f"redirect to port {wire.port} on {NSE_HOST}")
+        raise RedirectError(f"redirect to port {wire.port}")
 
 
 def _redirect_location(resp) -> str | None:

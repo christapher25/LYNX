@@ -386,6 +386,19 @@ def test_requests_are_made_with_allow_redirects_false(env):
 
 def test_the_allowlist_is_only_the_nse_com_host():
     assert ing.NSE_HOST == "www.nseindia.com"
+    assert ing.ALLOWED_HOSTS == frozenset({"www.nseindia.com"}) and isinstance(ing.ALLOWED_HOSTS, frozenset)
+
+
+@pytest.mark.parametrize("host", ["evil-nseindia.com", "www.nseindia.com.evil.net", "nseindia.com", "api.www.nseindia.com", "www.nseindia.in"])
+def test_the_host_match_is_exact_no_suffix_or_wildcard(host):
+    with pytest.raises(ing.RedirectError) as err:
+        ing._check_redirect_target(f"https://{host}/x")
+    assert host in str(err.value)
+
+
+def test_the_allowlist_is_one_constant_that_the_check_reads(monkeypatch):
+    monkeypatch.setattr(ing, "ALLOWED_HOSTS", frozenset({"www.nseindia.com", "www.nseindia.in"}))
+    ing._check_redirect_target("https://www.nseindia.in/x")           # only a change of the constant opens a host
 
 
 # ---------------------------------------------------------------------------------------------------------------- sessions
