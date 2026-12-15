@@ -1,0 +1,115 @@
+# Knowledge graph: point-in-time design
+
+Status: **PROPOSED, 2026-12-15 (LEAD). Not approved. Nothing is built or run.** STOP for the owner's approval. Points marked **(O-n)** are LEAD's proposals; approving this document approves them. Data gaps are marked **GAP-n**.
+
+Authority: the owner's order of 2026-12-15; v6 §7.2-7.3 (extractor and knowledge graph), §8.2 (graph edges); CLAUDE.md:
+- no generative judgement in the knowledge graph: every fact is extractive or rule-derived and carries its source;
+- no LLM in the decision path;
+- missing means NaN, never 0;
+- paths only through `config.py`.
+
+**Principle:** the **Parquet tables are the system of record**. Every feature and every graph snapshot used by a model is computed from them, as of a date, with point-in-time filters. Neo4j is a read-only copy for exploration and the demo; no model reads it.
+
+## 1. Storage
+
+`config.KG_DIR = PROCESSED_DATA_DIR / "kg"` (added when built), holding:
+- `entities.parquet`
+- `events/<model_version>/events.parquet`
+- `edges/<edge_type>.parquet`
+- `features/<symbol>.parquet`
+- `_manifest.json`, with the input hashes, code commit and row counts.
+
+Every write is atomic and versioned. A rebuild with new inputs writes new files; it never edits the rows a past run read.
+
+## 2. Tables
+
+### entities
+| column | type | meaning |
+|---|---|---|
+| entity_id | string | `NSE:<ISIN>`; the ISIN is the stable key, since tickers change |
+| symbol | string | the ticker on that row's validity span |
+| name | string | the company name as NSE lists it |
+| valid_from, valid_to | date | when this symbol and name held, from the ISIN bridge (`data/isin_bridge.py`); valid_to NULL = still valid |
+| source | string | `isin_bridge` |
+
+### events (from the extractor, `docs/llm/LLM_PREREG.md`)
+| column | type | meaning |
+|---|---|---|
+| event_id | string | SHA-256 of (SEQ_ID, model_version) |
+| entity_id | string | the announcing company |
+| event_type | enum | the 18 guide types |
+| polarity | int8 | -1, 0, +1 |
+| magnitude | enum | minor, material, transformative |
+| horizon | enum | immediate, short, medium, long |
+| source_span | string | verbatim from the announcement; non-empty; checked |
+| published_at | timestamp (IST) | the announcement's `PUBLISHED_AT` |
+| usable_from | date | the first session whose 19:00 IST run may use it (`data/publication.py`) |
+| seq_id | string | NSE's SEQ_ID, the link back to the raw row |
+| model_version, prompt_id | string | extractor lineage |
+
+No `confidence` column feeds features (O-1). v6 lists confidence, but a self-reported LLM confidence is not validated, so it is stored for analysis only.
+
+### edges (one file per type)
+| column | type | meaning |
+|---|---|---|
+| src, dst | string | entity_id; undirected types are stored once, with src < dst |
+| edge_type | enum | below |
+| valid_from | date | first day the edge may be used (after its source was published) |
+| valid_to | date or NULL | last day it may be used; NULL = open |
+| weight | float or NULL | only where the type defines one |
+| source | string | URL, file plus row, or SEQ_ID plus source_span |
+| verified | bool | for hand-filled rows: a second person checked the source |
+
+## 3. Edge types (owner's list)
+
+| Type | How it is built | Point in time | Status |
+|---|---|---|---|
+| same_promoter_group | `docs/kg/PROMOTER_GROUPS_TEMPLATE.csv`, filled by a teammate from public disclosures (guide alongside); only `verified = true` rows are used by a model | valid_from/valid_to from the CSV; a row with an unknown start is used only from the date it was verified, never backdated (O-2) | template ready; data to be filled |
+| same_sector | **(O-3)** from the `INDUSTRY` field of each announcement row, which is NSE's industry as shown when the announcement was published, mapped to a fixed list of about 20 sectors committed with the build. A company's sector changes on the first announcement showing a new industry. | as of that announcement's `usable_from` | **GAP-1:** v6 names NIC/GICS, and no point-in-time NIC/GICS history is on disk. The announcement field is the only dated source we hold. A company with no announcement yet has no sector edge (missing, not "other"). |
+| index_comembership | two stocks in the same Nifty-family index on that day | constituent lists with their effective dates | **GAP-2:** no historical constituent lists are on disk (CLAUDE.md; the breadth proxy exists for this reason). Needs NSE Indices' rebalancing notices (dated, public) collected into a dated table. Until then this edge is **not built**. A separate data task is proposed, not in this design. |
+| supplier, customer, related | from the extractor's `related` field: a co-named company in an announcement (masked `[OTHER_n]` resolved back through the symbol master), with the relation type only when the source_span states it ("supplies", "order from", "related party") | from the announcement's `usable_from`; valid_to NULL, aged out by the decay in section 4 (O-4) | **GAP-3:** announcement text is mostly a subject line (median 151 characters), so these edges will be sparse. Related-party detail lives in PDFs, which are out of scope (LLM_PREREG §7). |
+
+Not built here:
+- `corr_knn` is computed from prices, not the knowledge graph (PRISM amendment A1).
+- `co_mention` (v6: GDELT) has no data on disk and is out of scope.
+
+## 4. Model features (computed per symbol and session, as of the 19:00 IST run)
+
+All windows count sessions and use only events with `usable_from <= t`.
+
+| Feature | Definition (O-5 for the constants) |
+|---|---|
+| `ev_count_<type>_hl<H>` | exponentially decayed count of the symbol's events of that type, half-life H sessions, H in {5, 20, 60} (the three horizons) |
+| `ev_signed_mag_hl<H>` | decayed sum of polarity × magnitude weight (minor 1, material 2, transformative 3) |
+| `days_since_event` | sessions since the last event of any type; **NaN when there has been none**, plus the flag `has_event_history` |
+| `days_since_material` | the same for magnitude material or transformative |
+| `group_spill_hl<H>` | over the symbol's valid same_promoter_group neighbours on day t: the mean of their `ev_signed_mag_hl<H>`, excluding the symbol itself; NaN when the symbol has no verified group |
+| `supply_spill_hl<H>` | the same over supplier/customer neighbours |
+
+A missing source gives NaN plus a flag, never 0. A decayed count of 0 is a real 0 only when the symbol is covered by the extractor for the whole window (coverage flag `kg_covered`).
+
+## 5. Neo4j (exploration and demo only)
+
+- A loader reads the Parquet tables **as of a date** and writes nodes (Company, Event, Group, Sector) and relationships with `valid_from`/`valid_to` properties into the existing `lynx_neo4j` container (127.0.0.1 only; credentials from `.env` via `config.py`).
+- The loader is the only writer. The app and demo connect with a **read-only** Neo4j user.
+- The database is disposable and rebuilt from Parquet. Nothing reads it back into features, models or the signals table (test: an import-graph invariant, no `neo4j` import under `features/`, `vanta/`, `signals/`, `pitstore/`).
+
+## 6. Leakage tests (written first)
+
+1. No event is visible to a feature at t < its `usable_from`, and `usable_from` is never before its publication date by the 19:00 rule. The boundary is tested for publications at 18:59 and 19:01 IST, a weekend, and a holiday.
+2. No edge is visible outside [valid_from, valid_to], at both ends.
+3. Truncation: features at t are identical when computed from tables cut at t, at the end of the data, or with extra future rows appended.
+4. A hand-filled promoter row with `verified = false` changes no feature.
+5. A promoter row whose valid_from was filled after the fact is never used before its verification date (O-2).
+6. A sector change shows up only from the announcement that first shows it.
+7. Missing is NaN: a symbol with no events and no coverage gives NaN, not 0; with coverage and no events, the decayed counts are 0 and `days_since_event` is NaN.
+8. The Neo4j loader as of date D writes no node or edge that is invalid on D.
+9. Re-extraction with a new model version leaves the older version's event table byte-identical.
+
+## 7. Build order (when a developer is free; each a reviewed task)
+
+1. Entities and the sector edge from data on disk; leakage tests 1-3, 6 and 7.
+2. Promoter-group loader from the verified CSV (tests 4 and 5).
+3. Events from the extractor, after LLM_PREREG passes. Event features and spillovers.
+4. Neo4j loader and read-only user (test 8).
+5. The index-comembership data task (GAP-2), separately.
