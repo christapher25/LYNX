@@ -67,6 +67,8 @@ def load_items(path: Path) -> list[Item]:
     stamps = pd.to_datetime(frame["published_at"])
     if stamps.dt.tz is None:
         raise ValueError("published_at has no timezone; refusing to assume one")
+    if frame["id"].astype(str).duplicated().any():
+        raise ValueError(f"input has duplicate ids: {sorted(frame['id'].astype(str)[frame['id'].astype(str).duplicated()].unique())[:5]}")
     return [Item(str(r.id), str(r.symbol), str(r.isin), t.to_pydatetime(), str(r.text)) for r, t in zip(frame.itertuples(), stamps)]
 
 
@@ -143,6 +145,14 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
             print("refused: the input file changed since the run started", file=sys.stderr)
             return EXIT_BAD_INPUT
         template, limit = meta["template"], meta["limit"]
+        have = {"id": backend.model_id, "revision": backend.model_revision, "adapter_sha256": backend.adapter_sha256} if backend is not None else \
+            ({"id": "fake-rules", "revision": "0", "adapter_sha256": None} if args.dry_run else None)
+        if have is not None and have != meta["model"]:
+            print(f"refused: the backend {have} is not the run's model {meta['model']}", file=sys.stderr)
+            return EXIT_BAD_INPUT
+        if meta.get("symbol_master_sha256") and sha256_file(master_path) != meta["symbol_master_sha256"]:
+            print("refused: the symbol master changed since the run started", file=sys.stderr)
+            return EXIT_BAD_INPUT
     else:
         if not args.input or not args.symbol_master:
             ap.error("--input and --symbol-master are required (or --resume)")
@@ -174,7 +184,7 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
         folder = root / f"run_{stamp}_{input_hash[:8]}_{chash[:8]}"
         folder.mkdir()                                        # exist_ok is False: a second run never writes into the first one's folder
         _atomic_write(folder / "run.json", json.dumps({
-            "input": str(input_path), "input_sha256": input_hash, "symbol_master": str(master_path), "template": template, "limit": limit,
+            "input": str(input_path), "input_sha256": input_hash, "symbol_master": str(master_path), "symbol_master_sha256": sha256_file(master_path), "template": template, "limit": limit,
             "code_commit": _commit(), "config_hash": chash, "model": model, "dry_run": bool(args.dry_run),
             "started_at": datetime.now(timezone.utc).isoformat()}, indent=1, sort_keys=True))
     done = _done_ids(folder)
