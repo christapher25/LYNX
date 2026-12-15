@@ -6,7 +6,7 @@ import json
 import os
 from bisect import bisect_left
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 EMBARGO_SESSIONS = 60
 MANIFEST_SUFFIX = ".manifest.json"
@@ -76,11 +76,20 @@ def verify_chain(manifest_path, fold_test_start: date, sessions, embargo_session
             rec = json.loads(path.read_text(encoding="utf-8"))
             cutoff = date.fromisoformat(rec["cutoff"])
             max_end = date.fromisoformat(rec["max_window_end"])
-        except (OSError, ValueError, KeyError) as e:
-            raise LineageError(f"manifest {path} unreadable: {e}") from e
-        wpath = path.parent / rec["weights_file"]
+            weights_file = rec["weights_file"]
+            weights_sha = rec["weights_sha256"]
+            parent_rel = rec["parent_manifest"]
+            parent_sha = rec["parent_manifest_sha256"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            raise LineageError(f"manifest {path} unreadable or incomplete: {e!r}") from e
+        if not isinstance(weights_file, str) or Path(weights_file).name != weights_file or not weights_file:
+            raise LineageError(f"weights_file {weights_file!r} must be a bare file name in the manifest's folder")
+        if parent_rel is not None and (not isinstance(parent_rel, str) or Path(parent_rel).is_absolute()
+                                       or PureWindowsPath(parent_rel).is_absolute() or PurePosixPath(parent_rel).is_absolute()):
+            raise LineageError(f"parent_manifest {parent_rel!r} must be a relative path")
+        wpath = path.parent / weights_file
         try:
-            if sha256_file(wpath) != rec["weights_sha256"]:
+            if sha256_file(wpath) != weights_sha:
                 raise LineageError(f"weights hash differs for {wpath}")
         except OSError as e:
             raise LineageError(f"weights file {wpath} unreadable: {e}") from e
@@ -90,13 +99,13 @@ def verify_chain(manifest_path, fold_test_start: date, sessions, embargo_session
             raise LineageError(f"cutoff {cutoff} is after the embargo limit {limit} for test start {fold_test_start}")
         if not max_end < cutoff:
             raise LineageError(f"max window end {max_end} is not before the cutoff {cutoff}")
-        if rec["parent_manifest"] is None:
-            if rec["parent_manifest_sha256"] is not None:
+        if parent_rel is None:
+            if parent_sha is not None:
                 raise LineageError("root manifest names a parent hash")
             return
-        parent = path.parent / rec["parent_manifest"]
+        parent = path.parent / parent_rel
         try:
-            if sha256_file(parent) != rec["parent_manifest_sha256"]:
+            if sha256_file(parent) != parent_sha:
                 raise LineageError(f"parent manifest hash differs for {parent}")
         except OSError as e:
             raise LineageError(f"parent manifest {parent} unreadable: {e}") from e
