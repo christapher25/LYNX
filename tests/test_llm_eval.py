@@ -292,3 +292,69 @@ def test_the_cli_scores_exits_and_voids_a_second_test_opening(tmp_path, capsys):
 def test_the_evaluator_never_names_the_labeling_folder():
     src = (Path(__file__).resolve().parents[1] / "llm" / "evaluate.py").read_text(encoding="utf-8")
     assert "LABELING_DIR" not in src and "data/labeling" not in src
+
+
+# --------------------------------------------------------------------------------------------------------------- TESTER round 1 (L2-test.md)
+def test_a_true_macro_f1_of_exactly_point_seven_passes_the_bar():
+    # three classes, 10 gold each, 7 right and 3 sent to the next class in a cycle: every F1 is 7/10, the float mean is 0.6999999999999998
+    classes = ["order_win", "mna", "litigation"]
+    gold, pred, k = {}, {}, 0
+    for ci, c in enumerate(classes):
+        for j in range(10):
+            gold[f"i{k}"] = g(c)
+            pred[f"i{k}"] = p(c if j < 7 else classes[(ci + 1) % 3])
+            k += 1
+    rep = ev.evaluate(gold, pred, n_boot=20)
+    assert rep["macro_f1"] < 0.70 and rep["macro_f1"] == pytest.approx(0.70)
+    assert ev.pass_bar({**rep, "material_precision": 0.9, "span_verbatim": 1.0}, [])["macro_f1"] == "PASS"
+    assert ev.pass_bar({**rep, "macro_f1": 0.6999}, [])["macro_f1"] == "FAIL"
+
+
+def test_a_refused_run_does_not_use_up_the_test_opening(tmp_path):
+    gold, pred = tiny()
+    gp, pp, log = tmp_path / "gold.csv", tmp_path / "pred.csv", tmp_path / "t.jsonl"
+    write_csv(gp, GOLD_COLS, gold_rows(gold))
+    args = ["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"]
+    assert cli.main(args, log_path=log) == 3 and not log.exists()                                 # no prediction file yet
+    write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
+    assert cli.main(args, invariance_changes=[], log_path=log) in (0, 1)                          # the corrected run is the FIRST opening
+    assert len(log.read_text().splitlines()) == 1
+
+
+def test_an_unadjudicated_disagreement_is_refused(tmp_path):
+    ab, cd = humans(tmp_path)
+    adjp = adj_file(tmp_path, [adj("d2"), adj("d5")])                                               # d7 differs and is missing
+    with pytest.raises(ev.EvalRefused, match="no adjudication"):
+        ev.human_ceiling(ab, cd, adjp, {})
+
+
+def _world():
+    from llm import backend as bk
+    from llm.extract import Extractor, Result, SymbolMaster
+    master = SymbolMaster(pd.read_csv(Path(__file__).parent / "fixtures" / "llm" / "symbol_master.csv", dtype=str))
+    sessions = [d.date() for d in pd.bdate_range("2026-01-01", "2026-12-31")]
+    when = pd.Timestamp("2026-03-02 10:00+05:30").to_pydatetime()
+    subs = [("BETAPH", "INE000B01011", "Beta Pharma Limited"), ("GAMMAMOT", "INE000C01012", "Gamma Motors Limited"), ("DELTAFD", "INE000D01013", "Delta Foods Limited")]
+    return Extractor(bk.FakeBackend(), master, sessions), Result, when, subs
+
+
+def _it(text, when):
+    return {"id": "X1", "symbol": "ALPHA", "isin": "INE000A01010", "name": "Alpha Industries Limited", "published_at": when, "text": text}
+
+
+def test_invariance_substitutes_in_any_case_and_any_whitespace_and_the_isin_and_ticker():
+    good, Result, when, subs = _world()
+    leaky_name = lambda it: good.extract(it) if "alpha" in it.text.lower() else Result("non_event")                    # noqa: E731
+    assert len(ev.check_invariance(leaky_name, [_it("ALPHA INDUSTRIES LIMITED has received an order worth Rs 50 crore.", when)], subs)) == 3
+    assert len(ev.check_invariance(leaky_name, [_it("Alpha\nIndustries  Limited has received an order worth Rs 50 crore.", when)], subs)) == 3
+    leaky_isin = lambda it: good.extract(it) if "INE000A01010" in it.text else Result("non_event")                    # noqa: E731
+    assert len(ev.check_invariance(leaky_isin, [_it("Alpha Industries Limited (ISIN INE000A01010) has received an order worth Rs 50 crore.", when)], subs)) == 3
+    leaky_symbol = lambda it: good.extract(it) if "ALPHA" in it.text else Result("non_event")                          # noqa: E731
+    assert len(ev.check_invariance(leaky_symbol, [_it("Scrip ALPHA: Alpha Industries Limited has received an order worth Rs 50 crore.", when)], subs)) == 3
+    assert ev.check_invariance(good.extract, [_it("Alpha Industries Limited (ISIN INE000A01010) has received an order worth Rs 50 crore.", when)], subs) == []
+
+
+def test_invariance_reports_an_item_where_nothing_could_be_substituted():
+    good, Result, when, subs = _world()
+    ch = ev.check_invariance(good.extract, [_it("The company has received an order worth Rs 50 crore.", when)], subs)
+    assert len(ch) == 3 and "found in the text" in ch[0]["got"]

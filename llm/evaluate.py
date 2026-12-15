@@ -219,10 +219,11 @@ def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
 
 def pass_bar(report: dict, invariance_changes: list | None) -> dict:
     """PASS/FAIL per criterion and overall. A criterion that cannot be computed (nothing predicted, invariance not run) is FAIL, never skipped."""
+    ok = lambda v, bar: v is not None and v == v and round(v, 9) >= bar      # noqa: E731  a mean of floats exactly at the bar (0.6999999999999998) must pass
     crit = {
-        "macro_f1": report["macro_f1"] is not None and report["macro_f1"] == report["macro_f1"] and report["macro_f1"] >= BAR["macro_f1"],
-        "material_precision": report["material_precision"] is not None and report["material_precision"] >= BAR["material_precision"],
-        "span_verbatim": report["span_verbatim"] is not None and report["span_verbatim"] >= BAR["span_verbatim"],
+        "macro_f1": ok(report["macro_f1"], BAR["macro_f1"]),
+        "material_precision": ok(report["material_precision"], BAR["material_precision"]),
+        "span_verbatim": ok(report["span_verbatim"], BAR["span_verbatim"]),
         "invariance": invariance_changes is not None and len(invariance_changes) == 0,
     }
     res = {k: "PASS" if v else "FAIL" for k, v in crit.items()}
@@ -270,6 +271,9 @@ def human_ceiling(first_path, second_path, adjudicated_path, predictions: dict) 
     both = sorted(first.keys() & second.keys())
     human = agreement.report(Path(first_path), Path(second_path))
     adj = load_adjudicated(adjudicated_path, first, second)
+    missing = [i for i in both if i not in adj and _label_norm(first[i]) != _label_norm(second[i])]
+    if missing:
+        raise EvalRefused(f"{len(missing)} double item(s) where the two labellers differ have no adjudication (first: {missing[0]}); the adjudication is incomplete")
     gold = {i: (adj[i] if i in adj else _label_norm(first[i])) for i in both}
     model = {i: ({"is_event": "yes", **predictions[i]} if i in predictions else {"is_event": "no"}) for i in both}
     events = [i for i in both if gold[i]["is_event"] == "yes" and model[i]["is_event"] == "yes"]
@@ -286,23 +290,42 @@ def human_ceiling(first_path, second_path, adjudicated_path, predictions: dict) 
 
 
 # ----------------------------------------------------------------------------------------------------------------- invariance
+def _swap(text: str, old: tuple, new: tuple):
+    """`text` with the old (name, symbol, isin) replaced by the new ones: the name across any whitespace and in any case, the ISIN and the ticker as
+    whole words. Returns (text, number of replacements)."""
+    import re
+    loose = lambda n: r"[\s\u00a0]+".join(re.escape(w) for w in n.split())      # noqa: E731  a name matches across any whitespace
+    count = 0
+    for o, n in zip(old, new):
+        if not o or not o.strip():
+            continue
+        text, k = re.subn(r"(?<![\w])" + loose(o) + r"(?![\w])", lambda m, n=n: n, text, flags=re.IGNORECASE)
+        count += k
+    return text, count
+
+
 def check_invariance(extract, items, substitutes) -> list:
     """`extract(Item) -> Result` is the L1 interface. Each item is run with its real company and with each substitute (symbol, isin, name) swapped in
-    for the real name everywhere in the text. Returns the changes: items whose type, polarity, magnitude, horizon, status or span (read with the
-    company's own name replaced by <N>) differ. Empty means invariant. `items` are dicts: id, symbol, isin, name, published_at, text."""
+    for the real name, ticker and ISIN everywhere in the text (any case, any whitespace). Returns the changes: items whose type, polarity, magnitude,
+    horizon, status or span (read with the company's own name replaced by <N>) differ, and items where nothing could be replaced (the check would
+    be blind there). Empty means invariant. `items` are dicts: id, symbol, isin, name, published_at, text."""
     from llm.extract import Item
     changes = []
 
-    def key(item_name, res):
+    def key(name, res):
         if res.row is None:
             return (res.status,)
         r = res.row
-        return (res.status, r["event_type"], r["polarity"], r["magnitude"], r["horizon"], r["source_span"].replace(item_name, "<N>"))
+        span = _swap(r["source_span"], (name, "", ""), ("<N>", "", ""))[0]
+        return (res.status, r["event_type"], r["polarity"], r["magnitude"], r["horizon"], span)
 
     for it in items:
         base = key(it["name"], extract(Item(it["id"], it["symbol"], it["isin"], it["published_at"], it["text"])))
         for sym, isin, name in substitutes:
-            text = it["text"].replace(it["name"], name)
+            text, n = _swap(it["text"], (it["name"], it["symbol"], it["isin"]), (name, sym, isin))
+            if n == 0:
+                changes.append({"id": it["id"], "substitute": name, "base": base, "got": "no company name, ticker or ISIN found in the text to substitute"})
+                continue
             got = key(name, extract(Item(it["id"], sym, isin, it["published_at"], text)))
             if got != base:
                 changes.append({"id": it["id"], "substitute": name, "base": base, "got": got})
