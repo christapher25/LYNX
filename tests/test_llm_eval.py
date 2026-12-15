@@ -358,3 +358,9 @@ def test_invariance_reports_an_item_where_nothing_could_be_substituted():
     good, Result, when, subs = _world()
     ch = ev.check_invariance(good.extract, [_it("The company has received an order worth Rs 50 crore.", when)], subs)
     assert len(ch) == 3 and "found in the text" in ch[0]["got"]
+
+
+def test_invariance_catches_a_leak_on_the_second_word_of_a_name_written_in_capitals():
+    good, Result, when, subs = _world()
+    leaky = lambda it: good.extract(it) if "industries" in it.text.lower() else Result("non_event")                    # noqa: E731
+    assert len(ev.check_invariance(leaky, [_it("ALPHA INDUSTRIES LIMITED has received an order worth Rs 50 crore.", when)], subs)) == 3
