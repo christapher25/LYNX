@@ -62,6 +62,12 @@ No `confidence` column feeds features (O-1). v6 lists confidence, but a self-rep
 
 ## 3. Edge types (owner's list)
 
+**Owner's build order (2026-12-15) asks for index-membership history "from data on disk". It is not on disk.**
+- `data/raw/indices/` holds index LEVELS only (close and volume per index per day), not constituents.
+- No dated constituent list exists anywhere in the repository; this is why breadth uses a universe proxy (CLAUDE.md).
+- So K1/K2 build index_comembership only after a separate data task collects dated constituent changes. Until then the edge is **absent**, never approximated by the current constituent list, which would leak survivorship.
+- Recommendation for the owner: approve a small data row "N1: dated Nifty-family constituent history" from NSE Indices' rebalancing notices. It needs the approved NSE host (OWNER AE) or niftyindices.com, which also needs a host approval.
+
 | Type | How it is built | Point in time | Status |
 |---|---|---|---|
 | same_promoter_group | `docs/kg/PROMOTER_GROUPS_TEMPLATE.csv`, filled by a teammate from public disclosures (guide alongside); only `verified = true` rows are used by a model | valid_from/valid_to from the CSV; a row with an unknown start is used only from the date it was verified, never backdated (O-2) | template ready; data to be filled |

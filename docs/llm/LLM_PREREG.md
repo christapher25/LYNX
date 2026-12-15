@@ -20,7 +20,7 @@ What the extractor is: a function from one announcement (category plus text) to 
 | always | prompt-only on the same model as the fine-tuned one | **reported alongside** on the same locked test (owner) |
 
 **Resource triggers (O-1).** The fallback is decided by resources only, never by test scores. A step fails when any of these holds:
-1. QLoRA training does not fit in the 4 GB RTX 3050 Ti at batch 1, with gradient checkpointing and sequence length 1,024.
+1. QLoRA training does not fit in the 4 GB RTX 3050 Ti at batch 1, with gradient checkpointing and sequence length 512.
 2. One training run takes more than 12 h.
 3. Measured extraction throughput puts the backfill of section 7 above **150 GPU hours**.
 
@@ -32,8 +32,10 @@ The trigger and its measurement are logged before the locked test is opened.
 
 **Fixed training values (O-3, no search):**
 - 4-bit NF4 with double quantisation, bf16 compute where supported (else fp16);
-- LoRA r 16, alpha 32, dropout 0.05, on all attention and MLP projections;
-- learning rate 2e-4, cosine with 3% warm-up, 3 epochs, effective batch 16 (gradient accumulation), maximum sequence 1,024;
+- LoRA **r 8** (owner, 2026-12-15), alpha 16, dropout 0.05, on all attention and MLP projections;
+- learning rate 2e-4, cosine with 3% warm-up, 3 epochs, effective batch 16 (gradient accumulation), **maximum sequence 512** (owner), gradient checkpointing on (owner);
+- **(O-3a) Length budget.** The template plus the announcement must fit in 512 tokens, the JSON answer included. The announcement is truncated at the end, never in the middle of a word, and a truncation flag is stored with the row. A source_span inside the cut-off part cannot exist, because spans are checked against the text the model saw. The truncation share is measured on the train and tune items and reported. Template B (worked examples) may not fit; if so, it is dropped from the three choices before training, and the reason is recorded;
+- per-epoch logging to the job log and to MLflow (local file store, as approved for P2 in OWNER AA.2, now also for L3);
 - seed 0;
 - thinking mode off; greedy decoding; output constrained to the JSON schema.
 
@@ -45,6 +47,8 @@ The tune set (section 2) is used only for:
 Nothing else is chosen on it.
 
 ## 2. Data split (owner: 300 / 100 / 100)
+
+**Owner, 2026-12-15:** the owner labels all 500 items by Friday 2026-12-18. One teammate labels the 50 double items (`--double-only`). Until the labels exist, everything is built and tested on synthetic data only. Nobody looks at or tunes on labelled test items.
 
 - The 500 items drawn by R27-L0 (`data/labeling/items.csv`, git-ignored, seeded sampler), once labelled by the team under the guide.
 - **(O-4) Assignment** uses seed 20261215, stratified by year band and by the first labeller's event type (event or not):
