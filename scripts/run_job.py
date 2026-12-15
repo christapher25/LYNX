@@ -58,6 +58,21 @@ def state_path(name: str) -> Path:
     return STATE_DIR / f"{name}.json"
 
 
+def exit_path(name: str) -> Path:
+    return STATE_DIR / f"{name}.exit.json"
+
+
+def read_exit(name: str, run_id) -> dict | None:
+    """The exit file the job's own bootstrap wrote, only if it belongs to this run (a stale file from an earlier run is ignored)."""
+    try:
+        data = json.loads(exit_path(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and run_id is not None and data.get("run_id") == run_id and isinstance(data.get("exit_code"), int):
+        return data
+    return None
+
+
 def read_state(name: str) -> dict | None:
     try:
         return json.loads(state_path(name).read_text(encoding="utf-8"))
@@ -114,6 +129,16 @@ def refresh(name: str) -> dict | None:
             if st.get("note") != "wrapper lost; job still running":
                 st["note"] = "wrapper lost; job still running"
                 write_state(name, st)
+            return st
+        done = read_exit(name, st.get("run_id"))
+        if done is not None:                           # the job's bootstrap recorded its own exit code: the real outcome
+            st["state"] = "succeeded" if done["exit_code"] == 0 else "failed"
+            st["exit_code"] = done["exit_code"]
+            st["ended_at"] = done.get("ended_at") or now_iso()
+            st["note"] = "settled from exit file; wrapper lost"
+            if st["state"] != "succeeded":
+                st["err_tail"] = tail(st.get("err_log"), 25)
+            write_state(name, st)
             return st
         st["state"] = "died"
         st["ended_at"] = now_iso()
@@ -240,17 +265,39 @@ if status == "installed":   # a traceback and sys.exit("text") are printed by Py
     sys.excepthook = _hook
     threading.excepthook = lambda args: _hook(args.exc_type, args.exc_value, args.exc_traceback)
 sys.argv = [target, *rest]
+_code = 1
+def _exit_file(code):
+    path = os.environ.get("LYNX_JOB_EXIT_FILE")
+    if not path:
+        return
+    try:
+        import json, datetime
+        body = {"run_id": os.environ.get("LYNX_JOB_RUN_ID"), "exit_code": code, "ended_at": datetime.datetime.now().isoformat(timespec="seconds")}
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(body))
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass
 try:
     if kind == "module":
         runpy.run_module(target, run_name="__main__", alter_sys=True)
     else:
         sys.path.insert(0, os.path.dirname(os.path.abspath(target)))
         runpy.run_path(target, run_name="__main__")
+    _code = 0
 except SystemExit as exc:
+    if exc.code is None:
+        _code = 0
+    elif isinstance(exc.code, int):
+        _code = exc.code
+    else:
+        _code = 1
     if status == "installed" and isinstance(exc.code, str):
         sys.stderr.write(scrubber.scrub(exc.code) + chr(10))
         sys.exit(1)
     raise
+finally:
+    _exit_file(_code)
 """
 
 
@@ -292,7 +339,10 @@ def cmd_child(args) -> int:
     st.update(state="running", wrapper_pid=os.getpid(), started_at=now_iso(), command=boot, job_command=cmd, bootstrap=True)
     write_state(args.name, st)
 
-    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", LYNX_JOB_SCRUBBER_STATUS=str(status_file))
+    exit_file = exit_path(args.name)
+    exit_file.unlink(missing_ok=True)
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8", LYNX_JOB_SCRUBBER_STATUS=str(status_file),
+               LYNX_JOB_EXIT_FILE=str(exit_file), LYNX_JOB_RUN_ID=str(st.get("run_id")))
     extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     limit = float(st.get("max_hours", 4)) * 3600
     with open(st["out_log"], "ab") as out, open(st["err_log"], "ab") as err:
