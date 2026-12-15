@@ -66,6 +66,12 @@ def main(argv=None, *, gate_fn=None, mlflow_uri=None, import_mlflow=None, on_ste
     if (args.max_steps is not None or args.checkpoint_every is not None) and not args.smoke:
         print("refused: --max-steps and --checkpoint-every are for --smoke only", file=sys.stderr)
         return EXIT_REFUSED
+    if args.max_steps is not None and args.max_steps <= 0:
+        print("refused: --max-steps must be positive (0 is not 'no cap')", file=sys.stderr)
+        return EXIT_REFUSED
+    if args.checkpoint_every is not None and args.checkpoint_every <= 0:
+        print("refused: --checkpoint-every must be positive", file=sys.stderr)
+        return EXIT_REFUSED
     cfg = tq.CONFIG
     try:
         mlflow = (import_mlflow or _import_mlflow)()
@@ -96,6 +102,8 @@ def main(argv=None, *, gate_fn=None, mlflow_uri=None, import_mlflow=None, on_ste
         else:
             base, tok = tq.real_model(config.LLM_MODEL_NAME, config.LLM_MODEL_REVISION, config.LLM_WEIGHTS_DIR)
             model_id, revision = config.LLM_MODEL_NAME, config.LLM_MODEL_REVISION
+        if args.resume and meta.get("model") != {"id": model_id, "revision": revision}:
+            raise tq.TrainRefused(f"the base model {{'id': {model_id!r}, 'revision': {revision!r}}} is not the run's model {meta.get('model')}")
         train_ex, train_stats = tq.build_examples([r for r in rows if assignment[r["item_id"]] == "train"], master, tok, template, cfg)
         tune_ex, tune_stats = tq.build_examples([r for r in rows if assignment[r["item_id"]] == "tune"], master, tok, template, cfg)
         if not train_ex:
@@ -113,7 +121,7 @@ def main(argv=None, *, gate_fn=None, mlflow_uri=None, import_mlflow=None, on_ste
         folder = root / f"train_{stamp}_{hashes['assignment'][:8]}_{chash[:8]}"
         folder.mkdir()                                                    # never an existing folder: a second run cannot overwrite the first
         _write(folder / "run.json", json.dumps({"inputs": {k: str(p) for k, p in paths.items()}, "input_sha256": hashes, "template": template, "config_hash": chash,
-                                                "smoke": bool(args.smoke), "code_commit": _commit(), "started_at": datetime.now(timezone.utc).isoformat()}, indent=1))
+                                                "model": {"id": model_id, "revision": revision}, "smoke": bool(args.smoke), "code_commit": _commit(), "started_at": datetime.now(timezone.utc).isoformat()}, indent=1))
     from loguru import logger
     run_id = folder.name
     sink = logger.add(folder / "train.log", level="INFO", filter=lambda r: r["extra"].get("run") == run_id, format="{time:YYYY-MM-DD HH:mm:ss} {message}")

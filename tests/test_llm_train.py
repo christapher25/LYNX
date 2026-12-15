@@ -378,3 +378,54 @@ def test_config_gets_the_mlflow_uri_and_the_code_never_names_the_labeling_folder
     for f in (Path(tq.__file__), Path(job.__file__)):
         src = f.read_text(encoding="utf-8")
         assert "LABELING_DIR" not in src and "data/labeling" not in src, f.name
+
+
+# ----------------------------------------------------------------------------------------------------------------- TESTER round 1 (L3-test.md)
+def test_the_lora_initialisation_does_not_depend_on_what_ran_before_it():
+    def adapter(prelude):
+        model = tq.tiny_model(seed=0)
+        for _ in range(prelude):
+            torch.rand(7)                                           # stands in for the random draws of loading a 4-bit model
+        peft = tq.add_lora(model)
+        return {k: v.clone() for k, v in peft.state_dict().items() if "lora_A" in k}
+    a, b = adapter(0), adapter(5)
+    assert all(torch.equal(a[k], b[k]) for k in a)
+
+
+def test_a_duplicate_label_id_is_refused(data, tmp_path):
+    rows = list(csv.DictReader(open(data["labels"], newline="")))
+    dup = tmp_path / "labels_dup.csv"
+    with open(dup, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=LAB_COLS)
+        w.writeheader()
+        w.writerows(rows + [rows[0]])
+    with pytest.raises(tq.TrainRefused, match="duplicate"):
+        tq.load_labelled(tq.load_assignment(data["assignment"]), dup, data["items"], {"train", "tune"})
+
+
+def test_run_json_records_the_base_model_and_resume_refuses_another(data, tmp_path):
+    out = tmp_path / "o"
+
+    def die(step):
+        raise _Kill()
+    with pytest.raises(_Kill):
+        run(data, out, "--checkpoint-every", "1", on_step=die)
+    folder = folders(out)[0]
+    meta = json.loads((folder / "run.json").read_text())
+    assert meta["model"] == {"id": "tiny-random-qwen3", "revision": None}
+    meta["model"] = {"id": "Qwen/Qwen3-4B", "revision": "abc"}
+    (folder / "run.json").write_text(json.dumps(meta))
+    assert job.main(["--resume", str(folder), "--smoke"], gate_fn=lambda **k: None, mlflow_uri=(out / "mlruns").as_uri()) == job.EXIT_REFUSED
+
+
+@pytest.mark.parametrize("flag", ["--max-steps", "--checkpoint-every"])
+def test_a_zero_or_negative_cap_is_refused_not_read_as_no_cap(data, tmp_path, flag, capsys):
+    for v in ("0", "-1"):
+        assert run(data, tmp_path / "o", flag, v) == job.EXIT_REFUSED and not (tmp_path / "o").exists()
+    with pytest.raises(tq.TrainRefused):
+        tq.train(None, [], [], tmp_path, max_steps=0)
+
+
+def test_the_labeling_scan_of_l1_does_not_trip_over_this_modules_names():
+    src = Path(tq.__file__).read_text(encoding="utf-8")
+    assert "labels_" not in src and "LABELING_DIR" not in src and "data/labeling" not in src

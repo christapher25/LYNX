@@ -119,12 +119,12 @@ def load_assignment(path) -> dict:
     return out
 
 
-def load_labelled(assignment: dict, labels_path, items_path, splits) -> list[dict]:
+def load_labelled(assignment: dict, label_file, items_path, splits) -> list[dict]:
     """The label rows of the requested splits, joined to their item rows. Refuses: a test-named file; any label id that is not assigned, or is
     assigned `test`, or is outside `splits` (the whole file is refused, not filtered, so a mixed file can never be used by accident)."""
-    for p in (labels_path, items_path):
+    for p in (label_file, items_path):
         refuse_test_path(p)
-    labels = _read(labels_path)
+    labels = _read(label_file)
     for r in labels:
         split = assignment.get(r["item_id"])
         if split is None:
@@ -133,6 +133,9 @@ def load_labelled(assignment: dict, labels_path, items_path, splits) -> list[dic
             raise TrainRefused(f"label {r['item_id']}: assigned to the locked test; training code never reads it")
         if split not in splits:
             raise TrainRefused(f"label {r['item_id']}: split {split} is not one of {sorted(splits)}")
+    ids = [r["item_id"] for r in labels]
+    if len(set(ids)) != len(ids):
+        raise TrainRefused(f"label file: duplicate item_id {sorted({i for i in ids if ids.count(i) > 1})[:3]}")
     items = {r["item_id"]: r for r in _read(items_path) if assignment.get(r["item_id"]) not in (None, "test")}
     out = []
     for r in labels:
@@ -226,7 +229,9 @@ def real_model(model_name, revision, weights_dir):                         # pra
 
 
 def add_lora(model, cfg: TrainConfig = CONFIG):
+    import torch
     from peft import LoraConfig, get_peft_model
+    torch.manual_seed(cfg.seed)                                            # O-3 seed 0 on every path: the LoRA A matrices must not depend on what loaded before
     if cfg.gradient_checkpointing:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         model.enable_input_require_grads()
@@ -299,6 +304,9 @@ def train(model, train_examples, tune_examples, run_dir: Path, *, cfg: TrainConf
     """Train `model` (already a peft model) on `train_examples`. Resumes from run_dir/checkpoint.pt when it exists. Returns the final record.
     checkpoint_every / log_every / max_steps exist for the smoke test; a real run checkpoints and logs at every epoch end."""
     import torch
+    if max_steps is not None and max_steps <= 0:
+        raise TrainRefused("max_steps must be positive; 0 does not mean 'no cap'")
+    torch.manual_seed(cfg.seed)                                            # a fresh run starts from seed 0 (dropout masks); a resume then loads its saved state
     log = log or (lambda msg: None)
     track = track or (lambda step, metrics: None)
     params = [p for p in model.parameters() if p.requires_grad]
@@ -306,7 +314,7 @@ def train(model, train_examples, tune_examples, run_dir: Path, *, cfg: TrainConf
     spe = steps_per_epoch(len(train_examples), cfg)
     total = spe * cfg.epochs
     sched = make_schedule(opt, total, cfg)
-    stop_at = min(total, max_steps) if max_steps else total
+    stop_at = total if max_steps is None else min(total, max_steps)
     ckpt = run_dir / "checkpoint.pt"
     step, history, epoch_losses = 0, [], []
     if ckpt.exists():
