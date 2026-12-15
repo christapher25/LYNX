@@ -279,3 +279,37 @@ def test_invariance_of_no_items_is_an_empty_list_and_does_not_hide_a_planted_lea
     leaky = lambda item: good.extract(item) if "Alpha" in item.text else Result("non_event")           # noqa: E731
     items = [_item("Alpha Industries Limited has received an order worth Rs 50 crore.", when), dict(_item("Alpha Industries Limited has received an order worth Rs 9 crore.", when), id="X2")]
     assert {c["id"] for c in ev.check_invariance(leaky, items, subs)} == {"X1", "X2"}
+
+
+# ---- added after the mutant run ----------------------------------------------------------------------------------------------------------
+def test_an_empty_predicted_span_fails_the_verbatim_check():
+    sv, bad = ev.span_verbatim({"a": p("mna", span="")}, {"a": g("mna")})
+    assert sv == 0.0 and bad == ["a"]
+
+
+def test_invariance_flags_a_refusal_that_replaces_a_non_event():
+    good, Result, when, subs = _world()
+    text = "The board meeting is scheduled for next week to consider routine matters."
+    refuses_gamma = lambda item: Result("refused", "x") if "Gamma" in item.text else good.extract(item)      # noqa: E731
+    ch = ev.check_invariance(refuses_gamma, [_item(text.replace("The board", "The Alpha Industries Limited board"), when)], subs)
+    assert [c["substitute"] for c in ch] == ["Gamma Motors Limited"]
+
+
+def test_the_bootstrap_interval_equals_an_independent_resampling_with_the_same_generator():
+    gold, pred = {}, {}
+    rng = np.random.default_rng(1)
+    for k in range(120):
+        t = ["order_win", "mna"][k % 2]
+        gold[f"i{k:03d}"] = g(t)
+        pred[f"i{k:03d}"] = p(t if rng.random() < 0.75 else ["order_win", "mna"][(k + 1) % 2])
+    got = ev.bootstrap(gold, pred, n=300, seed=0)["macro_f1"]
+    ids = sorted(gold)
+    r = np.random.default_rng(0)
+    w = r.multinomial(len(ids), np.full(len(ids), 1 / len(ids)), size=300)
+    vals = []
+    for row in w:
+        pick = np.repeat(np.arange(len(ids)), row)
+        gc = [gold[ids[i]]["event_type"] for i in pick]
+        pc = [pred[ids[i]]["event_type"] for i in pick]
+        vals.append(ev.macro_f1(gc, pc))
+    assert got == pytest.approx([np.percentile(vals, 2.5), np.percentile(vals, 97.5)], abs=1e-9)
