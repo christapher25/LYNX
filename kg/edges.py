@@ -126,7 +126,7 @@ def month_starts(sessions) -> list[date]:
 
 
 def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, built_at=None, code_commit: str = "unknown",
-                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID) -> pd.DataFrame:
+                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID, start: date | None = None) -> pd.DataFrame:
     """Directed top-k correlation edges, rebuilt on the first session T of each month from trailing data only.
 
     The window is the `window` sessions ending at the session BEFORE T. A symbol needs `min_valid` valid returns in it and
@@ -140,7 +140,7 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
     parts = []
     for n, T in enumerate(starts):
         i = pos[T]
-        if i < window:
+        if i < window or (start is not None and T < start):
             continue
         win = returns.iloc[i - window:i]                          # rows for sessions[i-window] .. sessions[i-1]; nothing from T on
         uni = universe_by_year.get(T.year, set())
