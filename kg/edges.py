@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -134,6 +135,7 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
     (highest correlation, ties by name) become edges valid [T, next month's first session); the last month stays open.
     """
     sessions = list(sessions)
+    returns = returns.reindex(sessions)                           # align BY DATE: a frame missing a session must not shift the window onto day T
     pos = {s: i for i, s in enumerate(sessions)}
     starts = month_starts(sessions)
     built_at = built_at or datetime.now(timezone.utc).isoformat()
@@ -204,6 +206,8 @@ def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd
 # ---- storage ----------------------------------------------------------------------------------------------
 def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Path:
     """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file."""
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) or ".." in version:
+        raise ValueError(f"version {version!r} must be a plain name (letters, digits, _ . -)")
     out_dir = Path(kg_dir) / "edges"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{edge_type}__{version}.parquet"

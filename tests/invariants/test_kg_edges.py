@@ -191,3 +191,11 @@ def test_edges_are_written_versioned_and_never_overwritten(tmp_path):
         E.write_edges(ed, "same_sector", tmp_path, "v1")
     assert E.write_edges(ed, "same_sector", tmp_path, "v2").exists()
     assert len(pd.read_parquet(p)) == 1
+
+
+def test_a_version_that_would_leave_the_edges_folder_is_refused(tmp_path):
+    ed = E.same_sector_edges(_ann([("A", _t(2023, 3, 6), "Banks"), ("B", _t(2023, 3, 6), "Banks")]), SESS, SECTORS)
+    for bad in ("..\\x", "../x", "a/b", ""):
+        with pytest.raises(ValueError):
+            E.write_edges(ed, "same_sector", tmp_path, bad)
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
