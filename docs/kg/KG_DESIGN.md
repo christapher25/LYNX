@@ -76,6 +76,15 @@ No `confidence` column feeds features (O-1). v6 lists confidence, but a self-rep
   - the fetching host must be approved (www.nseindia.in is approved; niftyindices.com is not).
 - Until N1 exists, index_comembership is absent (PRISM_PREREG §8, A1, item A1.2a).
 
+**N1 APPROVED by the owner on 2026-12-15 (low priority):**
+- **Scope:** Nifty 50, Nifty Next 50, Nifty 100, Nifty 200, Nifty 500, Nifty Midcap 150 and Nifty Smallcap 250, from 2015.
+- **Source:** built from NSE's index-change announcements on the approved hosts only. Each row carries its source document (URL plus a verbatim quote).
+- **Automatic verification:** on every session date, each index has exactly its official member count (50, 50, 100, 200, 500, 150, 250).
+  - Every failing date is listed in the verification report.
+  - **A failing date is never patched by hand.**
+- **Order:** after L1-L3 and K1-K3; before R23-2b only if DEV-A is free; otherwise DEV-B after PRISM P2.
+- **Cut-off:** if N1 is not merged and verified by **2027-01-10**, the R-GAT ships with three edge types, as declared in PRISM_PREREG §8, A1.2a.
+
 ## 3. Edge types (owner's list)
 
 **Owner's build order (2026-12-15) asks for index-membership history "from data on disk". It is not on disk.**
