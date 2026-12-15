@@ -272,6 +272,7 @@ import requests as _rq
 
 def _make_pki(tmp_path, orgs):
     """A CA plus a leaf for localhost whose subject carries the given organisationName values (each in its own RDN)."""
+    pytest.importorskip("cryptography", reason="cryptography is not in requirements/base.txt")
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
