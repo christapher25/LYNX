@@ -10,6 +10,7 @@ import pytest
 
 from kg import edges as E
 
+DEFECT = lambda why: pytest.mark.xfail(strict=True, reason=why)   # flips to a failure when DEV fixes it: then remove the mark
 IST = timezone(timedelta(hours=5, minutes=30))
 SESS = [d.date() for d in pd.bdate_range("2023-01-02", "2024-06-28")]
 SECT = {"Banks": "Banking", "Finance": "Financial Services", "Misc": None}
@@ -230,3 +231,64 @@ def test_the_hundred_valid_returns_rule_at_the_boundary(valid, kept):
     ed = E.corr_knn_edges(r, SESS, _uni(r), start=T)
     live = ed[ed.valid_from == pd.Timestamp(T)]
     assert (("S00" in set(live.src)) == kept) and (("S00" in set(live.dst)) == kept)
+
+
+# ---- round 1 -----------------------------------------------------------------------------------------------------------------------------
+def test_a_returns_frame_with_a_timestamp_index_gives_the_same_edges_not_silence():
+    r = _returns(5)
+    a = E.corr_knn_edges(r, SESS, _uni(r), start=date(2023, 9, 1), built_at="x")
+    r2 = r.copy()
+    r2.index = pd.to_datetime(r2.index)
+    try:
+        b = E.corr_knn_edges(r2, SESS, _uni(r2), start=date(2023, 9, 1), built_at="x")
+    except (ValueError, TypeError, KeyError):
+        return
+    assert len(a) > 0 and len(b) == len(a)
+
+
+def test_a_frame_with_a_missing_session_gives_the_same_edges_as_the_full_frame_with_a_nan_row():
+    r = _returns(5)
+    T = [s for s in E.month_starts(SESS) if s > date(2023, 9, 1)][0]
+    gap = SESS[SESS.index(T) - 30]
+    full = r.copy()
+    full.loc[gap] = np.nan
+    short = r.drop(index=gap)
+    a = E.corr_knn_edges(full, SESS, _uni(r), start=T, built_at="x")
+    b = E.corr_knn_edges(short, SESS, _uni(r), start=T, built_at="x")
+    pd.testing.assert_frame_equal(a, b)
+
+
+def test_a_frame_with_extra_sessions_not_in_the_calendar_is_ignored_for_the_window():
+    r = _returns(5)
+    extra = r.copy()
+    extra.loc[date(2023, 9, 3)] = 5.0                              # a Sunday, not a session
+    extra = extra.sort_index()
+    T = [s for s in E.month_starts(SESS) if s > date(2023, 9, 1)][0]
+    pd.testing.assert_frame_equal(E.corr_knn_edges(r, SESS, _uni(r), start=T, built_at="x"), E.corr_knn_edges(extra, SESS, _uni(r), start=T, built_at="x"))
+
+
+def test_a_frame_with_duplicate_dates_fails_loudly_not_silently():
+    r = _returns(4)
+    dup = pd.concat([r, r.iloc[[5]]])
+    with pytest.raises(ValueError):
+        E.corr_knn_edges(dup, SESS, _uni(r), start=date(2023, 9, 1))
+
+
+@pytest.mark.parametrize("version", ["", ".", "..", "a/b", "a\\b", "../x", "..\\x", "a..b", "x y", "v1;", "C:x", "/abs"])
+def test_a_bad_version_is_refused_before_anything_is_created(tmp_path, version):
+    with pytest.raises(ValueError):
+        E.write_edges(E._empty(), "corr_knn", tmp_path / "kg", version)
+    assert not (tmp_path / "kg").exists()
+
+
+@pytest.mark.parametrize("version", ["v1", "20261216_024555", "2026-12-16", "v1.2"])
+def test_a_plain_version_is_accepted(tmp_path, version):
+    assert E.write_edges(E._empty(), "corr_knn", tmp_path / "kg", version).exists()
+
+
+@DEFECT("TESTER F2: only `version` was validated; `edge_type` is joined into the same path unchecked, so edge_type='../../x' writes outside the edges folder. "
+        "The script passes literals, so there is no exposure today. Fix: apply the same plain-name check to edge_type")
+def test_an_edge_type_that_would_leave_the_edges_folder_is_refused(tmp_path):
+    with pytest.raises(ValueError):
+        E.write_edges(E._empty(), "../../escape", tmp_path / "kg" / "a", "v1")
+    assert not (tmp_path / "kg" / "escape__v1.parquet").exists() and not list(tmp_path.rglob("escape__v1.parquet"))
