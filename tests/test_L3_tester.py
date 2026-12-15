@@ -235,3 +235,37 @@ def test_the_vram_trigger_compares_peak_allocated_gib_with_3_2_and_ignores_reser
     assert r["trigger1_fits_3_2_gb"] is True                          # allocated only: the CUDA context and the allocator cache are not in this figure
     assert tq.resource_triggers({"peak_vram_gb": 3.21, "seconds_per_step": 10.0, "total_steps": 100})["trigger1_fits_3_2_gb"] is False
     assert tq.resource_triggers({"peak_vram_gb": 1.0, "seconds_per_step": 3600.0 * 12 / 100 + 1, "total_steps": 100})["trigger2_over_12h"] is True
+
+
+# ---- added after the mutant run ------------------------------------------------------------------------------------------------------------
+def test_a_short_last_group_is_averaged_over_its_own_size_not_over_sixteen(tmp_path, monkeypatch):
+    data = D.make_data(tmp_path, n_train=20, n_tune=0, n_test=0)
+    real = tq._loss
+    monkeypatch.setattr(tq, "_loss", lambda model, ex, device: real(model, ex, device) * 0 + 1.0)       # every example costs exactly 1.0
+    recs = []
+    assert D.run(data, tmp_path / "out", log_every=1) == 0
+    for line in (_only(tmp_path / "out") / "metrics.jsonl").read_text().splitlines():
+        recs.append(json.loads(line))
+    assert recs and all(abs(r["train_loss"] - 1.0) < 1e-6 for r in recs), [r["train_loss"] for r in recs]
+
+
+def test_the_epoch_order_changes_between_epochs_and_is_the_same_for_a_repeat_run(tmp_path, monkeypatch):
+    data = D.make_data(tmp_path, n_train=20, n_tune=0, n_test=0)
+    runs = []
+    real = tq._loss
+    for k in range(2):
+        seen = []
+        monkeypatch.setattr(tq, "_loss", lambda model, ex, device, s=seen: (s.append(ex["item_id"]), real(model, ex, device))[1])
+        assert D.run(data, tmp_path / f"o{k}") == 0
+        runs.append(seen)
+    n = len(runs[0]) // 3
+    assert runs[0][:n] != runs[0][n:2 * n] and runs[0] == runs[1]
+
+
+def test_gradients_are_clipped_to_norm_one_every_step(tmp_path, monkeypatch):
+    data = D.make_data(tmp_path, n_train=20, n_tune=0, n_test=0)
+    calls = []
+    real = torch.nn.utils.clip_grad_norm_
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", lambda p, m, *a, **k: (calls.append(m), real(p, m, *a, **k))[1])
+    assert D.run(data, tmp_path / "out", "--max-steps", "3") == 0
+    assert calls == [1.0, 1.0, 1.0]
