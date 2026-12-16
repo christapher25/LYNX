@@ -164,7 +164,7 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
     use_amp = device.startswith("cuda")
     scaler = torch.amp.GradScaler(device="cuda", enabled=use_amp)
     mask_rng = np.random.default_rng([cfg.seed, 1_000_003])
-    steps_per_epoch = max(1, len(index) // cfg.batch)
+    steps_per_epoch = max(1, -(-len(index) // cfg.batch))      # ceil: the last batch of an epoch is smaller, no window is dropped (VERIFIER finding 2)
     epochs = cfg.n_epochs()
     total = steps_per_epoch * epochs
     if cfg.max_steps is not None:

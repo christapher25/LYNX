@@ -223,3 +223,55 @@ def test_the_final_state_is_checkpointed_so_resume_has_something_to_continue(tmp
     sub = _small_index(windows.eligible(idx, CUTOFF), 8)
     train.train_fold(ss, sub, _cfg(epochs=1), tmp_path / "r", device="cpu")
     assert (tmp_path / "r" / "checkpoint.pt").exists()
+
+
+def test_every_window_is_seen_once_per_epoch_when_the_batch_does_not_divide_the_set(tmp_path, monkeypatch):
+    ss, idx = _corpus()
+    sub = _small_index(windows.eligible(idx, CUTOFF), 10)           # 10 windows, batch 4: batches of 4, 4, 2
+    seen = []
+    real = train.make_batch
+    monkeypatch.setattr(train, "make_batch", lambda s, i, rows, rng: (seen.append(list(rows)), real(s, i, rows, rng))[1])
+    r = train.train_fold(ss, sub, _cfg(epochs=2), tmp_path / "run", input_files=[], code_commit="abc", device="cpu")
+    assert r.steps == 6 and [len(b) for b in seen] == [4, 4, 2, 4, 4, 2]
+    for ep in (seen[:3], seen[3:]):
+        assert sorted(x for b in ep for x in b) == list(range(10))
+
+
+def _oom_script(tmp_path, monkeypatch):
+    import torch
+    from scripts import prism_pretrain as pp
+    import data.trading_calendar as tc
+    sessions = [date(2011, 1, 3) + timedelta(days=i) for i in range(0, 4800)]
+    monkeypatch.setattr(tc, "trading_sessions", lambda *a, **k: sessions)
+    monkeypatch.setattr(pp, "_load", lambda limit: ([_series(n=1500, start="2011-01-03")], []))
+    monkeypatch.setattr(pp.tracking, "require_mlflow", lambda: None)
+
+    class T:
+        def __init__(self, *a, **k): pass
+        def log(self, *a, **k): pass
+        def end(self, *a, **k): pass
+    monkeypatch.setattr(pp.tracking, "Tracker", T)
+    monkeypatch.setattr(pp.time, "strftime", lambda fmt: "20261216_000000")
+    tried = []
+
+    def boom(*a, **k):
+        tried.append(k.get("cfg") or a[2])
+        raise RuntimeError("CUDA out of memory (simulated)")
+    monkeypatch.setattr(pp.train, "train_fold", boom)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    base = ["--device", "cpu", "--skip-gates", "--out-root", str(tmp_path / "out"), "--mlflow-uri", (tmp_path / "ml").as_uri()]
+    return pp, base, tried
+
+
+def test_a_real_fold_never_lowers_the_frozen_batch_on_out_of_memory(tmp_path, monkeypatch):
+    pp, base, tried = _oom_script(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        pp.main(["--fold", "2015", "--i-am-lead", *base])
+    assert len(tried) == 1 and tried[0].batch == 512
+
+
+def test_the_smoke_may_halve_the_batch_down_to_128_and_then_gives_up(tmp_path, monkeypatch):
+    pp, base, tried = _oom_script(tmp_path, monkeypatch)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        pp.main(["--smoke", "--max-steps", "2", "--batch", "512", *base])
+    assert [c.batch for c in tried] == [512, 256, 128]

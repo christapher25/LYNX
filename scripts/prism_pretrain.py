@@ -129,11 +129,13 @@ def main(argv=None) -> int:
             break
         except RuntimeError as e:
             tr.end({"failed": "oom" if _is_oom(e) else "error"})
-            if _is_oom(e) and batch > 128:
+            if _is_oom(e) and args.smoke and batch > 128:      # only the smoke may lower the batch: a real fold's batch 512 is frozen (PRISM_PREREG 1.2, 5)
                 logger.warning("out of memory at batch {}: retrying at {}", batch, batch // 2)
                 torch.cuda.empty_cache()
                 batch //= 2
                 continue
+            if _is_oom(e):
+                logger.error("out of memory at the frozen batch {}: a real fold never lowers it; LEAD must write an amendment", batch)
             raise
     wps = res.windows_seen / max(1e-9, res.seconds)
     print(f"SUMMARY steps={res.steps} windows_per_s={wps:.0f} peak_alloc_MiB={res.peak_alloc_mib:.0f} "
