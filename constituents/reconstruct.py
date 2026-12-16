@@ -38,6 +38,11 @@ def _prepare(changes: pd.DataFrame) -> list[tuple]:
     return rows
 
 
+def events(changes: pd.DataFrame) -> list[tuple]:
+    """Public: the changes as (visible_day, effective_date, kind 0=remove/1=add, isin), oldest first: the order reconstruction applies them."""
+    return _prepare(changes)
+
+
 def membership_by_session(index: str, base: pd.DataFrame, changes: pd.DataFrame, sessions) -> dict[date, frozenset]:
     """{session: frozenset of ISINs} for one index. `base` rows of that index must share one as_of date."""
     b = base[base["index"] == index]
