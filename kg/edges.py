@@ -206,8 +206,9 @@ def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd
 # ---- storage ----------------------------------------------------------------------------------------------
 def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Path:
     """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file."""
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) or ".." in version:
-        raise ValueError(f"version {version!r} must be a plain name (letters, digits, _ . -)")
+    for label, name in (("edge_type", edge_type), ("version", version)):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or ".." in name:
+            raise ValueError(f"{label} {name!r} must be a plain name (letters, digits, _ . -)")
     out_dir = Path(kg_dir) / "edges"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{edge_type}__{version}.parquet"

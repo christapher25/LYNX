@@ -199,3 +199,10 @@ def test_a_version_that_would_leave_the_edges_folder_is_refused(tmp_path):
         with pytest.raises(ValueError):
             E.write_edges(ed, "same_sector", tmp_path, bad)
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+@pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "a\\b", "../x", "..\\x", "a..b", "a b", "C:x", "/abs", None, 5])
+def test_edge_type_must_be_a_plain_name_and_nothing_is_created(tmp_path, bad):
+    with pytest.raises(ValueError):
+        E.write_edges(E._empty(), bad, tmp_path / "kg", "v1")
+    assert not (tmp_path / "kg").exists()

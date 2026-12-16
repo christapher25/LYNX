@@ -286,8 +286,6 @@ def test_a_plain_version_is_accepted(tmp_path, version):
     assert E.write_edges(E._empty(), "corr_knn", tmp_path / "kg", version).exists()
 
 
-@DEFECT("TESTER F2: only `version` was validated; `edge_type` is joined into the same path unchecked, so edge_type='../../x' writes outside the edges folder. "
-        "The script passes literals, so there is no exposure today. Fix: apply the same plain-name check to edge_type")
 def test_an_edge_type_that_would_leave_the_edges_folder_is_refused(tmp_path):
     with pytest.raises(ValueError):
         E.write_edges(E._empty(), "../../escape", tmp_path / "kg" / "a", "v1")
