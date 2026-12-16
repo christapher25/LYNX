@@ -577,21 +577,22 @@ def test_KNOWN_GAP_a_user_key_left_by_a_failed_create_whose_cleanup_also_failed_
     assert store.purge(log_dir=tmp_path, now=NOW + timedelta(days=3650))["orphan_keys"] == 0 and vault.has_user_key(uid)
 
 
-def test_KNOWN_GAP_purge_gate_is_the_exact_word_production_only(engine, vault, store, tmp_path, monkeypatch):
-    """INFO: LYNX_ENV=prod or live with retention unset does not refuse."""
+def test_purge_gate_refuses_an_unknown_environment_name_loudly(engine, vault, store, tmp_path, monkeypatch):
+    """R23-2c fixed the former known gap: LYNX_ENV=prod (or live) no longer silently means "not production"; an unknown value refuses."""
     monkeypatch.delenv("ACCOUNTING_RETENTION_YEARS", raising=False)
     monkeypatch.setenv("LYNX_ENV", "prod")
-    assert store.purge(log_dir=tmp_path, now=NOW)["accounts"] == 0
+    with pytest.raises(RuntimeError, match="LYNX_ENV"):
+        store.purge(log_dir=tmp_path, now=NOW)
 
 
-def test_KNOWN_GAP_retained_rows_with_a_null_date_stay_after_retention_is_configured_later(engine, vault, store, user, tmp_path, monkeypatch):
-    """INFO: rows written while the retention was unset keep retained_until NULL; setting the variable later does not date them."""
+def test_retained_rows_with_a_null_date_are_dated_once_the_retention_is_configured_later(engine, vault, store, user, tmp_path, monkeypatch):
+    """R23-2c fixed the former known gap: rows written while the retention was unset get their date when the variable is set."""
     monkeypatch.delenv("ACCOUNTING_RETENTION_YEARS", raising=False)
     monkeypatch.delenv("LYNX_ENV", raising=False)
     store.delete_user(user)
     monkeypatch.setenv("ACCOUNTING_RETENTION_YEARS", "1")
     r = store.purge(log_dir=tmp_path, now=NOW + timedelta(days=3650))
-    assert r["accounting"] == 0 and r["accounting_unset"] == 2
+    assert r["accounting"] == 2 and r["accounting_unset"] == 0
 
 
 def test_a_replace_that_fails_a_few_times_is_retried_and_the_change_lands(vault, monkeypatch):

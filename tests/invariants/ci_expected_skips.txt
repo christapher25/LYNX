@@ -10,6 +10,8 @@ tests/invariants/test_delivery_row_date.py::test_real_archive_slice_containing_a
 tests/invariants/test_pitstore_invariants.py::test_real_block_files_truncation_invariance | Stage 10 feature files not present
 tests/invariants/test_R23_0a_dev_safety.py::test_compose_refuses_to_start_without_the_passwords_when_docker_is_there | MAY-SKIP: no docker CLI on this machine (GitHub's runners have it and run the test)
 tests/test_R23-1b_postgres.py::test_the_user_store_round_trips_on_postgres_in_a_temporary_schema | MAY-SKIP: needs LYNX_PG_INTEGRATION=1 and DATABASE_URL
+tests/test_R23_2b_rate_limits.py::test_redis_store_counts_and_expires_on_a_real_redis | MAY-SKIP: needs LYNX_REDIS_INTEGRATION=1 and a running Redis
+tests/test_R23_2b_rate_limits.py::test_a_wrong_redis_password_is_a_store_down_error_without_the_password | MAY-SKIP: needs LYNX_REDIS_INTEGRATION=1 and a running Redis
 tests/invariants/test_prism_train.py::test_parameter_count_is_about_4_8_million | torch is not installed in the CI venv (requirements/base.txt only); the test runs wherever torch is present
 tests/invariants/test_prism_train.py::test_the_mask_token_replaces_masked_patches_so_their_content_cannot_reach_the_output | torch is not installed in the CI venv (requirements/base.txt only); the test runs wherever torch is present
 tests/invariants/test_prism_train.py::test_loss_is_over_masked_patches_only | torch is not installed in the CI venv (requirements/base.txt only); the test runs wherever torch is present

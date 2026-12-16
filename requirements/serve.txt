@@ -1,7 +1,12 @@
 -r base.txt
 fastapi
 uvicorn
-redis
+redis==8.2.0
+webauthn==3.0.1
+cbor2==6.3.0
+pyOpenSSL==26.5.1
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
 prefect
 mlflow
 cryptography==51.0.1
