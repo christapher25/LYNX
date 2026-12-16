@@ -164,10 +164,12 @@ def test_every_other_method_is_405(client, path, method):
     assert r.status_code == 405
 
 
-def test_the_app_has_get_routes_only():
+def test_the_app_has_get_routes_only_apart_from_the_sign_in_posts():
+    """R23-2c: the only non-GET routes are the passkey POSTs, all under /v1/auth/ (so the rate limiter's stricter sign-in class covers every one)."""
     app = create_app(snapshot_path=None, token_hashes_path=None)
-    methods = {m for r in app.routes for m in (getattr(r, "methods", None) or set())}
-    assert methods <= {"GET", "HEAD"}
+    posts = {r.path for r in app.routes if "POST" in (getattr(r, "methods", None) or set())}
+    others = {m for r in app.routes for m in (getattr(r, "methods", None) or set())} - {"GET", "HEAD", "POST"}
+    assert not others and posts and all(p.startswith("/v1/auth/") for p in posts)
 
 
 def test_no_docs_or_schema_endpoints(client):

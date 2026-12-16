@@ -204,6 +204,9 @@ def _accounting_retention_years():
     raise RuntimeError("ACCOUNTING_RETENTION_YEARS must be a whole number of years from 1 to 50")
 
 
+_KNOWN_ENVS = ("development", "test", "production")
+
+
 def __getattr__(name: str):
     """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily; so do the API settings."""
     if name == "DATABASE_URL":
@@ -213,7 +216,16 @@ def __getattr__(name: str):
     if name == "ACCOUNTING_RETENTION_YEARS":
         return _accounting_retention_years()
     if name == "LYNX_ENV":
-        return (os.environ.get("LYNX_ENV") or "development").strip().lower()
+        env = (os.environ.get("LYNX_ENV") or "development").strip().lower()
+        if env not in _KNOWN_ENVS:                                             # "prod" or "live" must not silently mean "not production"
+            raise RuntimeError("LYNX_ENV must be one of: " + ", ".join(_KNOWN_ENVS) + " (the value is not echoed)")
+        return env
+    if name == "WEBAUTHN_RP_ID":
+        return _require_env("WEBAUTHN_RP_ID")
+    if name == "WEBAUTHN_ORIGIN":
+        return _require_env("WEBAUTHN_ORIGIN")
+    if name == "WEBAUTHN_RP_NAME":
+        return _require_env("WEBAUTHN_RP_NAME")
     if name == "API_ALLOWED_ORIGINS":
         return _api_allowed_origins()
     if name == "REDIS_URL":

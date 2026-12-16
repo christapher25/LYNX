@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from loguru import logger
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, create_engine, delete, inspect, select
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, create_engine, delete, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -114,6 +114,49 @@ class AccountEvent(Base):
     event: Mapped[str] = mapped_column(String(32))
     actor: Mapped[str] = mapped_column(String(16))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class PasskeyCredential(Base):
+    """R23-2c (AUTH-1): one passkey. The public key is not personal data; the device label is (ciphertext under the user's own key)."""
+    __tablename__ = "passkey_credential"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("app_user.id"), index=True)
+    credential_id: Mapped[str] = mapped_column(String(512), unique=True)                          # base64url; one credential belongs to ONE user
+    public_key: Mapped[str] = mapped_column(Text)                                                 # base64url COSE key
+    sign_count: Mapped[int] = mapped_column(Integer)
+    device_label: Mapped[str] = mapped_column(Text)                                               # ciphertext
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthChallenge(Base):
+    """A WebAuthn challenge, kept server-side: single-use (deleted when consumed) with a short expiry. Only the SHA-256 of the challenge is stored."""
+    __tablename__ = "auth_challenge"
+    challenge_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16))                                              # register | login
+    user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)                        # set for a registration, None for a login
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AuthSession(Base):
+    """AUTH-4: the server-side session (and the refresh-token family). Revoked = refused on the very next request; nothing is cached."""
+    __tablename__ = "auth_session"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("app_user.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class AuthToken(Base):
+    """AUTH-3: access (<= 15 minutes) and refresh tokens, as SHA-256 hashes only (DATA-5). A refresh token is used once; presenting a used one revokes
+    the session."""
+    __tablename__ = "auth_token"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(36), ForeignKey("auth_session.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(8))                                                  # access | refresh
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class AccountingRecord(Base):
@@ -270,6 +313,11 @@ class UserStore:
                 s.add(AccountingRecord(user_id=user_id, kind="consent", value=entry, retained_until=until, created_at=now))
             s.flush()
             s.execute(delete(ConsentRecord).where(ConsentRecord.user_id == user_id))
+            sessions = select(AuthSession.id).where(AuthSession.user_id == user_id)
+            s.execute(delete(AuthToken).where(AuthToken.session_id.in_(sessions)))
+            s.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
+            s.execute(delete(AuthChallenge).where(AuthChallenge.user_id == user_id))
+            s.execute(delete(PasskeyCredential).where(PasskeyCredential.user_id == user_id))
             s.execute(delete(AppUser).where(AppUser.id == user_id))
             self._write_event(s, user_id, "deleted", actor, now)
         try:
@@ -352,8 +400,11 @@ class UserStore:
             except Exception:
                 shred_failed += 1
         removed, unset = 0, 0
+        years = config.ACCOUNTING_RETENTION_YEARS
         with Session(self.engine) as s, s.begin():
             for r in s.execute(select(AccountingRecord)).scalars().all():
+                if r.retained_until is None and years:                         # R23-2c: the retention was set after the row was written: date it now
+                    r.retained_until = _add_years(as_utc(r.created_at), years)
                 if r.retained_until is None:
                     unset += 1
                 elif as_utc(r.retained_until) <= now:
