@@ -24,7 +24,7 @@ import config
 from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
 from api.disclaimer import DISCLAIMER
 from api.privacy import scrubber
-from api.snapshot import Gate, Snapshot, load_snapshot
+from api.snapshot import Gate, Snapshot, load_snapshot, load_trusted_keys
 
 STALE_AFTER_DAYS = 10
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -125,7 +125,8 @@ class _Unavailable(Exception):
         self.detail = detail
 
 
-def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG) -> FastAPI:
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, trusted_keys_path=_FROM_CONFIG,
+               allow_test_keys=None) -> FastAPI:
     """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
     Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
     "not configured"."""
@@ -134,6 +135,11 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     def snap_path():
         return config.SIGNAL_SNAPSHOT_PATH if snapshot_path is _FROM_CONFIG else snapshot_path
+
+    def load_snap():
+        """P-EXPORT: verify the signature against the trusted keys (re-read per request, so a rotation is picked up), then validate. None -> 503."""
+        keys_path = config.SNAPSHOT_TRUSTED_KEYS_PATH if trusted_keys_path is _FROM_CONFIG else trusted_keys_path
+        return load_snapshot(snap_path(), load_trusted_keys(keys_path), allow_test_keys)
 
     def tok_path():
         return config.API_TOKEN_HASHES_PATH if token_hashes_path is _FROM_CONFIG else token_hashes_path
@@ -178,7 +184,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
                 raise _Deny(401)
             if not tier_allows(got, tier):
                 raise _Deny(403)
-            snap = load_snapshot(snap_path())
+            snap = load_snap()
             if snap is None:
                 raise _Unavailable("no valid snapshot")
             return snap
@@ -196,7 +202,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "snapshot": "present" if load_snapshot(snap_path()) is not None else "absent"}
+        return {"status": "ok", "snapshot": "present" if load_snap() is not None else "absent"}
 
     @app.get("/v1/lite/summary", response_model=Summary)
     def lite_summary(s: Snapshot = Depends(require("lite"))):

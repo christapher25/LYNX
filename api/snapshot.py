@@ -1,23 +1,32 @@
-"""The signal snapshot contract (schema_version 1) and its validator.
+"""The signal snapshot contract (schema_version 2, signed; docs/contracts/SNAPSHOT_CONTRACT.md) and its verifier.
 
-The API serves exactly one file, config.SIGNAL_SNAPSHOT_PATH, after validating it against these models. Extra fields are forbidden at every
+The API serves exactly one file, config.SIGNAL_SNAPSHOT_PATH: {"payload": {...}, "signature": {"alg", "key_id", "sig"}}. The Ed25519 signature over the
+canonical payload bytes is verified FIRST, against a key in the trusted-key file (config.SNAPSHOT_TRUSTED_KEYS_PATH); only then is the payload validated
+against these models. A schema_version 1 file (no signature) is refused. A key_id beginning TEST- is trusted only when allow_test_keys is set (tests). Extra fields are forbidden at every
 level, so a row can carry neither its own disclaimer nor a stop or a target: the current baseline is hold-to-horizon (M3_PREREG section 3:
 entry at the next session's open, exit at the horizon-end close, no stop, no target) and a missing value is never invented. A file that
 fails validation is not served at all (load_snapshot returns None), never partly.
 
-    python -m api.snapshot validate PATH      # exit 0 valid, 1 invalid or unreadable
+    python -m api.snapshot validate PATH KEYS  # exit 0 valid, 1 invalid or unreadable
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from loguru import logger
+from api.disclaimer import DISCLAIMER
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator
 
 ENTRY_RULE = "next session open"
+ALLOW_TEST_KEYS = False       # only the test suite sets this (conftest); no production code path does. The per-call argument overrides it
 
 
 def exit_rule(horizon: int) -> str:
@@ -51,13 +60,15 @@ class SignalRow(_Strict):
 
 
 class Snapshot(_Strict):
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     decision_date: date
+    data_through: date
     generated_at_utc: datetime
     model_version: str = Field(min_length=1)
     gate: Gate
     source: str = Field(min_length=1)
     horizons: list[StrictInt] = Field(min_length=1)
+    disclaimer: str
     signals: list[SignalRow]
 
     @field_validator("generated_at_utc")
@@ -69,6 +80,10 @@ class Snapshot(_Strict):
 
     @model_validator(mode="after")
     def _consistent(self):
+        if self.data_through != self.decision_date:
+            raise ValueError("data_through must equal decision_date")
+        if self.disclaimer != DISCLAIMER:
+            raise ValueError("disclaimer is not the approved text")
         if len(set(self.horizons)) != len(self.horizons):
             raise ValueError("horizons must be unique")
         keys = [(r.symbol, r.horizon) for r in self.signals]
@@ -85,37 +100,96 @@ class Snapshot(_Strict):
         return self
 
 
-def parse_snapshot(raw: bytes | str) -> Snapshot:
-    """Raises ValidationError (a ValueError) on any violation, including malformed JSON."""
-    return Snapshot.model_validate_json(raw)
+class SnapshotRefused(ValueError):
+    """The file is not served: bad shape, unknown or test-only key, failed signature, or an invalid payload."""
 
 
-def load_snapshot(path) -> Snapshot | None:
-    """The validated snapshot, or None when the path is unset, missing, unreadable or invalid. Logs the file NAME only."""
+def canonical_bytes(payload: dict) -> bytes:
+    """The bytes that are signed (contract section 3). allow_nan=False: a NaN can never be signed."""
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def load_trusted_keys(path) -> dict[str, bytes]:
+    """key_id -> 32-byte public key from the trusted-key file: one key object, or {"keys": [objects]}. Empty when unset, missing or unreadable."""
+    if path is None:
+        return {}
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_no_constant)
+        items = doc["keys"] if isinstance(doc, dict) and "keys" in doc else [doc]
+        out = {}
+        for k in items:
+            if k["alg"] != "Ed25519":
+                continue
+            raw = base64.b64decode(k["public_key_b64"], validate=True)
+            if len(raw) == 32 and isinstance(k["key_id"], str) and k["key_id"]:
+                out[k["key_id"]] = raw
+        return out
+    except (OSError, ValueError, KeyError, TypeError, binascii.Error):
+        return {}
+
+
+def parse_snapshot(raw: bytes | str, keys: dict[str, bytes], allow_test_keys: bool | None = None) -> Snapshot:
+    """Verify, then validate. Raises SnapshotRefused (a ValueError) on anything wrong: malformed JSON, an unsigned or v1 file, an unknown key, a
+    TEST- key outside tests, a bad signature, or an invalid payload."""
+    try:
+        doc = json.loads(raw, parse_constant=_no_constant)
+    except (ValueError, RecursionError) as e:
+        raise SnapshotRefused("not valid JSON") from e
+    if not isinstance(doc, dict) or set(doc) != {"payload", "signature"} or not isinstance(doc["payload"], dict):
+        raise SnapshotRefused("not a signed snapshot (payload and signature are required)")
+    sig = doc["signature"]
+    if not isinstance(sig, dict) or set(sig) != {"alg", "key_id", "sig"} or sig["alg"] != "Ed25519" or not all(isinstance(sig[k], str) for k in sig):
+        raise SnapshotRefused("bad signature block")
+    key_id = sig["key_id"]
+    if allow_test_keys is None:
+        allow_test_keys = ALLOW_TEST_KEYS
+    if key_id.startswith("TEST-") and not allow_test_keys:
+        raise SnapshotRefused("a TEST- key is not trusted outside the test suite")
+    if key_id not in keys:
+        raise SnapshotRefused("unknown key_id")
+    try:
+        signature = base64.b64decode(sig["sig"], validate=True)
+        if len(signature) != 64:
+            raise ValueError("signature is not 64 bytes")
+        Ed25519PublicKey.from_public_bytes(keys[key_id]).verify(signature, canonical_bytes(doc["payload"]))
+    except (ValueError, binascii.Error, InvalidSignature) as e:
+        raise SnapshotRefused("signature does not verify") from e
+    try:
+        return Snapshot.model_validate(doc["payload"])
+    except ValidationError as e:
+        raise SnapshotRefused(str(e).splitlines()[0]) from e
+
+
+def load_snapshot(path, keys: dict[str, bytes] | None = None, allow_test_keys: bool | None = None) -> Snapshot | None:
+    """The verified, validated snapshot, or None when the path is unset, missing, unreadable, unsigned or invalid. Logs the file NAME only."""
     if path is None:
         return None
     p = Path(path)
     try:
-        return parse_snapshot(p.read_bytes())
+        return parse_snapshot(p.read_bytes(), {} if keys is None else keys, allow_test_keys)
     except FileNotFoundError:
         return None
-    except (OSError, ValidationError, ValueError, RecursionError) as e:
-        logger.warning("signal snapshot {} is invalid and is not served: {}", p.name, str(e).splitlines()[0])
+    except (OSError, ValueError, RecursionError) as e:
+        logger.warning("signal snapshot {} is not served: {}", p.name, str(e).splitlines()[0])
         return None
 
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2 or argv[0] != "validate":
-        print("usage: python -m api.snapshot validate PATH", file=sys.stderr)
+    if len(argv) != 3 or argv[0] != "validate":
+        print("usage: python -m api.snapshot validate PATH TRUSTED_KEYS_FILE", file=sys.stderr)
         return 2
     p = Path(argv[1])
     try:
-        s = parse_snapshot(p.read_bytes())
+        s = parse_snapshot(p.read_bytes(), load_trusted_keys(argv[2]))
     except OSError as e:
         print(f"INVALID: cannot read {p}: {e.strerror}")
         return 1
-    except (ValidationError, ValueError) as e:
+    except ValueError as e:
         print(f"INVALID: {p}\n{e}")
         return 1
     published = sum(r.published for r in s.signals)
