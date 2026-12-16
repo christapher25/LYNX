@@ -50,8 +50,8 @@ class SymbolMaster:
 
     def other_names(self, symbol: str, text: str) -> list[str]:
         """Names of the other companies that occur in `text` (a cheap substring pre-filter keeps the pattern small)."""
-        low = text.lower()
-        return [a for a, sym in self._all if sym != symbol and a.lower() in low]
+        low = " ".join(text.lower().split())
+        return [a for a, sym in self._all if sym != symbol and " ".join(a.lower().split()) in low]
 
 
 @dataclass
@@ -86,8 +86,8 @@ class Extractor:
 
     def extract(self, item: Item) -> Result:
         led = {"id": item.id, "symbol": item.symbol}
-        if scrubber.scrub(item.text) != item.text:
-            return Result("refused", "announcement text holds a secret or personal-data pattern", ledger=led)
+        # The secret check runs on the prompt (below), i.e. on what the model will see: the scrubber caps a message at 8,000 characters, so checking the whole
+        # original would refuse every long benign announcement that the 512-token truncation exists for. The cut-off part never leaves this function.
         masked = masking.mask(item.text, self.master.own_names(item.symbol, item.isin), self.master.other_names(item.symbol, item.text))
         try:
             p = prompt_mod.build_prompt(self.template_id, masked.text, self.backend.count_tokens)

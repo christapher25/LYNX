@@ -438,3 +438,79 @@ def test_the_llm_code_never_names_the_labeling_folder_or_labels():
     for f in list((root / "llm").glob("*.py")) + [root / "scripts" / "llm_extract.py"]:
         src = f.read_text(encoding="utf-8")
         assert "LABELING_DIR" not in src and "data/labeling" not in src and "labels_" not in src, f.name
+
+
+# ------------------------------------------------------------------------------------------------------------- TESTER round 1 (L1-test.md)
+@pytest.mark.parametrize("name_in_text", ["Alpha  Industries Limited", "Alpha\nIndustries Limited", "Alpha\tIndustries Limited", "Alpha\u00a0Industries Limited",
+                                          "Alpha \n Industries Limited"])
+def test_a_company_name_split_by_odd_whitespace_is_still_masked(master, name_in_text):
+    seen = []
+    ex = extractor(master, bk.ScriptedBackend(lambda p: seen.append(p) or '{"is_event": false}'))
+    ex.extract(item(f"{name_in_text} has received an order. Beta\nPharma  Limited was the buyer."))
+    prompt = bk.announcement_of(seen[0])
+    assert "Alpha" not in prompt and "Industries" not in prompt and "Pharma" not in prompt and "[COMPANY]" in prompt and "[OTHER_1]" in prompt
+
+
+def test_the_masked_span_of_a_wrapped_name_is_unmasked_to_the_original_words(master):
+    text = "Alpha\nIndustries Limited has received an order worth Rs 50 crore."
+    r = extractor(master, bk.ScriptedBackend(GOOD % "[COMPANY] has received an order")).extract(item(text))
+    assert r.status == "event" and r.row["source_span"] == "Alpha\nIndustries Limited has received an order"
+
+
+def test_a_long_benign_announcement_is_truncated_not_refused_as_a_secret(master):
+    text = "Alpha Industries Limited has received an order. " + " ".join(f"detail{i}" for i in range(2500))
+    assert len(text) > 8000
+    r = extractor(master).extract(item(text))
+    assert r.status == "event" and r.row["truncated"] is True
+
+
+def test_a_secret_in_the_part_the_model_sees_is_still_refused(master):
+    backend = bk.ScriptedBackend('{"is_event": false}')
+    r = extractor(master, backend).extract(item(ORDER_TEXT + " Authorization: Bearer abcdefghijklmnop0123456789"))
+    assert r.status == "refused" and backend.calls == 0
+
+
+def test_resume_with_a_different_model_or_symbol_master_is_refused(tmp_path):
+    class Dies(bk.FakeBackend):
+        def generate(self, prompt):
+            raise Killed()
+    with pytest.raises(Killed):
+        run(tmp_path, backend=Dies())
+    (folder,) = only_run(tmp_path)
+
+    class Other(bk.FakeBackend):
+        model_id = "other-model"
+    assert job.main(["--resume", str(folder)], backend=Other(), sessions=SESSIONS) == job.EXIT_BAD_INPUT
+    meta = json.loads((folder / "run.json").read_text())
+    master_copy = tmp_path / "master.csv"
+    master_copy.write_text(Path(meta["symbol_master"]).read_text() + "ZETA,INE000F01015,Zeta Limited\n")
+    meta["symbol_master"] = str(master_copy)
+    (folder / "run.json").write_text(json.dumps(meta))
+    assert job.main(["--resume", str(folder)], backend=bk.FakeBackend(), sessions=SESSIONS) == job.EXIT_BAD_INPUT
+
+
+def test_duplicate_ids_in_the_input_are_refused_not_silently_skipped(tmp_path, capsys):
+    src = pd.read_csv(FIX / "announcements.csv", dtype=str)
+    dup = pd.concat([src, src.iloc[[0]].assign(text="Alpha Industries Limited has received an order worth Rs 9 crore.")])
+    path = tmp_path / "dup.csv"
+    dup.to_csv(path, index=False)
+    assert run(tmp_path / "o", "--dry-run", input_path=path) == job.EXIT_BAD_INPUT
+    assert "duplicate ids" in capsys.readouterr().err and not (tmp_path / "o").exists()
+
+
+def test_resume_on_the_real_backend_path_compares_the_model_too(tmp_path, monkeypatch):
+    class Dies(bk.FakeBackend):
+        def generate(self, prompt):
+            raise Killed()
+    with pytest.raises(Killed):
+        run(tmp_path, backend=Dies())
+    (folder,) = only_run(tmp_path)
+
+    class RealStandIn(bk.FakeBackend):                                   # what config now names: another model than the run's
+        model_id, model_revision = "Qwen/Qwen3-4B", "abc123"
+
+        def __init__(self, *a, **k):
+            pass
+    monkeypatch.setattr(bk, "TransformersBackend", RealStandIn)
+    assert job.main(["--resume", str(folder)], sessions=SESSIONS, gate_fn=lambda **k: None) == job.EXIT_BAD_INPUT
+    assert not (folder / "events.parquet").exists()

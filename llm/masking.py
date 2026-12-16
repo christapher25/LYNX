@@ -15,26 +15,36 @@ class MaskedText:
     others: dict = field(default_factory=dict)             # placeholder -> the master name that matched first
 
 
+def _norm(name: str) -> str:
+    """A name with any run of whitespace (spaces, tabs, newlines, no-break spaces) as one space, lower case: the key a match is looked up by."""
+    return " ".join(name.split()).lower()
+
+
+def _loose(name: str) -> str:
+    """The name as a pattern in which every gap between words matches any run of whitespace, so a name wrapped over a line still matches."""
+    return r"[\s\u00a0]+".join(re.escape(w) for w in name.split())
+
+
 def _pattern(names):
-    ordered = sorted({n for n in names if n and n.strip()}, key=lambda n: (-len(n), n.lower()))
+    ordered = sorted({" ".join(n.split()) for n in names if n and n.strip()}, key=lambda n: (-len(n), n.lower()))
     if not ordered:
         return None
-    return re.compile(r"(?<![\w])(?:" + "|".join(re.escape(n) for n in ordered) + r")(?![\w])", re.IGNORECASE)
+    return re.compile(r"(?<![\w])(?:" + "|".join(_loose(n) for n in ordered) + r")(?![\w])", re.IGNORECASE)
 
 
 def mask(text: str, company_names, other_names=()) -> MaskedText:
     """company_names: the announcing company's name(s), ticker and ISIN. other_names: every other name of the symbol master. A name in both
     lists belongs to the announcing company. One pass over the text with the longest name first, so "Alpha Industries Limited" is not eaten by
     "Alpha Industries"."""
-    own = {n.lower(): "[COMPANY]" for n in company_names if n and n.strip()}
-    others = {n.lower(): n for n in other_names if n and n.strip() and n.lower() not in own}
+    own = {_norm(n): "[COMPANY]" for n in company_names if n and n.strip()}
+    others = {_norm(n): n for n in other_names if n and n.strip() and _norm(n) not in own}
     pat = _pattern(list(own) + list(others))
     if pat is None:
         return MaskedText(text, text)
     out, repl, numbering, seen = [], [], {}, {}
     pos = masked_len = 0
     for m in pat.finditer(text):
-        key = m.group(0).lower()
+        key = _norm(m.group(0))
         if key in own:
             token = "[COMPANY]"
         else:

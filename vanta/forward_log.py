@@ -556,8 +556,9 @@ class ModelStore:
         return sha256_file(self.dir(year) / "manifest.json")
 
     def fit(self, year: int, trainer: Callable[[int, int, int, Path], None], training_panel: pd.DataFrame, *,
-            guard: CodeGuard | None = None) -> str:
-        """trainer(horizon, run, seed, dest) writes one model file. Refuses if the year's models exist or any input is empty over the
+            guard: CodeGuard | None = None, provenance: dict | None = None) -> str:
+        """trainer(horizon, run, seed, dest) writes one model file. `provenance` (R24-6): extra manifest fields, the year-boundary source
+        and the SHA-256 of the holiday list when the boundary came from it. Refuses if the year's models exist or any input is empty over the
         training panel. Written to a temporary folder and renamed, so a refusal or a failure leaves no half set."""
         if guard is not None:
             guard.check()
@@ -582,6 +583,8 @@ class ModelStore:
                         files[name] = sha256_file(tmp / name)
             manifest = dict(year=int(year), cols=self.cols, horizons=list(HORIZONS), runs=list(RUNS), files=files,
                             params={str(h): B1_PARAMS[h] for h in HORIZONS})
+            if provenance:
+                manifest.update(provenance)
             (tmp / "manifest.json").write_bytes(_json_bytes(manifest))
             tmp.rename(self.dir(year))
         except BaseException:
