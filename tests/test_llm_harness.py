@@ -496,3 +496,21 @@ def test_duplicate_ids_in_the_input_are_refused_not_silently_skipped(tmp_path, c
     dup.to_csv(path, index=False)
     assert run(tmp_path / "o", "--dry-run", input_path=path) == job.EXIT_BAD_INPUT
     assert "duplicate ids" in capsys.readouterr().err and not (tmp_path / "o").exists()
+
+
+def test_resume_on_the_real_backend_path_compares_the_model_too(tmp_path, monkeypatch):
+    class Dies(bk.FakeBackend):
+        def generate(self, prompt):
+            raise Killed()
+    with pytest.raises(Killed):
+        run(tmp_path, backend=Dies())
+    (folder,) = only_run(tmp_path)
+
+    class RealStandIn(bk.FakeBackend):                                   # what config now names: another model than the run's
+        model_id, model_revision = "Qwen/Qwen3-4B", "abc123"
+
+        def __init__(self, *a, **k):
+            pass
+    monkeypatch.setattr(bk, "TransformersBackend", RealStandIn)
+    assert job.main(["--resume", str(folder)], sessions=SESSIONS, gate_fn=lambda **k: None) == job.EXIT_BAD_INPUT
+    assert not (folder / "events.parquet").exists()

@@ -145,11 +145,6 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
             print("refused: the input file changed since the run started", file=sys.stderr)
             return EXIT_BAD_INPUT
         template, limit = meta["template"], meta["limit"]
-        have = {"id": backend.model_id, "revision": backend.model_revision, "adapter_sha256": backend.adapter_sha256} if backend is not None else \
-            ({"id": "fake-rules", "revision": "0", "adapter_sha256": None} if args.dry_run else None)
-        if have is not None and have != meta["model"]:
-            print(f"refused: the backend {have} is not the run's model {meta['model']}", file=sys.stderr)
-            return EXIT_BAD_INPUT
         if meta.get("symbol_master_sha256") and sha256_file(master_path) != meta["symbol_master_sha256"]:
             print("refused: the symbol master changed since the run started", file=sys.stderr)
             return EXIT_BAD_INPUT
@@ -170,6 +165,11 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
     if backend is None:
         backend = backend_mod.FakeBackend() if args.dry_run else backend_mod.TransformersBackend(
             config.LLM_MODEL_NAME, config.LLM_MODEL_REVISION, config.LLM_WEIGHTS_DIR)
+    if args.resume:                                                       # after the backend exists, so the real-backend path is compared too
+        have = {"id": backend.model_id, "revision": backend.model_revision, "adapter_sha256": backend.adapter_sha256}
+        if have != meta["model"]:
+            print(f"refused: the backend {have} is not the run's model {meta['model']}", file=sys.stderr)
+            return EXIT_BAD_INPUT
     if sessions is None:
         from data.trading_calendar import trading_sessions
         sessions = trading_sessions()
