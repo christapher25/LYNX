@@ -49,6 +49,7 @@ def build_entities(windows, names: dict | None = None, as_of_day: date | None = 
         if last < first:
             raise ValueError(f"window of {sym}/{isin} ends before it starts")
         rows.append((isin, sym, first, last))
+    rows = list(dict.fromkeys(rows))                                # the same window listed twice is one span
     if not rows:
         return pd.DataFrame({c: pd.Series(dtype="object") for c in ENTITY_COLUMNS})
     latest = max(last for _, _, _, last in rows)

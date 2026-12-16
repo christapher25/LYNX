@@ -16,12 +16,20 @@ from kg.edges import EDGE_COLUMNS, _empty
 
 PROMOTER_EDGE_COLUMNS = EDGE_COLUMNS + ["src_isin", "dst_isin"]
 _ISIN = re.compile(r"IN[A-Z0-9]{10}")
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _date(text: str):
+    """None for an empty cell, a Timestamp for a strict YYYY-MM-DD, else "bad". No other format is guessed (03/04/2026 is 4 March or 3 April), and a time
+    or a timezone is not a date."""
+    text = text.strip()
+    if not text:
+        return None
+    if not _ISO_DATE.fullmatch(text):
+        return "bad"
     try:
-        return pd.Timestamp(text).normalize() if text.strip() else None
-    except (ValueError, TypeError):
+        return pd.Timestamp(datetime.strptime(text, "%Y-%m-%d"))
+    except ValueError:
         return "bad"
 
 
@@ -41,6 +49,9 @@ def load_promoter_groups(path, built_at=None, code_commit: str = "unknown") -> t
         v_on = _date(r["verified_on"])
         if v_on is None or isinstance(v_on, str):
             skipped.append((*who, "verified without a valid verified_on date"))
+            continue
+        if not r["filled_by"].strip():
+            skipped.append((*who, "filled_by is empty"))
             continue
         if not r["verified_by"].strip() or r["verified_by"].strip().lower() == r["filled_by"].strip().lower() or r["verified_by"].strip().upper() == "AGENT":
             skipped.append((*who, "verified_by is empty, the filler or an agent"))
@@ -66,8 +77,8 @@ def load_promoter_groups(path, built_at=None, code_commit: str = "unknown") -> t
         for x in range(len(rows)):
             for y in range(x + 1, len(rows)):
                 a, b = rows[x], rows[y]
-                if a["symbol"] == b["symbol"]:
-                    continue
+                if a["symbol"] == b["symbol"] or a["isin"] == b["isin"]:
+                    continue                                       # one company under two names (or twice) is never its own neighbour
                 lo = max(a["start"], b["start"])
                 ends = [e for e in (a["end"], b["end"]) if e is not None]
                 hi = min(ends) if ends else pd.NaT

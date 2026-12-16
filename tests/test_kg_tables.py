@@ -233,3 +233,42 @@ def test_the_new_code_never_prints_and_never_names_the_labeling_folder():
     for f in ("kg/entities.py", "kg/promoter.py", "scripts/kg_build_tables.py"):
         src = (root / f).read_text(encoding="utf-8")
         assert "print(" not in src and "LABELING_DIR" not in src, f
+
+
+# --------------------------------------------------------------------------------------------------------------- TESTER round 1 (K1-test.md)
+@pytest.mark.parametrize("cell", ["03/04/2026", "04.03.2026", "01-02-2026", "2026-12-20T10:00:00+05:30", "2026-12-20 10:00", "2026-13-01", "20261220"])
+def test_only_a_strict_iso_date_is_read_and_anything_else_skips_the_row(tmp_path, cell):
+    e, rep = load(tmp_path, [dict(PAIR[0], verified_on=cell), PAIR[1]])
+    assert e.empty and any("verified_on" in s[3] for s in rep["skipped"])
+    e, rep = load(tmp_path, [dict(PAIR[0], valid_from=cell), PAIR[1]])
+    assert e.empty and any("unparsable" in s[3] for s in rep["skipped"])
+
+
+def test_two_rows_with_the_same_isin_never_make_an_edge(tmp_path):
+    e, _ = load(tmp_path, [row(symbol="AAA", isin="INE111A01011"), row(symbol="AAA2", isin="INE111A01011")])
+    assert e.empty
+
+
+def test_an_empty_filled_by_does_not_let_any_verifier_through(tmp_path):
+    e, rep = load(tmp_path, [dict(PAIR[0], filled_by=""), PAIR[1]])
+    assert e.empty and any("filled_by" in s[3] for s in rep["skipped"])
+
+
+def test_a_window_listed_twice_is_one_span():
+    t = table(WINDOWS + [WINDOWS[0]])
+    assert len(t) == len(table())
+
+
+def test_a_job_that_cannot_write_its_second_file_leaves_no_first_file(tmp_path):
+    edges_dir = tmp_path / "kg" / "edges"
+    edges_dir.mkdir(parents=True)
+    (edges_dir / "same_promoter_group__v1.parquet").write_bytes(b"taken")
+    with pytest.raises(FileExistsError):
+        run(tmp_path)
+    assert not (tmp_path / "kg" / "entities").exists()
+
+
+def test_a_bad_as_of_or_names_file_ends_cleanly_and_writes_nothing(tmp_path):
+    assert run(tmp_path, "--as-of", "not a date") == 2
+    assert run(tmp_path, "--names", str(tmp_path / "missing.csv")) == 2
+    assert not (tmp_path / "kg").exists()

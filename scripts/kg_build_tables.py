@@ -48,8 +48,12 @@ def main(argv=None, *, master=None, promoter_file=PROMOTER_FILE) -> int:
     if args.limit:
         keep = sorted({w[0] for w in windows})[:args.limit]
         windows = [w for w in windows if w[0] in set(keep)]
-    names = dict(pd.read_csv(args.names, dtype=str, keep_default_na=False)[["isin", "name"]].itertuples(index=False)) if args.names else None
-    as_of_day = pd.Timestamp(args.as_of).date() if args.as_of else None
+    try:
+        as_of_day = pd.Timestamp(args.as_of).date() if args.as_of else None
+        names = dict(pd.read_csv(args.names, dtype=str, keep_default_na=False)[["isin", "name"]].itertuples(index=False)) if args.names else None
+    except (ValueError, OSError, KeyError) as exc:
+        logger.error(f"bad --as-of or --names: {exc}")
+        return 2
     try:
         entities = kg_entities.build_entities(windows, names, as_of_day)
     except kg_entities.EntityOverlapError as exc:
@@ -61,6 +65,10 @@ def main(argv=None, *, master=None, promoter_file=PROMOTER_FILE) -> int:
     for line, group, symbol, reason in report["skipped"]:
         logger.info(f"promoter row {line} ({group}/{symbol}) skipped: {reason}")
     out = Path(args.out_dir)
+    targets = [out / "entities" / f"entities__{args.version}.parquet", out / "edges" / f"same_promoter_group__{args.version}.parquet"]
+    taken = [t for t in targets if t.exists()]
+    if taken:                                                              # both or neither: never a half-written version
+        raise FileExistsError(f"{taken[0]} exists: a rebuild must use a new version")
     p1 = kg_entities.write_entities(entities, out, args.version)
     p2 = kg_edges.write_edges(edges, "same_promoter_group", out, args.version)
     multi = int((entities.groupby("entity_id")["symbol"].nunique() > 1).sum()) if len(entities) else 0
