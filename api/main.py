@@ -13,6 +13,7 @@ instead of passkeys/Argon2id.
 from __future__ import annotations
 
 import json
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Request
@@ -149,15 +150,27 @@ class _Unavailable(Exception):
         self.detail = detail
 
 
-def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG, auth_service=None) -> FastAPI:
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG, auth_service=_FROM_CONFIG) -> FastAPI:
     """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
     Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
-    "not configured". R23-2c: `auth_service` (api.privacy.auth_service.AuthService) enables the passkey routes under /v1/auth/ and /v1/me; without it they answer
+    "not configured". R23-2c: `auth_service` (api.privacy.auth_service.AuthService; default: built on first use only when WEBAUTHN_RP_ID, WEBAUTHN_ORIGIN and WEBAUTHN_RP_NAME are configured, else None; a failed build is retried after 5 s) enables the passkey routes under /v1/auth/ and /v1/me; without it they answer
     503 and only the static token file works. R23-2b: `limiter` is the rate limiter (default: Redis through config.REDIS_URL, built on first use); the body-size and timeout
     guards wrap the whole application."""
     scrubber.install()
     limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
+
+    auth_cache = {"svc": None if auth_service is _FROM_CONFIG else auth_service, "at": None}
+
+    def auth_svc():
+        if auth_service is not _FROM_CONFIG:
+            return auth_service
+        now = time.monotonic()
+        if auth_cache["svc"] is None and (auth_cache["at"] is None or now - auth_cache["at"] >= 5.0):
+            auth_cache["at"] = now
+            from api.privacy.auth_service import build_default_service            # lazy: importing api.main loads no user store
+            auth_cache["svc"] = build_default_service()
+        return auth_cache["svc"]
 
     def snap_path():
         return config.SIGNAL_SNAPSHOT_PATH if snapshot_path is _FROM_CONFIG else snapshot_path
@@ -213,13 +226,14 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     def require(tier: str):
         def dep(request: Request) -> Snapshot:
             table = load_token_hashes(tok_path())
-            if table is None and auth_service is None:
+            if table is None and auth_svc() is None:
                 raise _Unavailable("auth not configured")
             table = table or {}
             token = parse_bearer(request.headers.get("authorization"))
             got = lookup_tier(token, table) if token is not None else None
-            if got is None and token is not None and auth_service is not None:
-                principal = auth_service.authenticate(token)                       # a user's access token: the tier comes from the user store
+            svc = auth_svc() if (got is None and token is not None) else None
+            if svc is not None:
+                principal = svc.authenticate(token)                       # a user's access token: the tier comes from the user store
                 got = principal.tier if principal is not None else None
             if got is None:
                 raise _Deny(401)
@@ -266,9 +280,10 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     # ---- R23-2c: passkey sign-in, tokens, sessions. Every /v1/auth/ path is a sign-in-class route of the rate limiter (stricter, fails closed).
     def need_auth():
-        if auth_service is None:
+        svc = auth_svc()
+        if svc is None:
             raise _Unavailable("sign-in not configured")
-        return auth_service
+        return svc
 
     def principal_of(request: Request) -> Principal:
         token = parse_bearer(request.headers.get("authorization"))

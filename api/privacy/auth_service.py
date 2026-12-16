@@ -231,3 +231,22 @@ class AuthService:
             for sid in ids:
                 self._revoke(s, sid, reason)
         return len(ids)
+
+
+def build_default_service() -> "AuthService | None":
+    """The service the app uses when none is injected. It exists ONLY when the RP ID, the origin and the RP name are all configured (environment, through
+    config.py; no defaults in code); otherwise None and sign-in answers 503. Never a partial service: any missing piece (database URL, key store, master key)
+    raises nothing here but returns None after logging WHICH KIND of failure, not its text."""
+    import os
+    import config
+    from api.privacy import userstore
+    if not all((os.environ.get(n) or "").strip() for n in ("WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME")):
+        return None
+    try:
+        from api.auth_types import settings_from_config
+        settings = settings_from_config()
+        store = userstore.UserStore(userstore.make_engine(), userstore._open_vault())
+        return AuthService(store, settings)
+    except Exception as exc:                                                  # noqa: BLE001 - configuration, database or key-store problem: fail closed
+        logger.error("sign-in is configured but the service could not be built ({}); sign-in stays unavailable", type(exc).__name__)
+        return None

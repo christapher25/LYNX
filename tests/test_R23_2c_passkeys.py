@@ -506,3 +506,65 @@ def test_a_null_retained_until_is_dated_when_the_retention_is_set(store, engine,
         assert c.execute(text("select count(*) from accounting_record where retained_until is null")).scalar_one() == 0
     r = store.purge(log_dir=tmp_path, now=NOW + timedelta(days=366))
     assert r["accounting"] == 2
+
+
+# ------------------------------------------------------------------------------------------------ default wiring (LEAD, 2026-12-16)
+def _clear_webauthn_env(monkeypatch):
+    for n in ("WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME"):
+        monkeypatch.delenv(n, raising=False)
+
+
+@pytest.mark.parametrize("missing", ["WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME", "all"])
+def test_unconfigured_default_app_answers_503_and_builds_no_service(monkeypatch, missing):
+    from api.privacy import userstore
+    monkeypatch.setenv("WEBAUTHN_RP_ID", RP)
+    monkeypatch.setenv("WEBAUTHN_ORIGIN", ORIGIN)
+    monkeypatch.setenv("WEBAUTHN_RP_NAME", "LYNX")
+    if missing == "all":
+        _clear_webauthn_env(monkeypatch)
+    else:
+        monkeypatch.delenv(missing)
+    built = []
+    monkeypatch.setattr(userstore, "make_engine", lambda *a, **k: built.append(1))                 # must never be reached
+    c = TestClient(api_main.create_app(snapshot_path=None, token_hashes_path=None, allowed_origins=[], limiter=ratelimit.Limiter(FakeStore())))
+    assert c.post("/v1/auth/login/options").status_code == 503
+    assert c.get("/v1/me", headers=auth("x" * 40)).status_code == 503 and built == []
+    assert A.build_default_service() is None
+
+
+def test_a_configured_default_app_builds_the_service_and_runs_the_ceremony(monkeypatch, engine, vault, store, clock):
+    from api.privacy import userstore
+    monkeypatch.setenv("WEBAUTHN_RP_ID", RP)
+    monkeypatch.setenv("WEBAUTHN_ORIGIN", ORIGIN)
+    monkeypatch.setenv("WEBAUTHN_RP_NAME", "LYNX")
+    monkeypatch.setattr(userstore, "make_engine", lambda *a, **k: engine)
+    monkeypatch.setattr(userstore, "_open_vault", lambda: vault)
+    uid = make_user(store)
+    au = SoftAuthenticator()
+    seed = A.AuthService(store, A.Settings(RP, ORIGIN, "LYNX"), clock=clock)
+    seed.finish_registration(uid, au.register(seed.begin_registration(uid)), "Pixel")
+    c = TestClient(api_main.create_app(snapshot_path=None, token_hashes_path=None, allowed_origins=[], limiter=ratelimit.Limiter(FakeStore())))
+    r = http_login(c, au, uid)
+    assert r.status_code == 200
+    assert c.get("/v1/me", headers=auth(r.json()["access_token"])).json()["user_id"] == uid
+
+
+def test_a_configured_but_unbuildable_service_fails_closed_and_is_retried_later(monkeypatch):
+    from api.privacy import userstore
+    monkeypatch.setenv("WEBAUTHN_RP_ID", RP)
+    monkeypatch.setenv("WEBAUTHN_ORIGIN", ORIGIN)
+    monkeypatch.setenv("WEBAUTHN_RP_NAME", "LYNX")
+
+    def boom():
+        raise crypto.KeyCustodyError("no key store: set LYNX_KEY_STORE_FILE")
+    monkeypatch.setattr(userstore, "make_engine", lambda *a, **k: object())
+    monkeypatch.setattr(userstore, "_open_vault", boom)
+    c = TestClient(api_main.create_app(snapshot_path=None, token_hashes_path=None, allowed_origins=[], limiter=ratelimit.Limiter(FakeStore())))
+    assert c.post("/v1/auth/login/options").status_code == 503
+
+
+def test_importing_the_api_loads_neither_the_user_store_nor_webauthn():
+    import subprocess
+    code = "import sys, api.main; assert 'api.privacy.userstore' not in sys.modules and 'webauthn' not in sys.modules"
+    r = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-300:]
