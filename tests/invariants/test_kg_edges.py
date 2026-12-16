@@ -206,3 +206,92 @@ def test_edge_type_must_be_a_plain_name_and_nothing_is_created(tmp_path, bad):
     with pytest.raises(ValueError):
         E.write_edges(E._empty(), bad, tmp_path / "kg", "v1")
     assert not (tmp_path / "kg").exists()
+
+
+# ---- K2b: corr_knn excludes same-known-sector pairs (PRISM_PREREG A1.2, frozen) --------------------------
+def _spans(rows):
+    """rows: (company, sector, start, end or None)"""
+    return pd.DataFrame([(c, s, pd.Timestamp(a), pd.NaT if b is None else pd.Timestamp(b)) for c, s, a, b in rows],
+                        columns=["company", "sector", "start", "end"])
+
+
+def _first(ed, src):
+    t = ed.valid_from.min()
+    g = ed[(ed.src == src) & (ed.valid_from == t)].sort_values(["weight", "dst"], ascending=[False, True])
+    return t, list(g.dst)
+
+
+def test_a_same_sector_neighbour_is_skipped_and_the_next_best_enters_after_the_exclusion():
+    close = _prices()
+    base, *_ = _edges(close)
+    t, top = _first(base, "S00")
+    assert len(top) == 8
+    r = E.log_returns(close)
+    sess = list(close.index)
+    uni = {y: set(close.columns) for y in (2023, 2024)}
+    full = E.corr_knn_edges(r, sess, uni, k=9)
+    _, top9 = _first(full, "S00")
+    spans = _spans([("S00", "A", "2000-01-01", None), (top[0], "A", "2000-01-01", None)])
+    ed = E.corr_knn_edges(r, sess, uni, spans=spans)
+    _, got = _first(ed, "S00")
+    assert top[0] not in got and len(got) == 8
+    assert got == [d for d in top9 if d != top[0]]                  # the 9th best enters; order kept
+
+
+def test_a_sector_span_dated_after_T_does_not_exclude_at_T_and_one_at_or_before_T_does():
+    close = _prices()
+    base, r, sess, uni = _edges(close)
+    t, top = _first(base, "S00")
+    after = _spans([("S00", "A", t + pd.Timedelta(days=1), None), (top[0], "A", t + pd.Timedelta(days=1), None)])
+    ed = E.corr_knn_edges(r, sess, uni, spans=after)
+    assert _first(ed, "S00")[1] == top                              # not yet known at T
+    on = _spans([("S00", "A", t, None), (top[0], "A", t, None)])
+    ed = E.corr_knn_edges(r, sess, uni, spans=on)
+    assert top[0] not in _first(ed, "S00")[1]                       # start == T counts (start <= T)
+    ended = _spans([("S00", "A", "2000-01-01", t), (top[0], "A", "2000-01-01", t)])
+    ed = E.corr_knn_edges(r, sess, uni, spans=ended)
+    assert _first(ed, "S00")[1] == top                              # end == T is exclusive: no longer same-sector at T
+
+
+def test_an_unknown_sector_excludes_nothing():
+    close = _prices()
+    base, r, sess, uni = _edges(close)
+    t, top = _first(base, "S00")
+    only_src = _spans([("S00", "A", "2000-01-01", None)])           # neighbours have no sector at all
+    pd.testing.assert_frame_equal(E.corr_knn_edges(r, sess, uni, spans=only_src, built_at="x"), E.corr_knn_edges(r, sess, uni, built_at="x"))
+    two_unknown = _spans([("S01", "A", "2000-01-01", None), ("S02", "B", "2000-01-01", None)])   # S00 unknown: its edges untouched
+    ed = E.corr_knn_edges(r, sess, uni, spans=two_unknown)
+    assert _first(ed, "S00")[1] == top
+
+
+def test_truncation_future_announcements_leave_Ts_edges_identical():
+    close = _prices()
+    _, r, sess, uni = _edges(close)
+    base_ed = E.corr_knn_edges(r, sess, uni)
+    T = base_ed.valid_from.iloc[-1].date()
+    ist = timezone(timedelta(hours=5, minutes=30))
+    t0 = datetime(2023, 1, 3, 10, tzinfo=ist)
+    early = [(f"S{i:02d}", t0, "X" if i < 6 else "Y") for i in range(12)]
+    later = [(f"S{i:02d}", datetime.combine(T, datetime.min.time(), ist) + timedelta(days=3), "Y" if i < 6 else "X") for i in range(12)]
+    smap = {"X": "A", "Y": "B"}
+    cols = ["company", "published_at", "industry"]
+    sp_trunc = E.sector_spans(pd.DataFrame(early, columns=cols), sess, smap)
+    sp_full = E.sector_spans(pd.DataFrame(early + later, columns=cols), sess, smap)
+    a = E.corr_knn_edges(r, sess, uni, spans=sp_trunc, built_at="x")
+    b = E.corr_knn_edges(r, sess, uni, spans=sp_full, built_at="x")
+    pd.testing.assert_frame_equal(a[a.valid_from == pd.Timestamp(T)].reset_index(drop=True), b[b.valid_from == pd.Timestamp(T)].reset_index(drop=True))
+
+
+def test_the_excluded_count_is_reported_per_month():
+    close = _prices()
+    _, r, sess, uni = _edges(close)
+    spans = _spans([(f"S{i:02d}", "A", "2000-01-01", None) for i in range(4)])
+    ex = {}
+    E.corr_knn_edges(r, sess, uni, spans=spans, excluded=ex)
+    assert ex and all(v == 4 * 3 for v in ex.values())             # 4 symbols x 3 same-sector partners each, every month
+
+
+def test_the_cli_passes_the_sector_spans_to_corr_knn():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[2] / "scripts" / "kg_build_edges.py").read_text(encoding="utf-8")
+    assert "spans=spans" in text and "E.sector_spans(a, sessions, sm)" in text
