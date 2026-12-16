@@ -103,3 +103,9 @@ def test_an_in_scope_index_with_a_slightly_different_heading_is_not_silently_out
     t = (Path(__file__).resolve().parents[1] / "fixtures" / "n1" / "FAOP43881.txt").read_text(encoding="utf-8")
     with pytest.raises(P.ParseError, match="unknown index heading"):
         P.parse_circular(t.replace("NIFTY 50:", "NIFTY 50 INDEX:"), "u")
+
+
+def test_when_two_later_notices_name_the_same_earlier_one_the_live_successor_wins():
+    ch = _chg([("N/1", "", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "1", "add", "I9", "2020-03-09", "2020-03-01"), ("N/3", "1,2", "add", "I9", "2020-03-16", "2020-03-05")])
+    out, conflicts, _ = S.resolve(ch)
+    assert list(out["superseded_by"]) == ["N/3", "N/3", ""] and conflicts == []          # N/2 is itself replaced by N/3, so N/1 points to the live one
