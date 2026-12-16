@@ -104,3 +104,22 @@ def write_head_manifest(*, weights_path, models: list, relations: tuple, run: in
     rec.update({"kind": "prism_head", "edge_types": sorted(relations), "run": run, "seeds": [MODELS_PER_RUN * run + k for k in range(MODELS_PER_RUN)]})
     out.write_text(json.dumps(rec, sort_keys=True, indent=2), encoding="utf-8")
     return out
+
+
+def matured_dates(dates, horizon: int, sessions, test_start, embargo: int = lineage.EMBARGO_SESSIONS) -> list:
+    """N14: the dates a head may train on for a fold whose test starts at `test_start`: those whose h-session label has matured STRICTLY before the
+    session `embargo` sessions before the test start. `dates` are session dates; a date whose label would mature beyond the calendar is not matured."""
+    from bisect import bisect_left
+    sessions = list(sessions)
+    i = bisect_left(sessions, test_start)
+    if i < embargo:
+        raise ValueError("calendar too short to place the embargo")
+    limit = sessions[i - embargo]
+    out = []
+    for d in dates:
+        j = bisect_left(sessions, d)
+        if j >= len(sessions) or sessions[j] != d:
+            raise ValueError(f"{d} is not a session")
+        if j + horizon < len(sessions) and sessions[j + horizon] < limit:
+            out.append(d)
+    return out
