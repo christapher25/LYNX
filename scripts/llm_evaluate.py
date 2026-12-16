@@ -23,9 +23,10 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None) -> i
     ap.add_argument("--bootstrap", type=int, default=ev.BOOTSTRAP_N)
     args = ap.parse_args(argv)
     try:
+        gold = ev.load_gold(args.gold)                                                 # everything that can refuse runs BEFORE the opening is logged,
+        pred = ev.load_predictions(args.pred, set(gold))                               # so a typo cannot use up the one allowed test opening
         earlier = ev.open_scored_file(args.gold, args.role, log_path=log_path, commit=commit, model_id=args.model_id, say=lambda m: print(m, file=sys.stderr))
-        gold = ev.load_gold(args.gold)
-        report = ev.evaluate(gold, ev.load_predictions(args.pred, set(gold)), n_boot=args.bootstrap)
+        report = ev.evaluate(gold, pred, n_boot=args.bootstrap)
     except (ev.EvalRefused, OSError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
