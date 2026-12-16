@@ -41,24 +41,52 @@ def resolve(changes: pd.DataFrame) -> tuple[pd.DataFrame, list[dict], list[dict]
         missing = sorted(x for x in nums if not any(k.endswith("/" + x) for k in known if k != n))
         if missing:
             unknown.append({"notice_id": n, "names_notices_with_no_in_scope_rows_here": missing})
+    conflicts = []
+
+    def _flag(idx_list, kind, index, isin, action):
+        df.loc[idx_list, "conflict"] = True
+        df.loc[idx_list, "superseded_by"] = ""
+        rows = df.loc[idx_list]
+        conflicts.append({"kind": kind, "index": index, "isin": isin, "action": action, "notices": list(rows["notice_id"]),
+                          "effective_dates": [str(pd.Timestamp(x).date()) for x in rows["effective_date"]], "quotes": list(rows["quote"])})
+
     for (index, isin, action), g in df.groupby(["index", "isin", "action"]):
         if g["notice_id"].nunique() < 2:
             continue
+        ann = {i: pd.Timestamp(r["announced_at"]) for i, r in g.iterrows()}
+        out_of_order = set()
         for i, r in g.iterrows():
-            succ = [j for j, s in g.iterrows() if s["notice_id"] != r["notice_id"] and r["notice_id"] in named.get(s["notice_id"], ())]
+            succ = []
+            for j, t in g.iterrows():
+                if t["notice_id"] != r["notice_id"] and r["notice_id"] in named.get(t["notice_id"], ()):
+                    if ann[j] < ann[i]:
+                        out_of_order.update((i, j))                       # an earlier notice cannot supersede a later one
+                    else:
+                        succ.append(j)
             if succ:
-                # the latest successor that is itself not replaced by another successor in this group
                 live = [j for j in succ if not any(g.loc[j, "notice_id"] in named.get(g.loc[k, "notice_id"], ()) for k in succ if k != j)]
                 best = max(live or succ, key=lambda j: (g.loc[j, "announced_at"], g.loc[j, "notice_id"]))
                 df.loc[i, "superseded_by"] = g.loc[best, "notice_id"]
-    conflicts = []
-    live = df[df["superseded_by"] == ""]
+        if out_of_order:
+            _flag(sorted(out_of_order), "supersession out of order: the naming notice was announced before the one it names", index, isin, action)
+        elif (df.loc[g.index, "superseded_by"] != "").all():
+            _flag(list(g.index), "reference cycle: every notice of this change is superseded, none is live", index, isin, action)
+    live = df[(df["superseded_by"] == "") & (~df["conflict"])]
     for (index, isin), g in live.groupby(["index", "isin"]):
         rows = sorted(g.itertuples(), key=lambda r: (pd.Timestamp(r.effective_date), pd.Timestamp(r.announced_at)))
         for a, b in zip(rows, rows[1:]):
             if a.action == b.action and a.notice_id != b.notice_id:
-                df.loc[[a.Index, b.Index], "conflict"] = True
-                conflicts.append({"index": index, "isin": isin, "action": a.action,
-                                  "notices": [a.notice_id, b.notice_id], "effective_dates": [str(pd.Timestamp(a.effective_date).date()), str(pd.Timestamp(b.effective_date).date())],
-                                  "quotes": [a.quote, b.quote]})
+                _flag([a.Index, b.Index], "disagreeing notices", index, isin, a.action)
+    # a row that comes after a withheld conflict on the same member would act on a state that is not applied (e.g. a removal of an add that was withheld):
+    # it is withheld too, listed as a dependent, so reconstruction and the verifier list the failing dates instead of crashing
+    for (index, isin), g in df.groupby(["index", "isin"]):
+        bad = g[g["conflict"]]
+        if bad.empty:
+            continue
+        first = min(pd.Timestamp(x) for x in bad["effective_date"])
+        dep = g[(~g["conflict"]) & (g["superseded_by"] == "") & (g["effective_date"].map(pd.Timestamp) >= first)]
+        if len(dep):
+            df.loc[dep.index, "conflict"] = True
+            conflicts.append({"kind": "withheld: follows a conflicted change of the same member", "index": index, "isin": isin, "action": ",".join(sorted(set(dep["action"]))),
+                              "notices": list(dep["notice_id"]), "effective_dates": [str(pd.Timestamp(x).date()) for x in dep["effective_date"]], "quotes": list(dep["quote"])})
     return df, conflicts, unknown

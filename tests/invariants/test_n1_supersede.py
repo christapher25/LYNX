@@ -109,3 +109,32 @@ def test_when_two_later_notices_name_the_same_earlier_one_the_live_successor_win
     ch = _chg([("N/1", "", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "1", "add", "I9", "2020-03-09", "2020-03-01"), ("N/3", "1,2", "add", "I9", "2020-03-16", "2020-03-05")])
     out, conflicts, _ = S.resolve(ch)
     assert list(out["superseded_by"]) == ["N/3", "N/3", ""] and conflicts == []          # N/2 is itself replaced by N/3, so N/1 points to the live one
+
+
+# ---- TESTER round 1 findings F4, F5, F6 -----------------------------------------------------------------------
+def test_a_conflicted_add_followed_by_a_removal_still_lets_the_verifier_list_the_dates():
+    ch = _chg([("N/1", "", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "", "add", "I9", "2020-03-23", "2020-03-10"), ("N/3", "", "remove", "I9", "2020-05-04", "2020-04-20")])
+    out, conflicts, _ = S.resolve(ch)
+    assert out["conflict"].all() and {c["kind"].split(":")[0] for c in conflicts} == {"disagreeing notices", "withheld"}
+    bad = V.verify(BASE_ROWS, out, SESS, counts={"Nifty 50": 4})                      # must not raise "remove of a non-member"
+    assert bad != []
+
+
+def test_a_removal_before_the_conflict_is_not_withheld():
+    ch = _chg([("N/0", "", "remove", "I0", "2020-02-03", "2020-01-20"), ("N/1", "", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "", "add", "I9", "2020-03-23", "2020-03-10")])
+    out, _, _ = S.resolve(ch)
+    assert list(out["conflict"]) == [False, True, True]
+
+
+def test_a_reference_cycle_is_reported_as_a_conflict_not_silently_dropped():
+    ch = _chg([("N/1", "2", "add", "I9", "2020-03-02", "2020-03-01"), ("N/2", "1", "add", "I9", "2020-03-09", "2020-03-01")])       # announced the same day: only the cycle is wrong
+    out, conflicts, _ = S.resolve(ch)
+    assert out["conflict"].all() and (out["superseded_by"] == "").all()
+    assert len(conflicts) == 1 and conflicts[0]["kind"].startswith("reference cycle") and conflicts[0]["notices"] == ["N/1", "N/2"]
+
+
+def test_a_notice_cannot_supersede_one_announced_after_it():
+    ch = _chg([("N/1", "2", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "", "add", "I9", "2020-03-09", "2020-03-01")])
+    out, conflicts, _ = S.resolve(ch)
+    assert out["conflict"].all() and (out["superseded_by"] == "").all()
+    assert len(conflicts) == 1 and conflicts[0]["kind"].startswith("supersession out of order")
