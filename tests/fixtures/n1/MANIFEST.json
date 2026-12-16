@@ -1,0 +1,16 @@
+{
+ "FAOP43846": {
+  "url": "https://nsearchives.nseindia.com/content/circulars/FAOP43846.pdf",
+  "pdf_sha256": "bc949bfc49f93047c79de7a1fdff7b0c83c80defeb9d3c62676db751efc1f7f4",
+  "pdf_bytes": 219597,
+  "extracted_with": "pypdf 7.4.0",
+  "fetched": "2026-12-16"
+ },
+ "FAOP43881": {
+  "url": "https://nsearchives.nseindia.com/content/circulars/FAOP43881.pdf",
+  "pdf_sha256": "6a71b43b4cbafa932311227265c48a4904739a03f7f3d3b56efcb922791e3c57",
+  "pdf_bytes": 219901,
+  "extracted_with": "pypdf 7.4.0",
+  "fetched": "2026-12-16"
+ }
+}
