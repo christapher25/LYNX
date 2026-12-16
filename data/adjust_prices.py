@@ -23,7 +23,9 @@ after it is reached applies it with no other step. An action with no ex-date
 
 from __future__ import annotations
 
+import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -31,6 +33,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import BHAVCOPY_DIR, PROJECT_ROOT
+from data import incremental as inc
 from data.ingest_common import write_parquet_atomic, get_logger
 
 ACTIONS_DIR = PROJECT_ROOT / "data" / "raw" / "corporate_actions"
@@ -169,7 +172,141 @@ def process_symbol(symbol: str, panel: pd.DataFrame, logger, last_date=None) -> 
     }
 
 
-def main() -> None:
+RAW_COLS = ["SYMBOL", "SERIES", "DATE", *PRICE_COLS, *VOLUME_COLS]
+
+
+def load_day_bhavcopy(day) -> pd.DataFrame:
+    """D's EQ rows only: one file."""
+    f = BHAVCOPY_DIR / f"{pd.Timestamp(day).date().isoformat()}.parquet"
+    df = pd.read_parquet(f, columns=RAW_COLS)
+    return df[df["SERIES"] == "EQ"]
+
+
+def load_symbols_bhavcopy(symbols: set[str]) -> pd.DataFrame:
+    """The full raw history of a few symbols in ONE pass over the archive (the slow fallback; only for symbols that have no usable adjusted file)."""
+    frames = []
+    for f in sorted(BHAVCOPY_DIR.glob("*.parquet")):
+        df = pd.read_parquet(f, columns=RAW_COLS)
+        frames.append(df[(df["SERIES"] == "EQ") & df["SYMBOL"].isin(symbols)])
+    return pd.concat(frames, ignore_index=True).sort_values(["SYMBOL", "DATE"]) if frames else pd.DataFrame(columns=RAW_COLS)
+
+
+def _adjusted_columns() -> list[str]:
+    return [*RAW_COLS, "ADJ_CLOSE", *[f"ADJ_{c}" for c in PRICE_COLS if c != "CLOSE"], "ADJ_VOLUME", "ADJUSTMENT_APPLIED"]       # the order apply_backward_adjustment produces
+
+
+def incremental_update(day, changed: frozenset[str], logger) -> dict:
+    """R26c: the daily path. For every symbol with an action file: D's row is appended to its existing adjusted file (unchanged symbols), or the history is
+    recomputed IN FULL (symbols whose corporate actions changed, symbols with an action that became reached on D, and any symbol whose preconditions fail:
+    no file, a file that does not end at the previous session, a different schema). The recomputation reads the raw columns the adjusted file already keeps
+    (they ARE the bhavcopy rows), so it equals a full rebuild without re-reading the archive. A watermark that is not the previous session means a gap: every
+    symbol takes the full path from the archive. Returns counts for the report."""
+    day = pd.Timestamp(day).normalize()
+    prev = inc.previous_session(BHAVCOPY_DIR, day)
+    ok, why = inc.check_watermark(OUTPUT_DIR, day, prev)
+    symbols = [f.stem for f in sorted(ACTIONS_DIR.glob("*.parquet"))]
+    today = load_day_bhavcopy(day).set_index("SYMBOL")
+    cols = _adjusted_columns()
+    result = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+    need_archive: set[str] = set()
+    pending: dict[str, pd.DataFrame] = {}
+    for symbol in symbols:
+        reason = None
+        existing = None
+        path = OUTPUT_DIR / f"{symbol}.parquet"
+        if not ok:
+            reason = why
+        elif symbol in changed:
+            reason = "its corporate actions changed"
+        elif not path.exists():
+            reason = "no adjusted file yet"
+        if reason is None:
+            existing = pd.read_parquet(path)
+            if list(existing.columns) != cols:
+                reason = "the adjusted file's columns differ"
+            elif existing.empty or existing["DATE"].max() not in (prev and pd.Timestamp(prev), day):
+                reason = f"the file ends at {None if existing.empty else existing['DATE'].max().date()}, not the previous session {prev}"
+            else:
+                existing = existing[existing["DATE"] < day]                    # a rerun: D is re-derived, never added twice
+                if not existing.empty and existing["DATE"].max() != pd.Timestamp(prev):
+                    reason = "the file does not end at the previous session"
+        if reason is None:
+            actions = load_symbol_actions(symbol)
+            ex = pd.to_datetime(actions["ex_date"], errors="coerce")
+            newly = ex.notna() & (ex.dt.normalize() > pd.Timestamp(prev)) & (ex.dt.normalize() <= day)
+            if newly.any():
+                reason = "an action became reached on this day"
+        if reason is not None:
+            inc.log_fallback("adjust_prices", symbol, reason)
+            result["reasons"][symbol] = reason
+            raw = None
+            if ok and path.exists():
+                try:
+                    raw = pd.read_parquet(path, columns=RAW_COLS)
+                except (KeyError, ValueError, OSError):
+                    raw = None
+                if raw is not None and (raw.empty or raw["DATE"].max() not in (pd.Timestamp(prev), day) or raw["DATE"].duplicated().any()):
+                    raw = None                                            # the file's own raw rows cannot be trusted as the complete history
+                elif raw is not None:
+                    raw = raw[raw["DATE"] < day]
+            if raw is not None:
+                pending[symbol] = raw
+            else:
+                need_archive.add(symbol)
+            continue
+        if symbol not in today.index:
+            result["untouched"] += 1                                          # no D row for this symbol: a full rebuild has none either
+            continue
+        row = today.loc[[symbol]].reset_index()
+        new = row.copy()
+        new["ADJ_CLOSE"] = new["CLOSE"].astype(float)
+        for c in PRICE_COLS:
+            new[f"ADJ_{c}"] = new[c].astype(float)
+        new["ADJ_VOLUME"] = new["VOLUME"].astype(float)
+        new["ADJUSTMENT_APPLIED"] = False
+        new = new[cols]
+        if len(existing):
+            prior = float(existing["ADJ_CLOSE"].iloc[-1])
+            move = new["ADJ_CLOSE"].iloc[0] / prior - 1 if prior else float("nan")
+            if abs(move) > MAX_UNEXPLAINED_MOVE:
+                logger.warning(f"{symbol} {day.date()}: unexplained {move:.1%} move, no action record covers it")
+        out = pd.concat([existing, new], ignore_index=True).astype(existing.dtypes.to_dict() if len(existing) else new.dtypes.to_dict())
+        write_parquet_atomic(out, path)
+        result["appended"] += 1
+    archive = load_symbols_bhavcopy(need_archive) if need_archive else pd.DataFrame(columns=RAW_COLS)
+    for symbol in sorted(set(pending) | need_archive):
+        raw = pending.get(symbol)
+        if raw is None:
+            raw = archive[(archive["SYMBOL"] == symbol) & (archive["DATE"] <= day)]
+        if symbol in today.index and not (raw["DATE"] == day).any():
+            raw = pd.concat([raw, today.loc[[symbol]].reset_index()[RAW_COLS]], ignore_index=True)
+        raw = raw.sort_values("DATE").reset_index(drop=True)
+        if raw.empty:
+            continue
+        actions, _ = split_reached_actions(load_symbol_actions(symbol), day)
+        adjusted = apply_backward_adjustment(raw, actions)
+        for p in validate_adjustment(symbol, adjusted):
+            logger.warning(p)
+        write_parquet_atomic(adjusted, OUTPUT_DIR / f"{symbol}.parquet")
+        result["full"] += 1
+    inc.write_watermark(OUTPUT_DIR, day)
+    return result
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description="Backward-adjusted prices. Default: the full rebuild (the weekly path).")
+    ap.add_argument("--incremental", action="store_true", help="R26c daily path: append --day, recompute only the changed symbols in full")
+    ap.add_argument("--day", help="YYYY-MM-DD (with --incremental)")
+    ap.add_argument("--changed-file", help="JSON from the daily job: the symbols whose corporate actions changed (with --incremental)")
+    args = ap.parse_args(argv)
+    logger = get_logger("price_adjustment", LOG_DIR)
+    if args.incremental:
+        if not args.day or not args.changed_file:
+            ap.error("--incremental needs --day and --changed-file")
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        r = incremental_update(args.day, inc.read_changed_file(Path(args.changed_file), args.day), logger)
+        logger.info(f"incremental adjust_prices {args.day}: appended {r['appended']}, full {r['full']}, no row today {r['untouched']}")
+        return
     logger = get_logger("price_adjustment", LOG_DIR)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -193,6 +330,7 @@ def main() -> None:
         if i % 100 == 0:
             logger.info(f"[{i}/{len(symbols)}] unexplained_moves so far: {total_unexplained}")
 
+    inc.write_watermark(OUTPUT_DIR, last_date)                    # R26c: the output is complete through the market's last price date
     logger.info(f"{total_skipped} future-dated (or undated) action(s) not applied this run")
     logger.info(f"Complete. Total unexplained moves across universe: {total_unexplained}")
     if total_unexplained > 0:
