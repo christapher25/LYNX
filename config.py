@@ -253,7 +253,10 @@ EMBARGO_DAYS = {
 
 # ── Hardware ─────────────────────────────────────────────────────
 LOCAL_GPU_VRAM_GB = 4.3
-LLM_MODEL_NAME = "unsloth/Qwen3-4B-bnb-4bit"
+LLM_MODEL_NAME = "Qwen/Qwen3-4B"                    # L1 (LLM_PREREG O-2): the official Qwen organisation's checkpoint, not a third-party repack
+LLM_MODEL_REVISION = None                           # the repository revision hash; LEAD pins it at download, nothing runs for real while it is None
+LLM_WEIGHTS_DIR = Path(os.getenv("LYNX_LLM_WEIGHTS_DIR") or DATA_ROOT / "llm_weights")   # outside git; never inside the labeling folder
+LLM_OUTPUT_DIR = Path(os.getenv("LYNX_LLM_OUTPUT_DIR") or PROCESSED_DATA_DIR / "llm")    # one new versioned folder per extraction run
 
 # ── Directory creation ───────────────────────────────────────────
 def ensure_directories() -> None:
