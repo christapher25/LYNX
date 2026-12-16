@@ -129,6 +129,30 @@ class M4Provider:
         return list(run_m1.weekly_dates(self.sessions(), start, end))
 
 
+def boundaries_from_holiday_list(sessions, year: int):
+    """([first session of year-5, of year-1, of year], provenance, calendar) when the bhavcopy sessions do NOT reach `year` (R24-6).
+    The calendar is extended through year-01-31 with the committed, verified holiday list of `year` (fl.extend_calendar, the same function
+    `decide` uses; a missing, TO FILL or malformed list is Refused, naming it) and ONLY the first session of `year` is taken from the
+    extension, as the boundary. The two earlier boundaries come from the bhavcopy sessions. `calendar` is what the purge counts embargo
+    sessions in: the extended one, which contains the boundary."""
+    sessions = pd.DatetimeIndex(sessions).sort_values()
+    if not len(sessions) or sessions[-1] < pd.Timestamp(year=year - 1, month=1, day=1):
+        raise fl.Refused(f"the session calendar ends before {year - 1}: build the calendar through {year - 1} first")
+    path = config.nse_holidays_path(year)
+    extended = fl.extend_calendar(sessions, pd.Timestamp(year=year, month=1, day=31), config.nse_holidays_path)
+    later = extended[extended >= pd.Timestamp(year=year, month=1, day=1)]
+    if not len(later):
+        raise fl.Refused(f"the {year} holiday list {path.name} leaves no session in January {year}")
+    early = [sessions[sessions.searchsorted(pd.Timestamp(year=y, month=1, day=1))] for y in (year - 5, year - 1)]
+    return early + [later[0]], {"year_boundary_source": "holiday_list", "year_boundary_list_sha256": fl.sha256_file(path)}, extended
+
+
+def assert_before_boundary(train_panel, boundary) -> None:
+    latest = pd.to_datetime(train_panel["decision_date"]).max()
+    if not latest < pd.Timestamp(boundary):
+        raise fl.Refused(f"the training panel holds a date ({latest.date()}) at or after the year boundary {pd.Timestamp(boundary).date()}")
+
+
 def m4_training(year: int):
     """(trainer, training_panel) for fit-models: M4's fold for test year `year` (train years year-5 .. year-2, purged and embargoed, the
     validation year out of the fit), on M4's own candidate, label and input tables, B1 with the tuned values. Not exercised on real data."""
@@ -139,10 +163,11 @@ def m4_training(year: int):
     from vanta import walkforward as wf
     sessions = run_m3.capped_sessions(None)
     first = pd.Timestamp(year=year, month=1, day=1)
-    starts = [sessions[sessions.searchsorted(pd.Timestamp(year=y, month=1, day=1))] for y in (year - 5, year - 1, year)] \
-        if sessions[-1] >= first else None
-    if starts is None:
-        raise fl.Refused(f"the session calendar ends before {year}: build the calendar through the first session of {year} first")
+    if sessions[-1] >= first:          # the files reach the year: exactly as before
+        starts = [sessions[sessions.searchsorted(pd.Timestamp(year=y, month=1, day=1))] for y in (year - 5, year - 1, year)]
+        provenance, calendar = {"year_boundary_source": "bhavcopy", "year_boundary_list_sha256": None}, sessions
+    else:                              # R24-6: the first session of `year` comes from the verified holiday list, as the boundary only
+        starts, provenance, calendar = boundaries_from_holiday_list(sessions, year)
     run_m4._STATE["mechanics"] = False
     with run_m4.routed(False):
         cands = run_m4._candidates(run_m4._sessions(), False)
@@ -153,8 +178,8 @@ def m4_training(year: int):
             with run_m4.routed(False):
                 df = run_m3._apply_impact(run_m4._labels(cands, h, run_m4._sessions()), "floor")
                 panel, cols = run_m4._features(df, run_m4._sessions(), mechanics=False)
-            fold = wf.Fold(0, starts[0], starts[1], starts[2], sessions[-1], (h,), wf.embargo_for_horizon(h), h, False)
-            rows = wf.fold_training_rows(df[["symbol", "decision_date", "label_end_date", "y_net"]], fold, sessions)
+            fold = wf.Fold(0, starts[0], starts[1], starts[2], max(sessions[-1], starts[2]), (h,), wf.embargo_for_horizon(h), h, False)
+            rows = wf.fold_training_rows(df[["symbol", "decision_date", "label_end_date", "y_net"]], fold, calendar)
             cache[h] = (rows, panel, cols, fold)
         return cache[h]
 
@@ -166,6 +191,9 @@ def m4_training(year: int):
     _, panel20, cols, _ = data(20)
     rows20 = data(20)[0]
     train_panel = panel20.merge(rows20[["decision_date", "symbol"]], on=["decision_date", "symbol"], how="inner")
+    if provenance["year_boundary_source"] == "holiday_list":
+        assert_before_boundary(train_panel, starts[2])         # the list-derived date is a boundary only: no training row may reach it
+    trainer.provenance = provenance
     return trainer, train_panel, cols
 
 
@@ -249,7 +277,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             if trainer is None:
                 trainer, training_panel, real_cols = m4_training(args.year)
                 models.cols = list(real_cols)
-            h = models.fit(args.year, trainer, training_panel, guard=guard)
+            h = models.fit(args.year, trainer, training_panel, guard=guard, provenance=getattr(trainer, "provenance", None))
             print(f"{args.year} models fitted; model hash {h}")
             return EXIT_OK
         if cmd == "go-live":
