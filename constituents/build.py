@@ -26,6 +26,8 @@ def read_official_list(raw: bytes) -> list[dict]:
     out = []
     for n, r in enumerate(rdr, start=1):
         out.append({"symbol": r["Symbol"].strip(), "isin": r["ISIN Code"].strip(), "company": r["Company Name"].strip(), "quote": lines[n]})
+    if any(not r["isin"] for r in out):
+        raise ValueError("official list has a row with a blank ISIN")
     if len({r["isin"] for r in out}) != len(out):
         raise ValueError("duplicate ISIN in an official list")
     return out

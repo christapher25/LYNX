@@ -52,7 +52,9 @@ def test_end_to_end_with_fakes_builds_changes_base_and_report(tmp_path):
     assert b50 == {"INE111", "INE528G01035"}                                 # SHREECEM's add undone, YESBANK's removal undone
     rep = json.loads((out / "build_report.json").read_text(encoding="utf-8"))
     assert rep["conflicts"] == [] and rep["unparsed"] == [] and len(rep["undone"]) == 2 and rep["out_of_scope"] == {"NIFTY BANK": 4}
-    assert rep["supersedes_not_handled"][0]["modifies"] == ["43580", "43846"]
+    assert rep["notice_conflicts"] == [] and rep["superseded"] == []                 # 43881 names 43580 and 43846, neither has an in-scope row here
+    assert rep["references_without_rows"] == [{"notice_id": "NSE/FAOP/43881", "names_notices_with_no_in_scope_rows_here": ["43580", "43846"]}]
+    assert {"notice_id", "supersedes", "superseded_by", "conflict"} <= set(ch.columns) and (ch["superseded_by"] == "").all()
     assert set(rep["lists"]) == set(S.LIST_FILES) and all(len(v["sha256"]) == 64 for v in rep["lists"].values())
     assert not any(u.startswith("https://nsearchives.nseindia.in") for u in Fake().calls)
 

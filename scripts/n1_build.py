@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd                                          # noqa: E402
 
 import config                                                # noqa: E402
-from constituents import build, discover, fetch, isin, parse  # noqa: E402
-from constituents.schema import CHANGE_COLUMNS, INDEX_COUNTS  # noqa: E402
+from constituents import build, discover, fetch, isin, parse, supersede  # noqa: E402
+from constituents.schema import CHANGE_COLUMNS, INDEX_COUNTS, NOTICE_COLUMNS  # noqa: E402
 
 LIST_FILES = {"Nifty 50": "ind_nifty50list.csv", "Nifty Next 50": "ind_niftynext50list.csv", "Nifty 100": "ind_nifty100list.csv",
               "Nifty 200": "ind_nifty200list.csv", "Nifty 500": "ind_nifty500list.csv", "Nifty Midcap 150": "ind_niftymidcap150list.csv",
@@ -62,7 +62,7 @@ def run(start: date, end: date, out_dir: Path, as_of: date, allow_long: bool, de
         raise FileExistsError(f"{out_dir} is not empty: a rebuild uses a new folder")
     session = deps.session()
     report = {"built_at": deps.now(), "range": [start.isoformat(), end.isoformat()], "as_of": as_of.isoformat(), "documents": [], "unparsed": [],
-              "unresolved": [], "supersedes_not_handled": [], "out_of_scope": {}, "lists": {}}
+              "unresolved": [], "notice_conflicts": [], "references_without_rows": [], "superseded": [], "out_of_scope": {}, "lists": {}}
     cands, cur = [], start
     while cur <= end:
         stop = min(end, cur + timedelta(days=CHUNK_DAYS - 1))
@@ -84,8 +84,6 @@ def run(start: date, end: date, out_dir: Path, as_of: date, allow_long: bool, de
             continue
         doc.update(ref=r["ref"], rows=len(r["rows"]), modifies=r["modifies"])
         report["documents"].append(doc)
-        if r["modifies"]:
-            report["supersedes_not_handled"].append({"url": c["url"], "modifies": r["modifies"]})
         for k, n in r["out_of_scope"].items():
             report["out_of_scope"][k] = report["out_of_scope"].get(k, 0) + n
         rows += r["rows"]
@@ -96,8 +94,12 @@ def run(start: date, end: date, out_dir: Path, as_of: date, allow_long: bool, de
         except isin.IsinError as e:
             report["unresolved"].append(str(e))
             rows = []
-    changes = pd.DataFrame([{**{k: r[k] for k in CHANGE_COLUMNS if k != "announced_at"}, "announced_at": pd.Timestamp(r["announced_at"], tz=IST).replace(hour=18)}
-                            for r in rows], columns=CHANGE_COLUMNS)
+    changes = pd.DataFrame([{**{k: r[k] for k in CHANGE_COLUMNS + ["notice_id", "supersedes"] if k != "announced_at"},
+                             "announced_at": pd.Timestamp(r["announced_at"], tz=IST).replace(hour=18)} for r in rows], columns=CHANGE_COLUMNS + ["notice_id", "supersedes"])
+    changes, conflicts, unknown = supersede.resolve(changes)
+    report["notice_conflicts"], report["references_without_rows"] = conflicts, unknown
+    report["superseded"] = [{"notice_id": r.notice_id, "superseded_by": r.superseded_by, "index": r.index, "isin": r.isin, "action": r.action,
+                             "effective_date": str(pd.Timestamp(r.effective_date).date())} for r in changes.itertuples() if r.superseded_by]
     today = {}
     for index, name in LIST_FILES.items():
         raw = deps.get(session, LIST_BASE + name)
@@ -111,9 +113,9 @@ def run(start: date, end: date, out_dir: Path, as_of: date, allow_long: bool, de
     base.to_parquet(out_dir / "base.parquet", index=False)
     changes.to_parquet(out_dir / "changes.parquet", index=False)
     (out_dir / "build_report.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
-    bad = report["unparsed"] or report["unresolved"] or report["conflicts"]
+    bad = report["unparsed"] or report["unresolved"] or report["conflicts"] or report["notice_conflicts"]
     print(f"{len(cands)} candidate documents, {len(report['documents'])} parsed, {len(changes)} in-scope changes, {len(report['undone'])} undone, "
-          f"{len(report['conflicts'])} conflicts, {len(report['unparsed'])} unparsed -> {out_dir}")
+          f"{len(report['conflicts'])} undo conflicts, {len(report['notice_conflicts'])} notice conflicts, {len(report['unparsed'])} unparsed -> {out_dir}")
     return 1 if bad else 0
 
 

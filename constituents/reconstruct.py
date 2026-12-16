@@ -30,6 +30,10 @@ def _announced_day(ts) -> date:
 def _prepare(changes: pd.DataFrame) -> list[tuple]:
     rows = []
     for r in changes.itertuples(index=False):
+        if getattr(r, "conflict", False) is True or (isinstance(getattr(r, "superseded_by", ""), str) and getattr(r, "superseded_by", "") != ""):
+            continue                                                # a superseded row stays in the table but is never applied; a conflicted one waits for a ruling
+        if pd.isna(r.isin) or not str(r.isin).strip():
+            raise ReconstructionError(f"a change row for {r.symbol!r} ({r.index}) has no ISIN: refused, never read as the member 'nan'")
         if r.action not in ACTIONS:
             raise ReconstructionError(f"unknown action {r.action!r} for {r.isin}")
         eff, ann = _day(r.effective_date), _announced_day(r.announced_at)
