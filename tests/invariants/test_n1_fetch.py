@@ -11,8 +11,9 @@ from constituents import discover as D
 from constituents import fetch as F
 
 OK = [("https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv"), "https://www.nseindia.com/x", "https://www.nseindia.in/api/circulars?a=1",
-      "https://www.nseindia.in:443/x"]
-BAD = ["http://www.nseindia.in/x", "https://niftyindices.com/x", "https://www.niftyindices.com/x", "https://nsearchives.nseindia.in/x",
+      "https://www.nseindia.in:443/x", "https://www.niftyindices.com/Index_Contituent/x.pdf", "https://WWW.NIFTYINDICES.COM/x"]
+BAD = ["http://www.nseindia.in/x", "https://niftyindices.com/x", "https://www.niftyindices.com.evil.com/x", "https://evilwww.niftyindices.com/x", "https://archives.niftyindices.com/x",
+       "http://www.niftyindices.com/x", "https://www.niftyindices.com:8443/x", "https://nsearchives.nseindia.in/x",
        "https://www.nseindia.in.evil.com/x", "https://evil.com/www.nseindia.in", "https://user@www.nseindia.in/x", "https://www.nseindia.in:8443/x",
        "https://www.nseindia.in\\@evil.com/x", "https://www.nseindia.in /x", "https://WWW.NSEINDIA.IN.evil.com/", "ftp://www.nseindia.in/x", ""]
 
@@ -42,7 +43,8 @@ NSE_LTD, NSE_LIMITED = "National Stock Exchange of India Ltd.", "NATIONAL STOCK 
 
 
 def test_the_per_host_organisation_table_is_the_owners_decision():
-    assert F.HOST_CERT_ORG == {"nsearchives.nseindia.com": NSE_LIMITED, "www.nseindia.com": NSE_LTD, "www.nseindia.in": NSE_LTD}
+    assert F.HOST_CERT_ORG == {"nsearchives.nseindia.com": NSE_LIMITED, "www.nseindia.com": NSE_LTD, "www.nseindia.in": NSE_LTD,
+                              "www.niftyindices.com": NSE_LTD}
 
 
 @pytest.mark.parametrize("host", sorted(F.N1_ALLOWED_HOSTS))
@@ -53,6 +55,15 @@ def test_the_certificate_organisation_is_an_exact_match_for_each_n1_host(host):
                 _cert(right, "Other"), _cert(right, right), None, {}):
         with pytest.raises(ssl.SSLError):
             F.check_peer_certificate(bad, host)
+
+
+def test_niftyindices_accepts_only_the_exact_owner_string_and_no_other_host_borrows_it():
+    F.check_peer_certificate(_cert(NSE_LTD), "www.niftyindices.com")
+    for bad in ("National Stock Exchange of India Ltd", "NATIONAL STOCK EXCHANGE OF INDIA LIMITED", "National Stock Exchange of India Ltd. ", "NSE Indices Limited"):
+        with pytest.raises(ssl.SSLError):
+            F.check_peer_certificate(_cert(bad), "www.niftyindices.com")
+    assert F.HOST_CERT_ORG["www.niftyindices.com"] == "National Stock Exchange of India Ltd."
+    assert F.N1_ALLOWED_HOSTS == {"nsearchives.nseindia.com", "www.nseindia.com", "www.nseindia.in", "www.niftyindices.com"}
 
 
 def test_a_host_outside_the_table_has_no_acceptable_certificate():

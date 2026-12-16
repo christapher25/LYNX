@@ -2,7 +2,7 @@
 
 Rules (LEAD, NOTE-LEAD-N1-answers.md): https only; exact host match in N1_ALLOWED_HOSTS; no userinfo; the certificate organisation
 check applies on every new connection to EACH of these hosts; a redirect to any host outside the set is refused before it connects.
-niftyindices.com is not approved and is never fetched.
+www.niftyindices.com was accepted by the owner (2026-12-16 12:40, OWNER.md AL) for this host ONLY, exact match: bare niftyindices.com and every look-alike stay refused.
 """
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ from urllib3.util import parse_url
 
 from data import ingest_corporate_actions as ca
 
-N1_ALLOWED_HOSTS = frozenset({"nsearchives.nseindia.com", "www.nseindia.com", "www.nseindia.in"})
+N1_ALLOWED_HOSTS = frozenset({"nsearchives.nseindia.com", "www.nseindia.com", "www.nseindia.in", "www.niftyindices.com"})
 # Owner decision 2026-12-16: the exact organizationName per host, no case folding, no other host or string accepted.
 HOST_CERT_ORG = {
     "nsearchives.nseindia.com": "NATIONAL STOCK EXCHANGE OF INDIA LIMITED",
     "www.nseindia.com": "National Stock Exchange of India Ltd.",
     "www.nseindia.in": "National Stock Exchange of India Ltd.",
+    "www.niftyindices.com": "National Stock Exchange of India Ltd.",      # owner AL: this exact string, for this host only
 }
 assert set(HOST_CERT_ORG) == set(N1_ALLOWED_HOSTS)
 EXPECTED_CERT_ORG = ca.EXPECTED_CERT_ORG                  # kept for callers; the per-host table above is what is enforced
