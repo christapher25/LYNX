@@ -28,6 +28,8 @@ def normalise_window(window: np.ndarray, mask: np.ndarray | None):
         raise ValueError(f"window must be (250, 6), got {w.shape}")
     masked = np.zeros(N_PATCHES, bool) if mask is None else np.asarray(mask, bool)
     unm = np.repeat(~masked, PATCH)
+    if not unm.any():
+        raise ValueError("every patch is masked: there is nothing to take statistics from")
     x = w.copy()
     for c in range(4):
         mu = w[unm, c].mean(dtype=np.float64)

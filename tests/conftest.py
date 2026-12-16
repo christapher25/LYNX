@@ -6,3 +6,17 @@ import pytest
 @pytest.fixture(autouse=True)
 def _refresh_state_in_tmp(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("LYNX_REFRESH_STATE_DIR", str(tmp_path_factory.mktemp("refresh_state")))
+
+
+class _NeverLimits:
+    """R23-2b: the default rate limiter of create_app() reads Redis through config.REDIS_URL. Tests must not depend on (or fill the counters of) a Redis
+    that happens to run on the machine, so unless a test passes its own limiter, the default store counts nothing."""
+
+    def hit(self, key, window_s):
+        return 1
+
+
+@pytest.fixture(autouse=True)
+def _no_real_redis_for_the_default_limiter(monkeypatch):
+    import api.ratelimit
+    monkeypatch.setattr(api.ratelimit, "_default_store", lambda: _NeverLimits())

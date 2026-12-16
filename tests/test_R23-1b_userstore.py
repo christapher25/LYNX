@@ -85,7 +85,7 @@ def count(engine, table):
 
 # ---------------------------------------------------------------------------------------------------------------- schema and the register
 def test_the_tables_are_the_four_expected_ones(engine):
-    assert set(U.Base.metadata.tables) == {"app_user", "consent_record", "account_event", "accounting_record"}
+    assert set(U.Base.metadata.tables) == {"app_user", "consent_record", "account_event", "accounting_record", "passkey_credential", "auth_challenge", "auth_session", "auth_token"}
 
 
 def test_every_personal_column_is_registered_and_a_stray_one_is_found():
@@ -423,7 +423,7 @@ def test_create_tables_is_idempotent_never_drops_and_never_alters(tmp_path):
     with e.begin() as c:
         c.execute(text("CREATE TABLE app_user (id TEXT PRIMARY KEY, legacy TEXT)"))
         c.execute(text("INSERT INTO app_user VALUES ('x', 'keep me')"))
-    assert U.create_tables(e) == ["account_event", "accounting_record", "consent_record"]       # only the missing ones
+    assert U.create_tables(e) == ["account_event", "accounting_record", "auth_challenge", "auth_session", "auth_token", "consent_record", "passkey_credential"]       # only the missing ones
     assert U.create_tables(e) == []
     with e.connect() as c:
         assert c.execute(text("SELECT legacy FROM app_user")).scalar() == "keep me"            # not dropped, not altered
