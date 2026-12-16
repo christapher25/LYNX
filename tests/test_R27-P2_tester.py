@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
+torch = pytest.importorskip("torch")        # CI has no torch: skip the file cleanly
 
 from prism import corpus, gates, lineage, normalise, train, windows
 
