@@ -1,0 +1,6 @@
+id,symbol,isin,published_at,text
+S1,ALPHA,INE000A01010,2026-03-02 10:15:00+05:30,Alpha Industries Limited has informed the Exchange that Alpha Industries Limited has received an order worth Rs 50 crore from Beta Pharma Limited.
+S2,BETAPH,INE000B01011,2026-03-02 19:30:00+05:30,Beta Pharma Limited has informed the Exchange regarding Imposition of monetary penalty on the Company by the regulator.
+S3,GAMMAMOT,INE000C01012,2026-03-06 15:00:00+05:30,Gamma Motors Limited has informed the Exchange regarding Resignation of Mr Rao as Chief Financial Officer of the company.
+S4,DELTAFD,INE000D01013,2026-03-07 09:00:00+05:30,Delta Foods Limited has informed the Exchange regarding the Trading Window closure pursuant to SEBI Regulations
+S5,OMEGAST,INE000E01014,2026-03-09 11:00:00+05:30,Omega Steel Limited has informed the Exchange that the Board declared an Interim Dividend of Rs 5 per equity share.

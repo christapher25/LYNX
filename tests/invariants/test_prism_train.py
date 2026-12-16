@@ -5,10 +5,17 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
-torch = pytest.importorskip("torch")        # CI installs requirements/base.txt only (no torch): this file then skips cleanly
 
-from prism import corpus, lineage, normalise, train, windows
-from prism.model import PrismEncoder, n_parameters
+from prism import corpus, lineage, normalise, windows
+
+try:                                         # CI installs requirements/base.txt only (no torch): the file must still COLLECT, and every test skip by name
+    import torch
+    from prism import train
+    from prism.model import PrismEncoder, n_parameters
+except ImportError:
+    torch = train = PrismEncoder = n_parameters = None
+
+pytestmark = pytest.mark.skipif(torch is None, reason="torch is not installed (CI installs requirements/base.txt only)")
 
 SESSIONS = [date(2012, 1, 1) + timedelta(days=i) for i in range(6000)]
 CUTOFF = date(2021, 6, 1)
@@ -275,3 +282,126 @@ def test_the_smoke_may_halve_the_batch_down_to_128_and_then_gives_up(tmp_path, m
     with pytest.raises(RuntimeError, match="out of memory"):
         pp.main(["--smoke", "--max-steps", "2", "--batch", "512", *base])
     assert [c.batch for c in tried] == [512, 256, 128]
+
+
+# ---- owner's wall-clock conditions for a real fold (Monitor), driven by an injected clock ------------------------
+class _Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+class _Rec:
+    def __init__(self):
+        self.logged = []
+
+    def log(self, metrics, step=None):
+        self.logged.append((step, dict(metrics)))
+
+    def end(self, *a, **k): pass
+
+
+class _Logger:
+    def __init__(self):
+        self.lines = []
+
+    def info(self, msg, *a, **k): self.lines.append(("info", msg.format(*a, **k) if (a or k) else msg))
+    def error(self, msg, *a, **k): self.lines.append(("error", msg.format(*a, **k) if (a or k) else msg))
+    def warning(self, msg, *a, **k): self.lines.append(("warning", msg))
+
+
+def _timed(monkeypatch, clock, dt):
+    """Every training step advances the injected clock by dt seconds."""
+    real = train.make_batch
+
+    def mb(s, i, rows, rng):
+        clock.t += dt
+        return real(s, i, rows, rng)
+    monkeypatch.setattr(train, "make_batch", mb)
+
+
+def _run(tmp_path, clock, monitor, *, max_steps=None, resume=False, tracker=None, logger=None, epochs=10, name="run", n=20):
+    ss, idx = _corpus()
+    sub = _small_index(windows.eligible(idx, CUTOFF), n)              # n windows, batch 2: n/2 steps per epoch
+    return train.train_fold(ss, sub, _cfg(epochs=epochs, batch=2, max_steps=max_steps), tmp_path / name, input_files=[], code_commit="abc", device="cpu",
+                            tracker=tracker, logger=logger, log_every=10_000, resume=resume, monitor=monitor)
+
+
+def test_a_checkpoint_is_written_by_wall_clock_not_only_per_epoch(tmp_path, monkeypatch):
+    clock = _Clock()
+    _timed(monkeypatch, clock, 300.0)                                  # 5 min a step: 30 min = 6 steps
+    saved = []
+    real = train.save_checkpoint
+    monkeypatch.setattr(train, "save_checkpoint", lambda path, model, opt, scaler, step, *a, **k: (saved.append(step), real(path, model, opt, scaler, step, *a, **k))[1])
+    _run(tmp_path, clock, train.Monitor(clock=clock, watchdog_min=1e9), max_steps=15, n=40)  # 15 steps < 1 epoch (20): no per-epoch save
+    assert saved == [6, 12, 15]                                        # the clock saves at 6 and 12, then the final state
+
+
+def test_throughput_and_memory_are_logged_by_wall_clock_to_the_job_log_and_mlflow(tmp_path, monkeypatch):
+    clock, tr, lg = _Clock(), _Rec(), _Logger()
+    _timed(monkeypatch, clock, 300.0)                                  # 15 min = 3 steps of 2 windows
+    _run(tmp_path, clock, train.Monitor(clock=clock, watchdog_min=1e9), max_steps=9, tracker=tr, logger=lg, n=40)
+    wc = [(s, m) for s, m in tr.logged if "loss" not in m]            # the wall-clock records (the end-of-run record also carries loss and lr)
+    assert [s for s, _ in wc] == [3, 6, 9]
+    assert all(m["windows_per_s"] == pytest.approx(6 / 900) and {"peak_alloc_mib", "peak_reserved_mib"} <= set(m) for _, m in wc)
+    assert len([1 for k, t in lg.lines if k == "info" and "wall-clock log" in t]) == 3
+
+
+def test_the_watchdog_checkpoints_logs_paused_throughput_and_stops_without_a_manifest(tmp_path, monkeypatch):
+    clock, lg = _Clock(), _Logger()
+    _timed(monkeypatch, clock, 120.0)                                  # 2 windows per 2 minutes = 0.017 windows/s, far below 848
+    r = _run(tmp_path, clock, train.Monitor(clock=clock), logger=lg)
+    assert r.paused and r.steps == 30 and r.manifest_path is None and r.weights_path is None            # 60 min elapsed at step 30
+    assert (tmp_path / "run" / "checkpoint.pt").exists()
+    assert any(k == "error" and "PAUSED-THROUGHPUT" in t for k, t in lg.lines)
+
+
+def test_a_fast_run_is_not_stopped_and_the_window_must_be_a_full_hour_first(tmp_path, monkeypatch):
+    clock = _Clock()
+    _timed(monkeypatch, clock, 60.0)                                   # 0.033 windows/s; an hour is 60 steps; the run has 100 steps
+    r = _run(tmp_path, clock, train.Monitor(clock=clock, min_windows_per_s=0.01))
+    assert not r.paused and r.steps == 100 and r.manifest_path is not None
+    clock2 = _Clock()
+    _timed(monkeypatch, clock2, 120.0)
+    r2 = _run(tmp_path, clock2, train.Monitor(clock=clock2), max_steps=29, name="short")        # 58 min: the watchdog has not been armed yet
+    assert not r2.paused and r2.steps == 29
+
+
+def test_a_run_paused_by_the_watchdog_resumes_and_finishes(tmp_path, monkeypatch):
+    clock = _Clock()
+    _timed(monkeypatch, clock, 120.0)
+    r = _run(tmp_path, clock, train.Monitor(clock=clock))
+    assert r.paused
+    r2 = _run(tmp_path, clock, None, resume=True)                       # same folder, no watchdog this time
+    assert not r2.paused and r2.steps == 100 and r2.manifest_path is not None
+
+
+def test_the_monitor_is_not_part_of_the_config_hash_so_a_resume_stays_valid(tmp_path):
+    assert "monitor" not in train.FoldConfig.__dataclass_fields__
+    assert (train.Monitor().ckpt_every_min, train.Monitor().log_every_min, train.Monitor().watchdog_min, train.Monitor().min_windows_per_s) == (30.0, 15.0, 60.0, 848.0)
+    assert train.EXIT_PAUSED_THROUGHPUT == 75
+
+
+def test_the_script_exits_75_when_the_watchdog_paused_a_real_fold_and_does_not_arm_it_for_the_smoke(tmp_path, monkeypatch, capsys):
+    import torch as _t
+    from scripts import prism_pretrain as pp
+    import data.trading_calendar as tc
+    sessions = [date(2011, 1, 3) + timedelta(days=i) for i in range(0, 4800)]
+    monkeypatch.setattr(tc, "trading_sessions", lambda *a, **k: sessions)
+    monkeypatch.setattr(pp, "_load", lambda limit: ([_series(n=1500, start="2011-01-03")], []))
+    monkeypatch.setattr(pp.tracking, "require_mlflow", lambda: None)
+    monkeypatch.setattr(pp.tracking, "Tracker", lambda *a, **k: _Rec())
+    monkeypatch.setattr(pp.time, "strftime", lambda fmt: "20261216_000000")
+    seen = []
+
+    def fake(*a, **k):
+        seen.append(k.get("monitor"))
+        return train.RunResult(steps=7, paused=True, windows_seen=14, seconds=1.0, batch_used=512)
+    monkeypatch.setattr(pp.train, "train_fold", fake)
+    base = ["--device", "cpu", "--skip-gates", "--out-root", str(tmp_path / "out"), "--mlflow-uri", (tmp_path / "ml").as_uri()]
+    assert pp.main(["--fold", "2015", "--i-am-lead", *base]) == 75
+    assert isinstance(seen[0], train.Monitor) and "PAUSED-THROUGHPUT" in capsys.readouterr().out
+    pp.main(["--smoke", "--max-steps", "2", *base])
+    assert seen[1] is None
