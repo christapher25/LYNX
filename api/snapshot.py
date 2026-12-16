@@ -7,7 +7,7 @@ level, so a row can carry neither its own disclaimer nor a stop or a target: the
 entry at the next session's open, exit at the horizon-end close, no stop, no target) and a missing value is never invented. A file that
 fails validation is not served at all (load_snapshot returns None), never partly.
 
-    python -m api.snapshot validate PATH KEYS  # exit 0 valid, 1 invalid or unreadable
+    python -m api.snapshot validate PATH KEYS [--allow-test-keys]  # exit 0 valid, 1 invalid or unreadable
 """
 from __future__ import annotations
 
@@ -161,7 +161,8 @@ def parse_snapshot(raw: bytes | str, keys: dict[str, bytes], allow_test_keys: bo
     try:
         return Snapshot.model_validate(doc["payload"])
     except ValidationError as e:
-        raise SnapshotRefused(str(e).splitlines()[0]) from e
+        first = e.errors()[0]
+        raise SnapshotRefused(f"{'.'.join(str(x) for x in first['loc']) or 'payload'}: {first['msg']}") from e
 
 
 def load_snapshot(path, keys: dict[str, bytes] | None = None, allow_test_keys: bool | None = None) -> Snapshot | None:
@@ -180,12 +181,14 @@ def load_snapshot(path, keys: dict[str, bytes] | None = None, allow_test_keys: b
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    test_keys = "--allow-test-keys" in argv
+    argv = [a for a in argv if a != "--allow-test-keys"]
     if len(argv) != 3 or argv[0] != "validate":
-        print("usage: python -m api.snapshot validate PATH TRUSTED_KEYS_FILE", file=sys.stderr)
+        print("usage: python -m api.snapshot validate PATH TRUSTED_KEYS_FILE [--allow-test-keys]", file=sys.stderr)
         return 2
     p = Path(argv[1])
     try:
-        s = parse_snapshot(p.read_bytes(), load_trusted_keys(argv[2]))
+        s = parse_snapshot(p.read_bytes(), load_trusted_keys(argv[2]), test_keys)
     except OSError as e:
         print(f"INVALID: cannot read {p}: {e.strerror}")
         return 1
