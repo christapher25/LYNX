@@ -5,10 +5,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-torch = pytest.importorskip("torch")
+from prism import corpus
 
-from prism import corpus, head_features as H
-from prism.model import PrismEncoder
+try:                                         # CI has no torch: collect, and skip every test by name
+    import torch
+    from prism import head_features as H
+    from prism.model import PrismEncoder
+except ImportError:
+    torch = H = PrismEncoder = None
+
+pytestmark = pytest.mark.skipif(torch is None, reason="torch is not installed (CI installs requirements/base.txt only)")
 
 
 def _series(n=400, seed=0, start="2019-01-01"):
