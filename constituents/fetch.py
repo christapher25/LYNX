@@ -14,7 +14,14 @@ from urllib3.util import parse_url
 from data import ingest_corporate_actions as ca
 
 N1_ALLOWED_HOSTS = frozenset({"nsearchives.nseindia.com", "www.nseindia.com", "www.nseindia.in"})
-EXPECTED_CERT_ORG = ca.EXPECTED_CERT_ORG
+# Owner decision 2026-12-16: the exact organizationName per host, no case folding, no other host or string accepted.
+HOST_CERT_ORG = {
+    "nsearchives.nseindia.com": "NATIONAL STOCK EXCHANGE OF INDIA LIMITED",
+    "www.nseindia.com": "National Stock Exchange of India Ltd.",
+    "www.nseindia.in": "National Stock Exchange of India Ltd.",
+}
+assert set(HOST_CERT_ORG) == set(N1_ALLOWED_HOSTS)
+EXPECTED_CERT_ORG = ca.EXPECTED_CERT_ORG                  # kept for callers; the per-host table above is what is enforced
 _REWRITE = {"nsearchives.nseindia.in": "nsearchives.nseindia.com"}      # the circular feed links the .in archive host; the .com host serves the same file
 
 
@@ -52,10 +59,11 @@ def to_approved(url: str) -> str:
 
 
 def check_peer_certificate(cert, host: str) -> None:
-    """Exactly one subject organizationName and it is EXPECTED_CERT_ORG, for every N1 host. Raises ssl.SSLError otherwise (never loosened)."""
+    """Exactly one subject organizationName and it equals HOST_CERT_ORG[host] exactly, for every N1 host. Raises ssl.SSLError otherwise (never loosened)."""
+    expected = HOST_CERT_ORG.get((host or "").lower())
     orgs = [value for rdn in (cert or {}).get("subject", ()) for key, value in rdn if key == "organizationName"]
-    if orgs != [EXPECTED_CERT_ORG]:
-        raise ssl.SSLError(f"certificate of {host} does not carry organizationName {EXPECTED_CERT_ORG!r} (found {orgs or 'none'})")
+    if expected is None or orgs != [expected]:
+        raise ssl.SSLError(f"certificate of {host} does not carry organizationName {expected!r} (found {orgs or 'none'})")
 
 
 class _N1Connection(ca._GuardedHTTPSConnection):

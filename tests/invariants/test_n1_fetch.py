@@ -38,12 +38,26 @@ def _cert(*orgs):
     return {"subject": tuple((("organizationName", o),) for o in orgs)}
 
 
+NSE_LTD, NSE_LIMITED = "National Stock Exchange of India Ltd.", "NATIONAL STOCK EXCHANGE OF INDIA LIMITED"
+
+
+def test_the_per_host_organisation_table_is_the_owners_decision():
+    assert F.HOST_CERT_ORG == {"nsearchives.nseindia.com": NSE_LIMITED, "www.nseindia.com": NSE_LTD, "www.nseindia.in": NSE_LTD}
+
+
 @pytest.mark.parametrize("host", sorted(F.N1_ALLOWED_HOSTS))
-def test_the_certificate_organisation_is_checked_for_each_n1_host(host):
-    F.check_peer_certificate(_cert(F.EXPECTED_CERT_ORG), host)
-    for bad in (_cert("Someone Else"), _cert(), _cert(F.EXPECTED_CERT_ORG, "Other"), None, {}):
+def test_the_certificate_organisation_is_an_exact_match_for_each_n1_host(host):
+    right, wrong = F.HOST_CERT_ORG[host], (NSE_LTD if F.HOST_CERT_ORG[host] == NSE_LIMITED else NSE_LIMITED)
+    F.check_peer_certificate(_cert(right), host)
+    for bad in (_cert(wrong), _cert(right.upper() if right != right.upper() else right.title()), _cert(right + " "), _cert("Someone Else"), _cert(),
+                _cert(right, "Other"), _cert(right, right), None, {}):
         with pytest.raises(ssl.SSLError):
             F.check_peer_certificate(bad, host)
+
+
+def test_a_host_outside_the_table_has_no_acceptable_certificate():
+    with pytest.raises(ssl.SSLError):
+        F.check_peer_certificate(_cert(NSE_LTD), "niftyindices.com")
 
 
 def test_a_connection_to_a_host_outside_the_set_is_refused_before_connecting():
