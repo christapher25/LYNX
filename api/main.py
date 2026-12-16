@@ -12,17 +12,22 @@ instead of passkeys/Argon2id.
 """
 from __future__ import annotations
 
+import json
+import time
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import config
 from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
+from api import ratelimit
+from api.auth_types import AuthRefused, Principal, TokenPair
 from api.disclaimer import DISCLAIMER
+from api.guards import Guards
 from api.privacy import scrubber
 from api.snapshot import Gate, Snapshot, load_snapshot, load_trusted_keys
 
@@ -120,18 +125,53 @@ class _Deny(Exception):
         self.status = status
 
 
+class _NotFound(Exception):
+    """404 with an empty body."""
+
+
+class CredentialBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    credential: dict
+
+
+class RegisterBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    credential: dict
+    device_label: str = Field(min_length=1, max_length=200)
+
+
+class RefreshBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+
 class _Unavailable(Exception):
     def __init__(self, detail: str):
         self.detail = detail
 
 
-def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, trusted_keys_path=_FROM_CONFIG,
-               allow_test_keys=None) -> FastAPI:
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG, auth_service=_FROM_CONFIG,
+               trusted_keys_path=_FROM_CONFIG, allow_test_keys=None) -> FastAPI:
     """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
     Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
-    "not configured"."""
+    "not configured". R23-2c: `auth_service` (api.privacy.auth_service.AuthService; default: built on first use only when WEBAUTHN_RP_ID, WEBAUTHN_ORIGIN and WEBAUTHN_RP_NAME are configured, else None; a failed build is retried after 5 s) enables the passkey routes under /v1/auth/ and /v1/me; without it they answer
+    503 and only the static token file works. R23-2b: `limiter` is the rate limiter (default: Redis through config.REDIS_URL, built on first use); the body-size and timeout
+    guards wrap the whole application."""
     scrubber.install()
+    limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
+
+    auth_cache = {"svc": None if auth_service is _FROM_CONFIG else auth_service, "at": None}
+
+    def auth_svc():
+        if auth_service is not _FROM_CONFIG:
+            return auth_service
+        now = time.monotonic()
+        if auth_cache["svc"] is None and (auth_cache["at"] is None or now - auth_cache["at"] >= 5.0):
+            auth_cache["at"] = now
+            from api.privacy.auth_service import build_default_service            # lazy: importing api.main loads no user store
+            auth_cache["svc"] = build_default_service()
+        return auth_cache["svc"]
 
     def snap_path():
         return config.SIGNAL_SNAPSHOT_PATH if snapshot_path is _FROM_CONFIG else snapshot_path
@@ -152,6 +192,18 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
                            allow_credentials=False)
 
     @app.middleware("http")
+    async def _rate_limit(request: Request, call_next):
+        if limit is None:
+            return await call_next(request)
+        bearer = parse_bearer(request.headers.get("authorization"))
+        verdict = limit.check(request.url.path, request.client.host if request.client else "unknown", bearer)
+        if verdict.allowed:
+            return await call_next(request)
+        headers = {"Retry-After": str(verdict.retry_after)}
+        detail = "rate limit exceeded" if verdict.status == 429 else "rate limiter unavailable"
+        return JSONResponse(status_code=verdict.status, content={"detail": detail}, headers=headers)
+
+    @app.middleware("http")
     async def _no_store_and_log(request: Request, call_next):
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
@@ -162,6 +214,10 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     async def _deny(request: Request, exc: _Deny):
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else {}
         return Response(status_code=exc.status, content=b"", headers=headers)
+
+    @app.exception_handler(_NotFound)
+    async def _not_found(request: Request, exc: _NotFound):
+        return Response(status_code=404, content=b"")
 
     @app.exception_handler(_Unavailable)
     async def _unavailable(request: Request, exc: _Unavailable):
@@ -176,10 +232,15 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     def require(tier: str):
         def dep(request: Request) -> Snapshot:
             table = load_token_hashes(tok_path())
-            if table is None:
+            if table is None and auth_svc() is None:
                 raise _Unavailable("auth not configured")
+            table = table or {}
             token = parse_bearer(request.headers.get("authorization"))
             got = lookup_tier(token, table) if token is not None else None
+            svc = auth_svc() if (got is None and token is not None) else None
+            if svc is not None:
+                principal = svc.authenticate(token)                       # a user's access token: the tier comes from the user store
+                got = principal.tier if principal is not None else None
             if got is None:
                 raise _Deny(401)
             if not tier_allows(got, tier):
@@ -222,6 +283,83 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
                          disclaimer=DISCLAIMER) for r in ordered(s)]
         return Watchlist(**full(s), watchlist=rows)
 
+
+    # ---- R23-2c: passkey sign-in, tokens, sessions. Every /v1/auth/ path is a sign-in-class route of the rate limiter (stricter, fails closed).
+    def need_auth():
+        svc = auth_svc()
+        if svc is None:
+            raise _Unavailable("sign-in not configured")
+        return svc
+
+    def principal_of(request: Request) -> Principal:
+        token = parse_bearer(request.headers.get("authorization"))
+        got = need_auth().authenticate(token) if token is not None else None
+        if got is None:
+            raise _Deny(401)
+        return got
+
+    def refused(exc: AuthRefused):
+        logger.info("auth refused: {}", exc)                                       # the reason goes to the log; the client gets one generic answer
+        raise _Deny(401)
+
+    def pair_out(t: TokenPair) -> dict:
+        return {"access_token": t.access_token, "refresh_token": t.refresh_token, "token_type": "Bearer", "access_expires_at": t.access_expires_at,
+                "refresh_expires_at": t.refresh_expires_at}
+
+    @app.post("/v1/auth/login/options")
+    def login_options():
+        return JSONResponse(content=json.loads(need_auth().begin_login()))
+
+    @app.post("/v1/auth/login/verify")
+    def login_verify(body: CredentialBody):
+        try:
+            return pair_out(need_auth().finish_login(body.credential))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/refresh")
+    def refresh(body: RefreshBody):
+        try:
+            return pair_out(need_auth().refresh(body.refresh_token))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/logout")
+    def logout(request: Request):
+        principal_of(request)
+        need_auth().logout(parse_bearer(request.headers.get("authorization")))
+        return {"status": "signed out"}
+
+    @app.post("/v1/auth/register/options")
+    def register_options(request: Request):
+        p = principal_of(request)
+        try:
+            return JSONResponse(content=json.loads(need_auth().begin_registration(p.user_id)))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/register/verify")
+    def register_verify(request: Request, body: RegisterBody):
+        p = principal_of(request)
+        try:
+            return {"credential_id": need_auth().finish_registration(p.user_id, body.credential, body.device_label)}
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.get("/v1/me")
+    def me(request: Request):
+        p = principal_of(request)
+        return {"user_id": p.user_id, "tier": p.tier}
+
+    @app.get("/v1/users/{user_id}/credentials")
+    def user_credentials(user_id: str, request: Request):
+        """AUTH-7 (IDOR): a user reaches only their own record. Someone else's id answers 404, exactly like an id that does not exist."""
+        p = principal_of(request)
+        if user_id != p.user_id:
+            raise _NotFound()
+        return {"credentials": need_auth().list_credentials(p.user_id)}
+
+    app.add_middleware(Guards)                      # added last = outermost: body size, body and request timeouts come before everything else
     return app
 
 

@@ -8,7 +8,6 @@ from datetime import date, timedelta
 import numpy as np
 import pytest
 
-DEFECT = lambda why: pytest.mark.xfail(strict=True, reason=why)   # flips to a failure when DEV fixes it; remove the mark then
 
 from prism import corpus, lineage, normalise, windows
 
@@ -112,13 +111,12 @@ def test_constant_prices_use_the_std_floor_and_give_finite_output():
     assert np.isfinite(x).all() and np.abs(x[:, :4]).max() == 0.0
 
 
-@DEFECT("normalise_window with every patch masked returns NaN (mean of empty slice); TESTER F1")
-def test_all_patches_masked_gives_finite_output():
+def test_all_patches_masked_is_refused_with_value_error():       # R27-P2 step 0: the brief's fix is to raise
     w = _w()
     with warnings.catch_warnings():
-        warnings.simplefilter("error")                   # an empty-slice mean warning would be a NaN in the making
-        x, loss = normalise.normalise_window(w, np.ones(50, bool))
-    assert np.isfinite(x).all()
+        warnings.simplefilter("error")                   # no empty-slice warning on the way
+        with pytest.raises(ValueError, match="masked"):
+            normalise.normalise_window(w, np.ones(50, bool))
 
 
 def test_wrong_shapes_are_refused_not_silently_broadcast():
@@ -184,7 +182,6 @@ def test_equal_cutoffs_in_a_chain_pass_and_max_window_end_equal_to_cutoff_fails(
         lineage.verify_chain(bad, START, SESSIONS)
 
 
-@DEFECT("verify_chain raises KeyError for a missing weights_file/hash key; TESTER F2")
 def test_a_manifest_missing_a_field_raises_lineage_error_not_keyerror(tmp_path):
     m = _mk(tmp_path, "a", date(2019, 1, 1))
     rec = json.loads(m.read_text()); del rec["weights_file"]; m.write_text(json.dumps(rec))
@@ -192,7 +189,6 @@ def test_a_manifest_missing_a_field_raises_lineage_error_not_keyerror(tmp_path):
         lineage.verify_chain(m, START, SESSIONS)
 
 
-@DEFECT("verify_chain raises KeyError for a missing parent_manifest key; TESTER F2")
 def test_a_manifest_missing_the_parent_key_raises_lineage_error(tmp_path):
     m = _mk(tmp_path, "a", date(2019, 1, 1))
     rec = json.loads(m.read_text()); del rec["parent_manifest"]; m.write_text(json.dumps(rec))
@@ -227,7 +223,6 @@ def test_input_files_hash_changes_with_content_and_ignores_order(tmp_path):
     assert h != lineage.input_files_hash([a, b])
 
 
-@DEFECT("weights_file may be an absolute or ../ path outside the manifest folder; TESTER F3")
 def test_a_weights_file_pointing_outside_the_manifest_folder_is_refused(tmp_path):
     m = _mk(tmp_path, "a", date(2019, 1, 1))
     outside = tmp_path.parent / "elsewhere.bin"; outside.write_bytes(b"a")

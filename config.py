@@ -55,6 +55,7 @@ FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R
 KG_DIR = PROCESSED_DATA_DIR / "kg"     # R27-K2: knowledge-graph edge files (edges/<type>__<version>.parquet); versioned, never overwritten
 PRISM_DIR = PROCESSED_DATA_DIR / "prism"     # R27-P1: PRISM pretraining outputs (nothing is written there by the P1 pipeline)
 SIGNALFORGE_OHLCV_DIR = Path(os.environ["SIGNALFORGE_OHLCV_DIR"]) if os.environ.get("SIGNALFORGE_OHLCV_DIR") else None     # R27-P1: read-only US daily files; None when unset, never a default path
+PRISM_MLFLOW_URI = (PRISM_DIR / "mlruns").as_uri()     # R27-P2: local MLflow file store for PRISM runs
 
 
 # R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
@@ -219,6 +220,9 @@ def _accounting_retention_years():
     raise RuntimeError("ACCOUNTING_RETENTION_YEARS must be a whole number of years from 1 to 50")
 
 
+_KNOWN_ENVS = ("development", "test", "production")
+
+
 def __getattr__(name: str):
     """PEP 562: `config.DATABASE_URL` / `from config import DATABASE_URL` resolves (and can raise) lazily; so do the API settings."""
     if name == "DATABASE_URL":
@@ -234,7 +238,16 @@ def __getattr__(name: str):
     if name == "ACCOUNTING_RETENTION_YEARS":
         return _accounting_retention_years()
     if name == "LYNX_ENV":
-        return (os.environ.get("LYNX_ENV") or "development").strip().lower()
+        env = (os.environ.get("LYNX_ENV") or "development").strip().lower()
+        if env not in _KNOWN_ENVS:                                             # "prod" or "live" must not silently mean "not production"
+            raise RuntimeError("LYNX_ENV must be one of: " + ", ".join(_KNOWN_ENVS) + " (the value is not echoed)")
+        return env
+    if name == "WEBAUTHN_RP_ID":
+        return _require_env("WEBAUTHN_RP_ID")
+    if name == "WEBAUTHN_ORIGIN":
+        return _require_env("WEBAUTHN_ORIGIN")
+    if name == "WEBAUTHN_RP_NAME":
+        return _require_env("WEBAUTHN_RP_NAME")
     if name == "API_ALLOWED_ORIGINS":
         return _api_allowed_origins()
     if name == "REDIS_URL":
@@ -279,6 +292,7 @@ LLM_MODEL_NAME = "Qwen/Qwen3-4B"                    # L1 (LLM_PREREG O-2): the o
 LLM_MODEL_REVISION = None                           # the repository revision hash; LEAD pins it at download, nothing runs for real while it is None
 LLM_WEIGHTS_DIR = Path(os.getenv("LYNX_LLM_WEIGHTS_DIR") or DATA_ROOT / "llm_weights")   # outside git; never inside the labeling folder
 LLM_OUTPUT_DIR = Path(os.getenv("LYNX_LLM_OUTPUT_DIR") or PROCESSED_DATA_DIR / "llm")    # one new versioned folder per extraction run
+LLM_MLFLOW_URI = (LLM_OUTPUT_DIR / "mlruns").as_uri()                                  # L3: local MLflow file store (OWNER AA.2); no server, nothing leaves the machine
 
 # ── Directory creation ───────────────────────────────────────────
 def ensure_directories() -> None:

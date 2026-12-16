@@ -1,0 +1,368 @@
+"""L2: evaluation of the extractor against gold labels (LLM_PREREG sections 2a, 3, 4). Synthetic or labelled files in, numbers out. No model runs here.
+
+Class of an item = its event_type, or "not_event". A prediction file holds only the events the extractor wrote (L1 writes no row for a non-event),
+so an id missing from it is predicted not_event; an id that is not in the gold file is refused."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from llm.schema import EVENT_TYPES
+
+NOT_EVENT, RARE = "not_event", "rare"
+CLASSES = (*EVENT_TYPES, NOT_EVENT)
+MIN_GOLD = 5                          # O-5: a class needs at least this many gold items to enter the macro-F1
+BOOTSTRAP_N, BOOTSTRAP_SEED = 10_000, 0
+BAR = {"macro_f1": 0.70, "material_precision": 0.80, "span_verbatim": 1.0}
+MATERIAL = ("material", "transformative")
+FIELDS = ("event_type", "polarity", "magnitude", "horizon")
+
+
+class EvalRefused(ValueError):
+    pass
+
+
+# ----------------------------------------------------------------------------------------------------------------- inputs
+def _rows(path) -> list[dict]:
+    path = Path(path)
+    if path.suffix == ".parquet":
+        import pandas as pd
+        return pd.read_parquet(path).to_dict("records")
+    csv.field_size_limit(10_000_000)
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _norm_pol(v):
+    if v is None or v == "":
+        return ""
+    s = str(v).strip()
+    try:
+        return str(int(float(s)))
+    except ValueError:
+        return {"+": "1", "-": "-1"}.get(s, s)
+
+
+def _clean(v):
+    return "" if v is None or (isinstance(v, float) and v != v) else str(v)
+
+
+def load_gold(path) -> dict:
+    """id -> {is_event, event_type, polarity, magnitude, horizon, source_span, text}. Refuses duplicates and anything outside the schema."""
+    out = {}
+    for r in _rows(path):
+        i = _clean(r.get("item_id"))
+        if not i:
+            raise EvalRefused("gold row without item_id")
+        if i in out:
+            raise EvalRefused(f"duplicate gold id {i}")
+        row = {k: _clean(r.get(k)) for k in ("is_event", *FIELDS, "source_span", "text")}
+        row["polarity"] = _norm_pol(row["polarity"])
+        validate_gold_row(i, row)
+        out[i] = row
+    if not out:
+        raise EvalRefused("gold file is empty")
+    return out
+
+
+def validate_gold_row(i, row) -> None:
+    if row["is_event"] == "no":
+        if any(row[f] for f in (*FIELDS, "source_span")):
+            raise EvalRefused(f"gold {i}: a non-event carries other fields")
+        return
+    if row["is_event"] != "yes":
+        raise EvalRefused(f"gold {i}: is_event must be yes or no")
+    allowed = {"event_type": EVENT_TYPES, "polarity": ("-1", "0", "1"), "magnitude": ("minor", "material", "transformative"),
+               "horizon": ("immediate", "short", "medium", "long")}
+    for f, ok in allowed.items():
+        if row[f] not in ok:
+            raise EvalRefused(f"gold {i}: {f} {row[f]!r} is outside the schema")
+    if not row["source_span"].strip():
+        raise EvalRefused(f"gold {i}: empty source_span")
+
+
+def load_predictions(path, gold_ids) -> dict:
+    """id -> event row (L1 output: seq_id, event_type, polarity, magnitude, horizon, source_span). Refuses duplicates and unknown ids."""
+    out = {}
+    for r in _rows(path):
+        i = _clean(r.get("seq_id") or r.get("item_id"))
+        if i in out:
+            raise EvalRefused(f"duplicate prediction id {i}")
+        if i not in gold_ids:
+            raise EvalRefused(f"prediction id {i} is not in the gold file")
+        row = {k: _clean(r.get(k)) for k in (*FIELDS, "source_span")}
+        row["polarity"] = _norm_pol(row["polarity"])
+        if row["event_type"] not in EVENT_TYPES:
+            raise EvalRefused(f"prediction {i}: event_type {row['event_type']!r} is outside the schema")
+        out[i] = row
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------------------- arrays
+def _arrays(gold: dict, pred: dict):
+    ids = sorted(gold)
+    g_cls = [gold[i]["event_type"] if gold[i]["is_event"] == "yes" else NOT_EVENT for i in ids]
+    p_cls = [pred[i]["event_type"] if i in pred else NOT_EVENT for i in ids]
+    g_mat = [gold[i]["is_event"] == "yes" and gold[i]["magnitude"] in MATERIAL for i in ids]
+    p_mat = [i in pred and pred[i]["magnitude"] in MATERIAL for i in ids]
+    return ids, g_cls, p_cls, np.array(g_mat), np.array(p_mat)
+
+
+def pool_classes(g_cls, p_cls, min_gold: int = MIN_GOLD):
+    """(kept classes in macro order, excluded {class: gold count}, pooled gold labels, pooled predicted labels). A class with fewer than
+    min_gold gold items is excluded from the macro and pooled into one `rare` class (which itself enters the macro only if it reaches min_gold)."""
+    counts = {c: g_cls.count(c) for c in CLASSES}
+    small = {c: n for c, n in counts.items() if n < min_gold}
+    mp = lambda c: RARE if c in small else c      # noqa: E731
+    pg, pp = [mp(c) for c in g_cls], [mp(c) for c in p_cls]
+    kept = [c for c in CLASSES if c not in small]
+    if sum(counts[c] for c in small) >= min_gold:
+        kept.append(RARE)
+    return kept, {c: n for c, n in small.items()}, pg, pp
+
+
+def _prf(tp, fp, fn):
+    p = tp / (tp + fp) if tp + fp else 0.0
+    r = tp / (tp + fn) if tp + fn else 0.0
+    return p, r, (2 * p * r / (p + r) if p + r else 0.0)
+
+
+def per_type(g_cls, p_cls) -> dict:
+    out = {}
+    for c in CLASSES:
+        tp = sum(g == c and p == c for g, p in zip(g_cls, p_cls))
+        fp = sum(g != c and p == c for g, p in zip(g_cls, p_cls))
+        fn = sum(g == c and p != c for g, p in zip(g_cls, p_cls))
+        pr, rc, f1 = _prf(tp, fp, fn)
+        out[c] = {"gold": tp + fn, "predicted": tp + fp, "precision": pr, "recall": rc, "f1": f1}
+    return out
+
+
+def macro_f1(g_cls, p_cls, min_gold: int = MIN_GOLD) -> float:
+    kept, _, pg, pp = pool_classes(g_cls, p_cls, min_gold)
+    if not kept:
+        return float("nan")
+    f = []
+    for c in kept:
+        tp = sum(g == c and p == c for g, p in zip(pg, pp))
+        fp = sum(g != c and p == c for g, p in zip(pg, pp))
+        fn = sum(g == c and p != c for g, p in zip(pg, pp))
+        f.append(_prf(tp, fp, fn)[2])
+    return float(np.mean(f))
+
+
+def material_precision(gold: dict, pred: dict) -> tuple[float | None, int]:
+    """Among predicted events with magnitude material/transformative, the share whose gold is an event of the same type with magnitude
+    material/transformative. (None, 0) when nothing is predicted material."""
+    chosen = [i for i, p in pred.items() if p["magnitude"] in MATERIAL]
+    if not chosen:
+        return None, 0
+    ok = sum(gold[i]["is_event"] == "yes" and gold[i]["event_type"] == pred[i]["event_type"] and gold[i]["magnitude"] in MATERIAL for i in chosen)
+    return ok / len(chosen), len(chosen)
+
+
+def span_verbatim(pred: dict, gold: dict) -> tuple[float | None, list]:
+    """Share of stored spans that are an exact substring of the source text, and the ids that are not. A missing source text counts as a failure."""
+    if not pred:
+        return None, []
+    bad = [i for i, p in pred.items() if not p["source_span"] or not gold[i]["text"] or p["source_span"] not in gold[i]["text"]]
+    return 1 - len(bad) / len(pred), sorted(bad)
+
+
+# ----------------------------------------------------------------------------------------------------------------- bootstrap
+def bootstrap(gold: dict, pred: dict, *, n: int = BOOTSTRAP_N, seed: int = BOOTSTRAP_SEED) -> dict:
+    """95% percentile intervals over `n` resamples of items with a generator seeded by `seed`: macro-F1, material precision, per-type F1.
+    The class set is fixed from the full sample (a class is not re-qualified inside a resample)."""
+    ids, g_cls, p_cls, g_mat, p_mat = _arrays(gold, pred)
+    kept, _, pg, pp = pool_classes(g_cls, p_cls)
+    rng = np.random.default_rng(seed)
+    w = rng.multinomial(len(ids), np.full(len(ids), 1 / len(ids)), size=n).astype(float)          # how often each item is drawn, per resample
+
+    def f1_of(gl, pl, classes):
+        out = []
+        for c in classes:
+            g = np.array([x == c for x in gl], float)
+            p = np.array([x == c for x in pl], float)
+            tp, gs, ps = w @ (g * p), w @ g, w @ p
+            with np.errstate(divide="ignore", invalid="ignore"):
+                f = np.where(gs + ps > 0, 2 * tp / (gs + ps), 0.0)
+            out.append(f)
+        return np.array(out)
+
+    macro = f1_of(pg, pp, kept).mean(axis=0) if kept else np.full(n, np.nan)
+    per = f1_of(g_cls, p_cls, CLASSES)
+    ok = np.array([i in pred and gold[i]["is_event"] == "yes" and gold[i]["event_type"] == pred[i]["event_type"] and gold[i]["magnitude"] in MATERIAL
+                   for i in ids], float)
+    num, den = w @ (ok * p_mat), w @ p_mat.astype(float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mp = np.where(den > 0, num / den, np.nan)
+    ci = lambda a: [float(np.nanpercentile(a, 2.5)), float(np.nanpercentile(a, 97.5))] if np.isfinite(a).any() else [None, None]   # noqa: E731
+    return {"macro_f1": ci(macro), "material_precision": ci(mp), "per_type_f1": {c: ci(per[k]) for k, c in enumerate(CLASSES)},
+            "resamples": n, "seed": seed}
+
+
+# ----------------------------------------------------------------------------------------------------------------- report and bar
+def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
+    ids, g_cls, p_cls, _, _ = _arrays(gold, pred)
+    kept, excluded, _, _ = pool_classes(g_cls, p_cls)
+    mp, n_mat = material_precision(gold, pred)
+    sv, bad = span_verbatim(pred, gold)
+    return {"items": len(ids), "macro_f1": macro_f1(g_cls, p_cls), "macro_classes": kept, "excluded_classes": excluded,
+            "per_type": per_type(g_cls, p_cls), "material_precision": mp, "material_predicted": n_mat, "span_verbatim": sv, "span_failures": bad,
+            "intervals": bootstrap(gold, pred, n=n_boot)}
+
+
+def pass_bar(report: dict, invariance_changes: list | None) -> dict:
+    """PASS/FAIL per criterion and overall. A criterion that cannot be computed (nothing predicted, invariance not run) is FAIL, never skipped."""
+    ok = lambda v, bar: v is not None and v == v and round(v, 9) >= bar      # noqa: E731  a mean of floats exactly at the bar (0.6999999999999998) must pass
+    crit = {
+        "macro_f1": ok(report["macro_f1"], BAR["macro_f1"]),
+        "material_precision": ok(report["material_precision"], BAR["material_precision"]),
+        "span_verbatim": ok(report["span_verbatim"], BAR["span_verbatim"]),
+        "invariance": invariance_changes is not None and len(invariance_changes) == 0,
+    }
+    res = {k: "PASS" if v else "FAIL" for k, v in crit.items()}
+    res["overall"] = "PASS" if all(crit.values()) else "FAIL"
+    return res
+
+
+# ----------------------------------------------------------------------------------------------------------------- humans
+ADJ_COLUMNS = ("item_id", "is_event", *FIELDS, "source_span", "reason", "unresolved")
+COMPARED = ("is_event", *FIELDS, "source_span")
+
+
+def _label_norm(r):
+    d = {k: _clean(r.get(k)) for k in COMPARED}
+    d["polarity"] = _norm_pol(d["polarity"])
+    return d
+
+
+def load_adjudicated(path, first_rows: dict, second_rows: dict) -> dict:
+    """Refuses a row without a reason, a row for an item the two originals agree on (or one of them lacks), and a duplicate."""
+    out = {}
+    for r in _rows(path):
+        i = _clean(r.get("item_id"))
+        if i in out:
+            raise EvalRefused(f"duplicate adjudicated id {i}")
+        if i not in first_rows or i not in second_rows:
+            raise EvalRefused(f"adjudicated {i}: not a double item")
+        if not _clean(r.get("reason")).strip():
+            raise EvalRefused(f"adjudicated {i}: no reason")
+        if _label_norm(first_rows[i]) == _label_norm(second_rows[i]):
+            raise EvalRefused(f"adjudicated {i}: the two original labels agree; no adjudication is allowed")
+        row = _label_norm(r)
+        validate_gold_row(i, row)
+        row["unresolved"] = _clean(r.get("unresolved")).strip().lower() in {"1", "true", "yes", "y"}
+        out[i] = row
+    return out
+
+
+def human_ceiling(first_path, second_path, adjudicated_path, predictions: dict) -> dict:
+    """Kappa per field between the two ORIGINAL label files (tools/labeling/agreement.py, not forked), and the model's kappa against the gold
+    labels (adjudicated where they differ, the agreed original otherwise) on the same double items."""
+    from tools.labeling import agreement, label
+    first = {r["item_id"]: r for r in label.read_csv(Path(first_path))[1]}
+    second = {r["item_id"]: r for r in label.read_csv(Path(second_path))[1]}
+    both = sorted(first.keys() & second.keys())
+    human = agreement.report(Path(first_path), Path(second_path))
+    adj = load_adjudicated(adjudicated_path, first, second)
+    missing = [i for i in both if i not in adj and _label_norm(first[i]) != _label_norm(second[i])]
+    if missing:
+        raise EvalRefused(f"{len(missing)} double item(s) where the two labellers differ have no adjudication (first: {missing[0]}); the adjudication is incomplete")
+    gold = {i: (adj[i] if i in adj else _label_norm(first[i])) for i in both}
+    model = {i: ({"is_event": "yes", **predictions[i]} if i in predictions else {"is_event": "no"}) for i in both}
+    events = [i for i in both if gold[i]["is_event"] == "yes" and model[i]["is_event"] == "yes"]
+    mk = {"is_event": agreement._score([(gold[i]["is_event"], model[i]["is_event"]) for i in both])}
+    for f in FIELDS:
+        mk[f] = agreement._score([(gold[i][f], _norm_pol(model[i][f]) if f == "polarity" else model[i][f]) for i in events])
+    lines = {}
+    for f, m in mk.items():
+        h = human[f]["kappa"]
+        lines[f] = {"human_kappa": h, "model_kappa": m["kappa"], "n": m["n"],
+                    "note": "within noise" if h is not None and m["kappa"] is not None and m["kappa"] > h else ""}
+    return {"fields": lines, "double_items": len(both), "adjudicated": len(adj), "unresolved": sum(a["unresolved"] for a in adj.values()),
+            "human_below_0.6": [f for f, v in human.items() if f in mk and v["kappa"] is not None and v["kappa"] < 0.6]}
+
+
+# ----------------------------------------------------------------------------------------------------------------- invariance
+def _swap(text: str, old: tuple, new: tuple):
+    """`text` with the old (name, symbol, isin) replaced by the new ones: the name across any whitespace and in any case, the ISIN and the ticker as
+    whole words. Returns (text, number of replacements)."""
+    import re
+    loose = lambda n: r"[\s\u00a0]+".join(re.escape(w) for w in n.split())      # noqa: E731  a name matches across any whitespace
+    count = 0
+    for o, n in zip(old, new):
+        if not o or not o.strip():
+            continue
+        text, k = re.subn(r"(?<![\w])" + loose(o) + r"(?![\w])", lambda m, n=n: n, text, flags=re.IGNORECASE)
+        count += k
+    return text, count
+
+
+def check_invariance(extract, items, substitutes) -> list:
+    """`extract(Item) -> Result` is the L1 interface. Each item is run with its real company and with each substitute (symbol, isin, name) swapped in
+    for the real name, ticker and ISIN everywhere in the text (any case, any whitespace). Returns the changes: items whose type, polarity, magnitude,
+    horizon, status or span (read with the company's own name replaced by <N>) differ, and items where nothing could be replaced (the check would
+    be blind there). Empty means invariant. `items` are dicts: id, symbol, isin, name, published_at, text."""
+    from llm.extract import Item
+    changes = []
+
+    def key(name, res):
+        if res.row is None:
+            return (res.status,)
+        r = res.row
+        span = _swap(r["source_span"], (name, "", ""), ("<N>", "", ""))[0]
+        return (res.status, r["event_type"], r["polarity"], r["magnitude"], r["horizon"], span)
+
+    for it in items:
+        base = key(it["name"], extract(Item(it["id"], it["symbol"], it["isin"], it["published_at"], it["text"])))
+        for sym, isin, name in substitutes:
+            text, n = _swap(it["text"], (it["name"], it["symbol"], it["isin"]), (name, sym, isin))
+            if n == 0:
+                changes.append({"id": it["id"], "substitute": name, "base": base, "got": "no company name, ticker or ISIN found in the text to substitute"})
+                continue
+            got = key(name, extract(Item(it["id"], sym, isin, it["published_at"], text)))
+            if got != base:
+                changes.append({"id": it["id"], "substitute": name, "base": base, "got": got})
+    return changes
+
+
+# ----------------------------------------------------------------------------------------------------------------- locked test
+def test_openings_path() -> Path:
+    import config
+    return Path(config.LLM_OUTPUT_DIR) / "test_openings.jsonl"
+
+
+def open_scored_file(path, role: str, *, log_path=None, commit: str | None = None, model_id: str | None = None, clock=None, say=print) -> list:
+    """Read a gold file. A file whose role is `test` is recorded in an append-only log first; opening one a second time prints a loud line and
+    returns the earlier openings (the caller marks the verdict void). Other roles are not logged."""
+    if role not in {"train", "dev", "test"}:
+        raise EvalRefused(f"unknown role {role!r}")
+    if role != "test":
+        return []
+    log = Path(log_path) if log_path else test_openings_path()
+    resolved = str(Path(path).resolve())
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    earlier = []
+    if log.exists():
+        for line in log.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("path") == resolved or rec.get("sha256") == digest:
+                earlier.append(rec)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    rec = {"path": resolved, "sha256": digest, "opened_at": (clock() if clock else datetime.now(timezone.utc)).isoformat(),
+           "code_commit": commit, "model_id": model_id}
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+        fh.flush()
+    if earlier:
+        say(f"SECOND OPENING: verdict void ({len(earlier)} earlier opening(s) of this test file; first at {earlier[0]['opened_at']})")
+    return earlier
