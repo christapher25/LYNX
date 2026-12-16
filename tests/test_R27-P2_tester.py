@@ -9,9 +9,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-torch = pytest.importorskip("torch")        # CI has no torch: skip the file cleanly
 
-from prism import corpus, gates, lineage, normalise, train, windows
+from prism import corpus, gates, lineage, normalise, windows
+
+try:                                         # CI has no torch: collect, and skip every test by name
+    import torch
+    from prism import train
+except ImportError:
+    torch = train = None
+
+pytestmark = pytest.mark.skipif(torch is None, reason="torch is not installed (CI installs requirements/base.txt only)")
 
 
 

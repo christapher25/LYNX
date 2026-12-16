@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -29,6 +30,23 @@ BETAS = (0.9, 0.95)
 CLIP_NORM = 1.0
 FIRST_FOLD_EPOCHS = 10
 LATER_FOLD_EPOCHS = 5
+
+# Owner's pretraining conditions (2026-12-16, 11:05) for a REAL fold; the smoke does not use them.
+CKPT_EVERY_MIN = 30.0                 # checkpoint by wall clock at least this often, as well as per epoch (resumable)
+LOG_EVERY_MIN = 15.0                  # throughput and memory to the job log and MLflow at least this often
+WATCHDOG_MIN = 60.0                   # mean throughput over the last 60 minutes ...
+MIN_WINDOWS_PER_S = 848.0             # ... below 60% of the 1,413 windows/s smoke figure: checkpoint, log PAUSED-THROUGHPUT, stop
+EXIT_PAUSED_THROUGHPUT = 75           # exit code of scripts/prism_pretrain.py when the watchdog stops a run; --resume continues it
+
+
+@dataclass
+class Monitor:
+    """Wall-clock duties of a real fold. Not part of FoldConfig: it must not change config_hash, so a resume stays valid."""
+    ckpt_every_min: float = CKPT_EVERY_MIN
+    log_every_min: float = LOG_EVERY_MIN
+    watchdog_min: float = WATCHDOG_MIN
+    min_windows_per_s: float = MIN_WINDOWS_PER_S
+    clock: object = time.monotonic          # injectable in tests
 
 
 @dataclass
@@ -141,12 +159,14 @@ class RunResult:
     peak_alloc_mib: float = 0.0
     peak_reserved_mib: float = 0.0
     batch_used: int = 0
+    paused: bool = False                      # the throughput watchdog stopped the run (checkpoint written; --resume continues)
     log: list = field(default_factory=list)
 
 
 def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir: Path, *, parent_weights: Path | None = None,
                parent_manifest: Path | None = None, input_files=(), code_commit: str = "unknown", device: str = "cpu",
-               tracker=None, logger=None, log_every: int = 50, resume: bool = False, stop_after_steps: int | None = None) -> RunResult:
+               tracker=None, logger=None, log_every: int = 50, resume: bool = False, stop_after_steps: int | None = None,
+               monitor: Monitor | None = None) -> RunResult:
     """Train one fold on `index` (already restricted to eligible windows and including any replay). Everything is
     written under out_dir. `stop_after_steps` stops early after a checkpoint (used by the resume test)."""
     out_dir = Path(out_dir)
@@ -175,6 +195,10 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
         step = load_checkpoint(ckpt, model, opt, scaler, mask_rng, cfg, len(index))
     t0 = time.time()
     win_seen = 0
+    if monitor is not None:
+        m_start = last_ckpt = last_log = monitor.clock()
+        log_win = 0
+        samples = deque([(m_start, 0)])
     model.train()
     for ep in range(step // steps_per_epoch, epochs):
         order = epoch_order(len(index), cfg.seed, ep)
@@ -214,6 +238,36 @@ def train_fold(series_list, index: windows.WindowIndex, cfg: FoldConfig, out_dir
                                 "alloc {peak_alloc_mib:.0f} MiB reserved {peak_reserved_mib:.0f} MiB", **rec)
                 if tracker is not None:
                     tracker.log({k: v for k, v in rec.items() if k != "step"}, step)
+            if monitor is not None:
+                now = monitor.clock()
+                samples.append((now, win_seen))
+                horizon = now - monitor.watchdog_min * 60
+                while len(samples) > 1 and samples[1][0] <= horizon:
+                    samples.popleft()                                         # samples[0] is the latest one at or before the horizon
+                if now - last_ckpt >= monitor.ckpt_every_min * 60:
+                    save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))
+                    last_ckpt = now
+                if now - last_log >= monitor.log_every_min * 60:
+                    rec = {"windows_per_s": (win_seen - log_win) / max(1e-9, now - last_log), "peak_alloc_mib": result.peak_alloc_mib,
+                           "peak_reserved_mib": result.peak_reserved_mib}
+                    result.log.append({"step": step, **rec, "wall_clock": True})
+                    if logger is not None:
+                        logger.info("prism wall-clock log step {} {:.0f} windows/s alloc {:.0f} MiB reserved {:.0f} MiB", step, rec["windows_per_s"],
+                                    rec["peak_alloc_mib"], rec["peak_reserved_mib"])
+                    if tracker is not None:
+                        tracker.log(rec, step)
+                    last_log, log_win = now, win_seen
+                t_a, w_a = samples[0]
+                if now - m_start >= monitor.watchdog_min * 60 and now > t_a:
+                    mean_wps = (win_seen - w_a) / (now - t_a)
+                    if mean_wps < monitor.min_windows_per_s:
+                        save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))
+                        if logger is not None:
+                            logger.error("PAUSED-THROUGHPUT: mean {:.1f} windows/s over the last {:.0f} min is below {:.0f}; checkpoint written at step {}; "
+                                         "exit code {}; --resume continues", mean_wps, (now - t_a) / 60, monitor.min_windows_per_s, step, EXIT_PAUSED_THROUGHPUT)
+                        result.paused = True
+                        result.steps, result.windows_seen, result.seconds = step, win_seen, time.time() - t0
+                        return result
             end_of_epoch = (b + 1 == steps_per_epoch)
             if end_of_epoch or (cfg.ckpt_every_steps and step % cfg.ckpt_every_steps == 0):
                 save_checkpoint(ckpt, model, opt, scaler, step, mask_rng, cfg, len(index))

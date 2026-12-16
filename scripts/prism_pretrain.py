@@ -5,6 +5,11 @@ through scripts/run_job.py). Writes only under config.PRISM_DIR (smoke: PRISM_DI
     python scripts/prism_pretrain.py --fold 2016 --parent-dir <dir of the previous fold> --i-am-lead   (a real fold)
 
 A real fold is refused without --i-am-lead: P2 delivers the loop and the smoke run, not pretraining.
+
+A real fold (not the smoke) also runs the owner's wall-clock conditions (train.Monitor): a checkpoint at least every 30 min, throughput and memory
+logged at least every 15 min (job log and MLflow), and a watchdog: if the mean throughput over the last 60 min is below 848 windows/s (60% of the
+1,413 windows/s smoke figure) it checkpoints, logs PAUSED-THROUGHPUT and exits with code 75. `--resume --run-dir <that folder>` continues.
+Exit codes: 0 done, 2 refused, 75 paused by the throughput watchdog (a documented, retryable stop), anything else is an error.
 """
 from __future__ import annotations
 
@@ -124,7 +129,11 @@ def main(argv=None) -> int:
         try:
             res = train.train_fold(series, elig, cfg, out, parent_weights=parent_w, parent_manifest=parent_m, input_files=files,
                                    code_commit=_commit(), device=args.device, tracker=tr, logger=logger,
-                                   log_every=50, resume=args.resume)
+                                   log_every=50, resume=args.resume, monitor=None if args.smoke else train.Monitor())
+            if res.paused:
+                tr.end({"paused": "throughput"})
+                print(f"PAUSED-THROUGHPUT step={res.steps}: checkpoint written in {out}; exit code {train.EXIT_PAUSED_THROUGHPUT}; rerun with --resume --run-dir {out}")
+                return train.EXIT_PAUSED_THROUGHPUT
             tr.end({"manifest": str(res.manifest_path)})
             break
         except RuntimeError as e:
