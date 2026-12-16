@@ -463,8 +463,8 @@
     "data_refresh": {
       "description": "Owner 2026-11-10 item 3 (weekly): the nine ingesters in order, then the downstream chain (corporate-actions refresh, adjust_prices, universe, delivery, pledging, circuits, fno with --list-orphans-only, flows, breadth) and the history guard LAST (owner-approved corrections and late fills; no exemption). Resumable: ingesters skip dates on disk; downstream steps resume from data/processed/data_refresh_checkpoint.json for the same --start and day. Deletes nothing; orphans are listed. Stops at the first failing step. A guard failure = stop and ask the owner. Expected about 1 hour (corporate-actions refresh about 31 min at one request per 0.6 s). RAM gate 2 GB. Update --start before each scheduled run to the last date already on disk.",
       "module": "scripts.run_data_refresh",
-      "args": ["--downstream", "--start", "2026-12-07", "--step-timeout-hours", "4"],
-      "resume_args": ["--downstream", "--start", "2026-12-07", "--step-timeout-hours", "4"],
+      "args": ["--downstream", "--start", "2026-12-10", "--step-timeout-hours", "4"],
+      "resume_args": ["--downstream", "--start", "2026-12-10", "--step-timeout-hours", "4"],
       "max_hours": 6,
       "log_dir": "logs/jobs"
     },
@@ -911,6 +911,21 @@
       "description": "R24-2 trial run of the forward log on real data: fixed clock, new timestamped folder under data/processed/forward_log_rehearsal (never the real log), real CodeGuard. Fits the 2026 models twice (M4 fold for test year 2026; determinism by predictions), calibrates Jan 2026, decides 4 Sept-Oct 2026 weeks with them (a decision uses its own year's models), matures, verifies. The 2027 models cannot be fitted before the first 2027 session is in the price data. Not resumable: a rerun starts a fresh folder. Deletes nothing. RAM gate 3 GB. Owner-approved by committing this entry.",
       "module": "scripts.rehearse_forward_log",
       "args": ["--check-determinism", "--model-year", "2026"],
+      "max_hours": 6,
+      "log_dir": "logs/jobs"
+    },
+    "prism_smoke": {
+      "description": "R27-P2 measured smoke run (owner overnight order 2026-12-15: a few minutes, job log + MLflow, record speed and VRAM). Fold 2015, NSE + indices corpora, at most 300 steps or 5 minutes, batch 512 (smoke only: OOM retries at 256 then 128 and records it). Writes only under config.PRISM_DIR/smoke/<run_id> and PRISM_DIR/mlruns. Not pretraining. Never while a data job runs, never 20:30-23:00 (PRISM_PREREG section 5). LEAD added it 2026-12-16; for the owner to commit.",
+      "module": "scripts.prism_pretrain",
+      "args": ["--smoke", "--max-steps", "300", "--max-minutes", "5"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_pretrain_fold2015": {
+      "description": "PRISM pretraining, FIRST fold (test year 2015, cutoff 2014-09-29), from scratch, frozen PRISM_PREREG values (batch 512, 10 epochs, seed 0). Owner APPROVED 2026-12-16 11:05 with conditions: (a) R27-P2 round 4 merged (a real fold never changes its batch on OOM); (b) SIGNALFORGE_OHLCV_DIR set in .env, corpus NSE / indices / US as PRISM_PREREG; (c) local GPU, detached, checkpoint every <= 30 min, throughput logged every <= 15 min, watchdog exit 75 if the 60-min mean < 848 windows/s (then LEAD pauses and reports). Never while a data job runs, never 20:30-23:00. Resume: `--resume` continues the newest fold2015 run folder. LEAD added it 2026-12-16; for the owner to commit.",
+      "module": "scripts.prism_pretrain",
+      "args": ["--fold", "2015", "--i-am-lead"],
+      "resume_args": ["--fold", "2015", "--i-am-lead", "--resume"],
       "max_hours": 6,
       "log_dir": "logs/jobs"
     },
