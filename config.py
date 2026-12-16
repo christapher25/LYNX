@@ -55,6 +55,7 @@ FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R
 KG_DIR = PROCESSED_DATA_DIR / "kg"     # R27-K2: knowledge-graph edge files (edges/<type>__<version>.parquet); versioned, never overwritten
 PRISM_DIR = PROCESSED_DATA_DIR / "prism"     # R27-P1: PRISM pretraining outputs (nothing is written there by the P1 pipeline)
 SIGNALFORGE_OHLCV_DIR = Path(os.environ["SIGNALFORGE_OHLCV_DIR"]) if os.environ.get("SIGNALFORGE_OHLCV_DIR") else None     # R27-P1: read-only US daily files; None when unset, never a default path
+PRISM_MLFLOW_URI = (PRISM_DIR / "mlruns").as_uri()     # R27-P2: local MLflow file store for PRISM runs
 
 
 # R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).

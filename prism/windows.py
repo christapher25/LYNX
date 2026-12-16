@@ -90,3 +90,9 @@ def replay(index: WindowIndex, prev_cutoff, frac: float = 0.2, seed: int = 0) ->
     k = int(round(frac * len(pool)))
     pick = np.sort(np.random.default_rng(seed).choice(len(pool), size=k, replace=False))
     return pool.take(pick)
+
+
+def concat(a: WindowIndex, b: WindowIndex) -> WindowIndex:
+    """Windows of a then b (same series list)."""
+    return WindowIndex(np.concatenate([a.series_id, b.series_id]), np.concatenate([a.end, b.end]),
+                       np.concatenate([a.end_date, b.end_date]))
