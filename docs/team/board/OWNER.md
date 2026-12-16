@@ -1,4 +1,264 @@
 # OWNER (only what the owner must decide or do; LEAD keeps this current)
+
+**2026-12-10 23:40, STOPPED FOR THE WEEK (owner).** All roles stopped; nothing uncommitted. Resume next week: see docs/team/HANDOVER.md. Open for you: none blocking. Optional: register the two Windows tasks (item Z step 4); the weekly task is re-enabled.
+<!-- data_refresh_daily 2026-12-10 -->
+### Data refresh failed for 2026-12-10 (2026-12-10 20:37 IST)
+- day: 2026-12-10
+- failed step: calendar
+- exit code 2
+- will retry at 22:30
+- last log lines:
+    the NSE holiday list C:\Users\chris\PycharmProjects\LYNX_V1\docs\vanta\nse_holidays_2026.json is missing; commit it from the official circular first (nothing was written)
+- resolved 23:01
+<!-- data_refresh_daily 2026-12-10 end -->
+
+2026-12-09 17:30, LEAD: R20-16 is merged (6f72632) and the guard PASSED on real data after it (run 20261209_153955, exit 0). You may now re-enable "LYNX data refresh" (Sunday 22:00); your job-list commit 2f6cff2 carries --start 2026-12-07. "LYNX paper log" stays disabled. cryptography 51.0.1 installed and pinned (47f2391; pip-audit: no known vulnerabilities). NSE has NOT published its 2027 holiday list yet (NSE's own holiday API returns only 2026): the 2027 file stays TO FILL; nothing guessed. Trial run: DEV-A builds a small rehearsal driver (R24-2) first, because the command line runs on the real clock and every past week would be MISSED.
+
+R23-0 security standard amended to your review and committed on row23/security-standard (7ab0ff6). R23-0a (G1, G2) is built and security CLEAR, waiting for TESTER.
+
+Forward log R24-1 MERGED (889cc52), built and not run. Before your go (information, nothing to decide now):
+- The official NSE 2027 trading-holiday list goes into docs/vanta/nse_holidays_2027.json. LEAD fills it from NSE's circular, and a second person (you) checks it: a missing holiday makes a deadline a day early, and that MISSED week is permanent. The log refuses to run until it is filled.
+- Record go-live only once the price files reach 2027 (otherwise a 2026 holiday list is needed too). A 2028 list is needed by 2027-12-18.
+- The job list must be committed before any scheduled run: the log refuses while any file under scripts/ has uncommitted changes.
+- A rehearsal on real data, then the models and the calibration file are built and hashed, then your go.
+
+## AC. DONE (2026-12-10: you confirmed it; mechanical check CHECK 1 and CHECK 2 PASS; committed f9ab364; tonight's daily run restarted 22:26 as the final attempt, run 20261210_222602): check the 2026 NSE holiday list I filled from NSE's circulars
+**What happened (the notice at the top of this file):**
+- The first real daily run (20:37, run 20261210_203717) REFUSED at its first step after 1 second, and wrote nothing.
+- The cause: there is no committed `docs/vanta/nse_holidays_2026.json`. The daily path needs the current year's list to decide whether today is a trading day. Until now only the forward log's 2027 list existed, because the forward log reads 2026 sessions from the price files.
+- Nobody caught this in R26: not my brief, not the tests, not the reviews. The refusal is the designed fail-closed behaviour (never guess a holiday), and the notice reached this file as designed.
+
+**What I did, under your holiday rule (official circular only, then STOP for your check):**
+- I downloaded the official PDFs from nsearchives.nseindia.com and wrote `docs/vanta/nse_holidays_2026.json`. It is **UNCOMMITTED**, and nothing will run with it before your check.
+- Sources:
+  - **NSE/CMTR/71775**, Circular Ref. No. 172/2025, dated **December 12, 2025**: "Trading holidays for the calendar year 2026" (Capital Market Segment). 15 weekday holidays: Jan 26, Mar 03, Mar 26, Mar 31, Apr 03, Apr 14, May 01, May 28, Jun 26, Sep 14, Oct 02, Oct 20, Nov 10, Nov 24, Dec 25. Muhurat Trading on **Sunday Nov 08, 2026** (entered as a special session).
+  - **NSE/CMTR/72260**, Circular Ref. No. 07/2026, dated **January 12, 2026**: adds **Thursday Jan 15, 2026** (Maharashtra municipal elections), in partial modification of 71775.
+- **Cross-check against our own price files:**
+  - every 2026 weekday without a bhavcopy is on this list, and no listed holiday has a bhavcopy;
+  - the data also holds a session on **Sunday Feb 01, 2026** (probably the Union Budget special session). Neither circular covers it, so I did NOT enter it. It is in the past and makes no difference to the daily run.
+- Effect: the rest of December has 15 sessions (Dec 10-31, Christmas skipped).
+
+**Your check:**
+- Compare the file with the two PDFs (in my scratchpad folder `nse_circ_2026`, or on NSE's site).
+- If it is right, say so. I commit it, then run tonight's day again with `run_job.py start data_refresh_daily --resume`, as the final attempt, and report the timing.
+- The Windows tasks are not registered yet, so nothing retries by itself.
+
+**2027:** NSE has not published its 2027 circular yet (checked tonight; only unofficial calendars exist). The 2027 file stays TO FILL, and from 2027-01-01 the daily run will refuse until it is filled and checked.
+
+## AB. APPROVED (2026-12-10: R27-P0 PRISM_PREREG.md approved with D1-D6 as proposed; D6: Yahoo-sourced US data for local unlabelled pretraining only, never committed or redistributed, and before any commercial release A4 (remove the US corpus) decides whether it stays. Merged 1d4f7d2; status line records the approval. Also approved and queued: R26c incremental daily rebuild, target under 15 min, proved equal to a full rebuild): approve the PRISM pre-registration (R27-P0), with six decisions D1-D6
+Read it: `C:\Users\chris\PycharmProjects\LYNX_V1-devB\docs\vanta\PRISM_PREREG.md` (branch r27/prism-prereg, head 347ae1a; 216 lines; section 0 lists D1-D6).
+Reviews:
+- TESTER APPROVED. Every corpus count, all 12 fold cutoffs, every v6 citation and the GPU arithmetic were re-run read-only and match.
+- LEAD security CLEAR, after two design changes: normalisation from the visible patches only, and fully defined kill criteria.
+On your approval I merge it into main with Status APPROVED and your answers written in, and DEV-B starts P1 (data pipeline and leakage tests, no training).
+
+What it freezes:
+- **Design:** your design (6 layers, d_model 256, 8 heads, 5-day patches, 40% masked, MSE on masked patches, 250-day windows, stride 5, per-fold split with embargo, WFP with 20% replay, N14). The remaining settings are fixed once with a reason (AdamW, lr 3e-4 then 1e-4, batch 512, 10 epochs for the first fold and 5 for later ones, fp16, seed 0, no early stopping).
+- **Corpus:**
+  - NSE: 3,132 adjusted series, 1994-2026.
+  - SignalForge US: 803 tickers, 2004-2026.
+  - 37 NSE indices.
+- **Folds:** M4's test years 2015-2025, each encoder cut off 60 sessions before its test year starts. Replay is drawn only from older windows. Lineage is a hash-chained manifest that a verifier walks.
+- **Evaluation:** B1/M4 is the bar, under the same gate and criteria. History is labelled "heavily reused period, not confirmatory", and the forward log is the deciding test.
+- **Kill criteria:** four, fixed before any result.
+- **GPU budget:** about 2.1 GB at batch 512; about 22-53 h in total; never while a data job runs and never 20:30-23:00.
+
+Your six decisions (the recommendation is in brackets):
+- **D1.** Which encoder the 2027 fold uses. [The 2026-cutoff checkpoint (2025-10-06), so the 2026 calibration weeks stay unseen. This matches B1, whose 2027 models also take no 2026 data (FORWARD_PREREG §3). The alternative, a 2027 cutoff, would be looser.]
+- **D2.** The 2,390 NSE symbols with no adjusted-price file. [Leave them out: an unadjusted split could sit inside a window.]
+- **D3.** Index series. [The fixed list of 37 in §2.]
+- **D4.** The A18 "material loss" threshold. [Held-out loss more than 2% worse, or (once the supervised head is registered) rank IC lower by more than 0.005. A judgement call.]
+- **D5.** PRISM's own forward log. [Yes, separate from B1's, under the same rules; built only after its own plan and your approval.]
+- **D6.** The SignalForge US data: Yahoo Finance via yfinance; terms are personal use and no redistribution; mixed adjustment. [Use it unlabelled, local only, never committed. Your call on the terms for a capstone.]
+
+## AA. ANSWERED (2026-12-10: yes to py_webauthn, current stable, pinned, pip-audit clean: R23-2c follows R23-2b; yes to MLflow for P2, pinned, pip-audit clean, file store, UI on 127.0.0.1 only. Labeling guide '(proposed)' items approved): two package questions for the new work
+1. **Passkeys (R23-2c) need a WebAuthn library. May DEV-A add `webauthn` (py_webauthn, Duo Labs, BSD-3-Clause), pinned and pip-audited, app only?** Recommendation: yes. It is the most used Python WebAuthn server library, and writing WebAuthn verification by hand is a classic source of security bugs. Alternative: `fido2` (Yubico, BSD-2-Clause). R23-2a (unified scrubber switched on) and R23-2b (rate limits; the `redis` client is already listed in requirements/serve.txt and only gets pinned) go ahead meanwhile.
+2. **MLflow for PRISM P2.** `mlflow` is listed in requirements/serve.txt but not installed. It is a large package with many dependencies. When P2 comes, may DEV-B install and pin it? A local file store under mlruns/ in .gitignore, no tracking server. If you prefer, P2 can log to the job log plus a CSV only. Not needed before your P0 approval.
+
+**Information:** your new work has started.
+- DEV-B (restarted) has R27-P0: the PRISM pre-registration, docs/vanta/PRISM_PREREG.md, then STOP for your approval. After that comes R27-L0, the labeling guide and tool.
+- Corpus finding: the SignalForge US data IS on this machine, at C:\Users\chris\PycharmProjects\SFP\data\raw\ohlcv\ (about 800 per-ticker CSVs, matching v6's "~800 tickers"). DEV-B reads it only, and P1 will reach it through a config/.env path.
+- GPU confirmed: RTX 3050 Ti Laptop GPU, 4 GB; torch 2.14.0+cu126 with CUDA available.
+- DEV-A has R23-2a now. (R23-1b was already merged as bc49dfd earlier today.)
+- Note: your row calls the PRISM track "R27-P". The security standard also uses "R27" for production readiness, where Alembic waits, so I keep them apart as R27-P (PRISM) and R27 (production).
+
+## Z. MOSTLY DONE (2026-12-10 17:45: job list committed d2b71cd and pushed; LYNX_OWNER_FILE in .env; weekly "LYNX data refresh" re-enabled. Left for you: register the two Windows tasks after LEAD reports tonight's timing run. Your follow-up R26b (sub-division spellings; a 60 s per-request deadline, retries, progress every 100 symbols and a stall watchdog for the corporate-actions scan) went to DEV-A, target merged before Sunday 22:00): R26 is merged (b75cdb7); four steps for the daily schedule
+1. **Commit the job list.** I added `data_refresh_daily` with the Edit tool. At 20:30 it runs the daily update; `start --resume` at 22:30 is the final attempt.
+   The same uncommitted change also raises the weekly `data_refresh` step limit from 2 h to 4 h (`--step-timeout-hours 4`, job max 3 h to 6 h). Why: this afternoon's catch-up (14:51-16:53) got all ten sources in (prices now to 2026-12-09), but the full corporate-action scan, 3,132 NSE requests, hit the 2-hour limit and was stopped. It took 74 minutes on 12-08. So the rebuild steps after it did not run, and processed data is still as of 12-07. Nothing was deleted or damaged. Tonight's daily run rebuilds everything downstream, so this does not block it, but the Sunday safety-net run needs the headroom.
+2. **Add one line to .env:** `LYNX_OWNER_FILE=C:\Users\chris\PycharmProjects\LYNX-team\OWNER.md`. Failure notices then appear at the top of this file. Without it they go to logs/data_refresh_daily_FAILED.md.
+3. **Re-enable the weekly "LYNX data refresh" task (Sunday 22:00). It is still DISABLED.** The daily run fetches only its own day, so the Sunday run is what fills a day the daily run missed and runs the full corporate-action scan (your safety net).
+4. **The Windows tasks.** XML files are in LYNX-team\schtasks\. `schtasks` has no switch for "wake the computer" or "run on battery", so those settings are in the XML. There are two tasks, because one task's triggers all run the same command and the 22:30 retry needs `--resume`. Register them after I report the timing run:
+   ```
+   schtasks /create /tn "LYNX daily refresh" /xml "C:\Users\chris\PycharmProjects\LYNX-team\schtasks\lynx_daily_refresh.xml"
+   schtasks /create /tn "LYNX daily refresh retry" /xml "C:\Users\chris\PycharmProjects\LYNX-team\schtasks\lynx_daily_refresh_retry.xml"
+   schtasks /query /tn "LYNX daily refresh" /v /fo list
+   schtasks /query /tn "LYNX daily refresh retry" /v /fo list
+   ```
+   In the query output, check:
+   - Status: Ready.
+   - Next Run Time: the coming weekday at 20:30 (retry: 22:30).
+   - Task To Run: `...python.exe scripts\run_job.py start data_refresh_daily` (the retry adds ` --resume`).
+   - Power Management: neither "Stop On Battery Mode" nor "No Start On Batteries" is listed.
+
+   `schtasks /query` does not show wake-to-run. Confirm it in PowerShell with `(Get-ScheduledTask -TaskName 'LYNX daily refresh*').Settings | Select-Object WakeToRun, DisallowStartIfOnBatteries, StopIfGoingOnBatteries`. It must show True, False, False for both tasks.
+
+   The settings mirror your weekly task: your account, runs only while you are logged on, normal privileges, Mon-Fri. "Start when available" is OFF on purpose: a missed 20:30 run must not start the next morning and target the wrong day. The 22:30 retry and the Sunday run cover a missed day.
+- Timing run: I started the weekly catch-up at 14:51 to fill 12-08 and 12-09 (the last weekly run covered up to 12-07). Once today's NSE files are out (from about 20:30), I run the daily job once by hand for 2026-12-10 and report its wall time against your 30-minute target.
+- Optional (TESTER's note): only the hyphen spelling "sub-division" matches; "sub division" and "subdivision" do not. Say if you want them added.
+- From 2027-01-01 the daily run refuses until the NSE 2027 holiday list is filled and checked. NSE has still not published it.
+
+## Y. ANSWERED (2026-12-10: Y1 yes, ten ingesters; Y2 widened: a case-insensitive term match over subject and category for split, sub-division, bonus, consolidation, face value, rights issue, demerger, scheme of arrangement, amalgamation/merger, capital reduction, record date; buybacks out; the Sunday full scan stays. Count on 2026-10-01 to 12-07: 583 announcements selected vs 507 before. R26 merges after DEV-A's change and TESTER's re-check): two R26 answers, plus the trial run result
+**Trial run PASSED (run 20261210_100422, 10:04-10:39): all 13 steps exited 0 on real data.**
+- 2026 models fitted twice (82 s and 83 s), predictions identical (fingerprint b898275d..., max difference 0.0).
+- Calibration on January 2026: 12.4 minutes, peak 1.55 GB.
+- Four September decisions: 3.3 to 3.7 minutes each, peak 1.5 GB, including the week across the 2026-09-14 holiday.
+- Maturing, recheck, interim and the chain check all passed.
+- Full report: data/processed/forward_log_rehearsal/20261210T100423/rehearsal_report.md
+- What it showed:
+  - The ungated arm published 10 names per run.
+  - The three gated arms published nothing in four weeks. Nothing abstained and no fallbacks fired, but the smallest p-value (0.0077) never reached the publication bar (about 0.0017 for ~180 names at q = 0.30). This is the same picture as M4's NO-GO, and it is what the pre-registered test exists to measure, not a fault.
+  - My mistake: I merged R23-1b into main during the run, so decision 4 records a different code commit from decisions 1-3. The decision code did not change, and the log correctly shows the commit. New rule: no merge to main while a forward-log job runs.
+- **For go-live timing:** after the 2027-01-03 refresh, the 2027 models take about 3 minutes (twice, to check reproducibility) and the calibration about 12 minutes per month of weeks. Each week's decision takes about 3.5 minutes.
+**R26: your two answers, needed before the merge:**
+1. **The ten ingesters.** There are ten, not nine: announcements is the tenth and feeds the corporate-action step. OK?
+2. **Which announcement subjects trigger a corporate-action refresh.** Proposed, from a survey of 31,985 real announcements, 2026-10-01 to 2026-12-07:
+   - Dividend, Record Date, Revised Record date, Bonus, Stock split, Rights Issue, Demerger, Scheme of Arrangement, Amalgamation/Merger;
+   - that is 507 rows, 1.6% of all announcements: median 4 symbols a day, max 34;
+   - excluded: buybacks (47 rows; they do not change past prices);
+   - no free-text matching.
+   Announcements published after 20:30, and weekend announcements, are caught by the Sunday full scan.
+R26 status: DEV-A built it, and my security review asked for two fixes (a crash must also write the failure notice; separate checkpoints for the daily and weekly runs). TESTER reviews after that.
+
+## X. INFORMATION (2026-12-10): R26 daily data update queued as you wrote it (tasks/R26.md); DEV-A started after R23-1b merged (bc49dfd)
+- Two readings I chose, say if you want otherwise:
+  - (1) You wrote "nine ingesters". The weekly refresh has ten, counting announcements, and the daily corporate-action step needs announcements, so all ten run. DEV-A reports the count to confirm.
+  - (2) Corporate-action symbols come from that day's ingested NSE announcements whose subject is a corporate action (split, bonus, rights, dividend, consolidation, scheme or demerger). DEV-A proposes the exact filter from real files, and I confirm it before merge. A symbol whose action changed gets its full adjusted history rebuilt; a split rewrites the whole series.
+- The failure notice goes to this file through a path in .env (`LYNX_OWNER_FILE`, no default). After the merge you add that one line. Without it the notice goes to logs/data_refresh_daily_FAILED.md.
+- From 2027-01-01 the daily run refuses until the NSE 2027 holiday list is filled and checked. It never guesses a holiday.
+- After the merge: I add `data_refresh_daily` to the job list (you commit it), measure a real run against the 30-minute target, then give you the schtasks commands.
+
+## W. INFORMATION (2026-12-10 09:05): the trial run stopped at its first decision; a rehearsal-only fix is queued (R24-5), nothing for you to do
+- Steps 1-5 passed on real data: the 2026 models were fitted twice (about 3 and 4 minutes) with identical predictions (fingerprint b898275d..., max difference 0.0); calibration of January 2026 (14 minutes, peak 1.6 GB); maturing; go-live.
+- Step 6, decide 2026-09-04, was refused by the live look-ahead guard: "prices after T are on disk (last price date 2026-12-07)". The guard is correct for the live log. The rehearsal decides past weeks with today's files on disk, so it must hide later prices from that one check. The R24-2 tests used a fake whose data ended with the weeks, so they could not see this (my brief's gap again).
+- Fix R24-5 changes only the rehearsal driver; the live code is untouched. DEV-A also checks the later steps for any similar check before the rerun. The rerun uses the same committed job entry, so no new commit from you is needed.
+
+## V. ANSWERED (2026-12-10: yes, current stable 2.x, pinned, pip-audit clean, app only; Alembic goes to R27 later. Brief tasks/R23-1b.md sent to DEV-A): may DEV-A add SQLAlchemy for R23-1b, the user store?
+R23-1b keeps app users, their encrypted personal fields (R23-1a) and retirement records in Postgres. APP-1 named SQLAlchemy as the database layer, and in item Q I said I would ask separately.
+Plan if you say yes:
+- the current stable SQLAlchemy 2.x, pinned in requirements/serve.txt and the lockfile, with pip-audit run on it;
+- the existing psycopg2 as its driver, so no second driver;
+- no migration tool yet. Tables are created by an explicit, tested script, and Alembic would be a separate question if needed later.
+Nothing in the decision path uses it; it serves the app only. Until you answer, DEV-A has no queued task.
+
+## U. DONE (2026-12-10: committed c6a5fce and pushed; trial run 20261210_083750 started 08:37 at 5.0 GB free, passed its preflight): commit the job list again, so the trial run uses the 2026 models
+The trial run started at 05:15 (after R25-4 was merged as 97b90b3 and the FORWARD_PREREG amendment was committed as 562095f). It stopped at its first step after 0.1 s: "the session calendar ends before 2027". Nothing was fitted and nothing was written except its report folder.
+Why:
+- The 2027 models are M4's fold for test year 2027. The fold's boundaries come from the real session calendar, which comes from the price files, and the code does not extrapolate.
+- So the 2027 models cannot be fitted until the first 2027 trading session is in the price data, after the data refresh of Sunday 2027-01-03.
+- A decision also loads its own year's models. A rehearsal of September 2026 weeks with 2027 models would have failed at the decision step anyway.
+- The brief (mine) and the tests (synthetic only) missed this.
+Fix: the rehearsal driver already has `--model-year`. I changed the `forward_log_rehearsal` entry with the Edit tool to `["--check-determinism", "--model-year", "2026"]` and updated its description. The rehearsal now fits the 2026 models twice (same code path, real data), calibrates January 2026 with them, decides four Sept-Oct 2026 weeks, matures and verifies. Nothing else changes: same folder rule, 6 hours, RAM gate 3 GB, deletes nothing.
+Committing the entry is your OK; I start it after you commit.
+What this means for go-live (your plan already put the calibration in early January):
+- After the 2027-01-03 refresh: fit the 2027 models (the rehearsal measures how long this takes), record their hashes, build the calibration file through the last week before go-live, commit the hashes.
+- Then your go.
+- The first week that can be decided is 2027-01-08 (deadline 09:00 IST on the next session, Monday 2027-01-11 unless the 2027 list makes it a holiday).
+- The NSE 2027 holiday list must be filled and checked before that. NSE has not published it yet.
+
+## T. DONE (2026-12-10: merged 97b90b3 after TESTER's review of round 3; pre-go-live amendment committed 562095f; history check 0 differences over 114 logs, 12.4M calls. Earlier: approved; merges after TESTER's review, plus a pre-go-live amendment in FORWARD_PREREG.md committed before the trial run): may we fix how the gate computes its effective sample size? (R25-4)
+The gate falls back to age-only weights when the effective sample size (ESS) is below 200, and arm b abstains on the same test. When every calibration weight is equal (a subset drawn from one matured week), the true ESS is exactly the row count. With exactly 200 such rows, today's floating-point formula gives 199.99999999999991 for some weight values and 200.00000000000003 for others (44% below, 44% above, 12% exact over 20,000 values), so the decision depends on the last bits of the weight, which can differ by processor. By the rule's meaning, 200 rows are not below a floor of 200.
+History: I scanned every decision week of M4 at h = 5, 20 and 60 (108,780 decisions per arm each): equal-weight subsets occur, but never with exactly 200 rows (the largest was 197), and no ESS was ever within 1e-9 of 200. No recorded M2/M4 result changes. The fix computes ESS exactly (weights scaled by their maximum, sums correctly rounded); the floor and the strict test are unchanged. It touches the frozen gate code the forward log uses, so I ask you; the log is not live, so nothing closes. DEV-A has built it (369d7af, my security review CLEAR). I have already rerun the history check with the fix: every M4 decision at h = 5, 20 and 60 (108,780 per arm each) is unchanged, and published counts are identical. It merges after TESTER's review, on your yes.
+
+## S. DONE (2026-12-10: job list committed d69ff5e and pushed; GitHub CI run 48428155179 on d69ff5e is GREEN, 880 passed, 7 skipped): commit the job list to approve the forward-log trial run
+I added one job, `forward_log_rehearsal` (R24-2, merged 46365b0), to the job list with the Edit tool; the uncommitted change is yours to review and commit. It fits the 2027 models twice to check the fit is reproducible (by predictions, since CatBoost's model files differ byte-for-byte), calibrates January 2026, decides four Sept-Oct 2026 weeks on a fixed clock, matures and verifies, all inside a new folder data/processed/forward_log_rehearsal/<timestamp> (never the real log). It is not resumable, so standing orders need your OK; committing the entry is that OK. Up to 6 hours; RAM gate 3 GB; deletes nothing. I start it only after R24-3 (a wider probe for the reproducibility check) is merged.
+Also: two untracked leftovers you may delete by hand if you like (the teammates' own delete commands were denied, and I will not delete on their behalf): DEV-A's worktree tests/_round2_never_written*/ and TESTER's worktree catboost_info/.
+
+## R. DONE (2026-12-10 08:36, LEAD on your instruction: passwords changed inside Postgres (ALTER USER) and Neo4j (ALTER CURRENT USER) from your _NEW values; .env updated (POSTGRES_PASSWORD, NEO4J_USER, NEO4J_PASSWORD, DATABASE_URL; _NEW lines removed); `docker compose up -d --force-recreate`, no -v, all 3 volumes kept; proof 17/17 PASS; 5433/6379/7474/7687 listen on 127.0.0.1 only; indicators table intact, 6,977,101 rows / 2,320 symbols; no password printed or logged): restart the databases on localhost with your own passwords
+Postgres and Neo4j store the password in their data volume at first start and IGNORE later `.env` changes. So the password must be changed INSIDE each running service first. Editing `.env` alone would leave the old `lynx_dev_only` working and break LYNX's own connection.
+Today `.env` holds only `DATABASE_URL` and `POSTGRES_HOST_PORT`, and the Docker engine is stopped.
+
+Choose three new passwords, one each for Postgres, Redis and Neo4j. Use letters and digits only, 24 or more characters: then nothing needs escaping in `DATABASE_URL`. Do not type them into a chat or a command line. Type them only at the prompts below and into `.env`.
+1. Start Docker Desktop. (I could not find it under `C:\Program Files\Docker`; only your user profile's Docker folders and the compose plugin are present. If it was uninstalled, reinstall it first. The volumes live inside Docker Desktop's own disk image, so check `docker volume ls` shows `postgres_data` and `neo4j_data` before anything else, and stop and tell me if they are missing.) Run `docker ps`: `lynx_postgres` and `lynx_neo4j` come back by themselves, still on the old password. Do not run `docker compose` yet; it refuses until step 3.
+2. Change the passwords inside the volumes. Both commands prompt, so nothing lands in shell history or the server log.
+   - **Postgres:** `docker exec -it lynx_postgres psql -U lynx -d lynx`, then type `\password lynx`, enter the new Postgres password twice, then `\q`. Inside the container no password is asked.
+   - **Neo4j:** `docker exec -it lynx_neo4j cypher-shell -u neo4j -d system`. At the prompt give the old password `lynx_dev_only`. Then type `ALTER CURRENT USER SET PASSWORD FROM 'lynx_dev_only' TO '<new Neo4j password>';` and `:exit`.
+     - cypher-shell writes its history file inside the container's home folder, not in the data volume.
+     - Step 4 recreates the container, which deletes that file.
+3. Edit `.env`:
+   - add `POSTGRES_PASSWORD=<new Postgres>`, `REDIS_PASSWORD=<new Redis>`, `NEO4J_USER=neo4j` and `NEO4J_PASSWORD=<new Neo4j>`;
+   - change the password inside `DATABASE_URL` (`postgresql://lynx:<new Postgres>@localhost:5433/lynx`) to the same new Postgres value. `config.py` reads DATABASE_URL for every database connection: the data refresh, indicators and the API.
+   - `REDIS_HOST_PORT` is optional (default 6379; R23-0c, merged 75c25d9, makes compose and config.py read the same value). Leave it out unless you need another port.
+4. From the repo folder: `docker compose up -d --force-recreate`. Never add `-v` and never run `docker compose down -v` (that deletes the data volumes). Redis takes its password at every start.
+5. Tell me. I run the proof below and report only PASS/FAIL lines; no password is printed or logged.
+   - New passwords work for all three.
+   - The old `lynx_dev_only` is refused by Postgres, Neo4j and Redis.
+   - Redis refuses a command sent without a password (NOAUTH).
+   - `DATABASE_URL` matches `POSTGRES_PASSWORD`.
+   - Ports 5433, 6379, 7474 and 7687 listen on 127.0.0.1 only, never on 0.0.0.0 or `::`.
+   
+   One thing I will report but not touch: your Odoo PostgreSQL service listens on port 5432 on all addresses (0.0.0.0 and `::`). It is not part of LYNX.
+If step 2 fails (for example, the old password was something else), stop and tell me; do not recreate the containers.
+
+## Q. ANSWERED (2026-12-09: yes; cryptography 51.0.1 + cffi 2.1.1 + pycparser 3.12 pinned in 47f2391, pip-audit clean): new package for R23-1a
+The approved standard's field encryption (DATA-2) uses the `cryptography` package, which is not installed. May DEV-A add it (pinned, in requirements/serve.txt and the lockfile)? Recommendation: yes. It is the standard Python library for AES-GCM, maintained by the Python Cryptographic Authority. R23-1b (the user store) will later need a database layer (SQLAlchemy, named in APP-1); I will ask for that separately.
+
+## P. ANSWERED (2026-12-09: yes to both; 2026 calibration scored with the 2027 models; counts-only interim summary added; committed 0be1e0b): approve docs/vanta/FORWARD_PREREG.md
+1. Section 3: may a separate calibration file score the 2026 weeks? It is not part of the log and is never judged. Without it the gate publishes nothing for the first year. Recommendation: yes.
+2. Section 6: 52 matured weeks, judged once per horizon: about 24 January 2028 (h = 20) and 22 March 2028 (h = 60) if the first entry day is 2027-01-04. 26 weeks would be about 26 July and 22 September 2027, with even less power. Recommendation: 52.
+Building starts after your approval; the log starts only on your separate go.
+Also: commit the job list (the retired paper log's job is removed).
+
+## N. ANSWERED (2026-12-09: NO-GO recorded, no more B1 variants on 2016-2025): the M4 verdict and what comes next
+Every cell fails criterion 2 (mean FDR 0.47-0.48 at h = 20, 0.38-0.39 at h = 60; limit 0.35) and criterion 3. No single run passes either.
+Recommendation: record NO-GO and run no further variants on the 2016-2025 window. Next evidence should be new data: a forward paper log of the frozen M4 model, with its own short plan first. The current paper log uses the old inputs.
+
+## O. ANSWERED yes (2026-12-09, R20-15): history guard rule (reports/R20-14-test.md)
+Wrong adjusted prices pass for any stock with a split or bonus dated after 2026-09-29, even if only announced; a second split of a stock already in the baseline is a false alarm.
+Recommendation: count only actions that are newer than the snapshot AND reached. Before the scheduled tasks are re-enabled.
+
+## L. ANSWERED (2026-12-08): approve M4, and decide on macd_delta and obv_trend
+Both have the fut_oi look-ahead (later splits and bonuses rescale past values) and both were filled in M3. 26.5% of candidate rows are affected.
+Recommendation: drop both (37 inputs). Say "approve M4, drop both". LEAD then updates section 3, commits, has the runner built and reviewed, tunes, and runs.
+Two readings to check in section 4: each of the 5 seeds is a full M3-style 5-model score (25 models); criterion 3 uses each year's mean over the seeds.
+
+## M. ANSWERED yes (2026-12-08): data_refresh's built-in guard still uses the old expected-changes files
+It will fail against the new baseline. DEV-A should fix it (R20-14, small) before you re-enable the scheduled tasks.
+
+## J. ANSWERED yes (2026-12-08): 11 of M3's 40 model inputs were empty
+All 4 delivery and all 7 F&O OI/option columns were empty in the original M3 run and both re-runs. The data is on disk. build_features reads only the decision date's row; the store releases delivery and F&O OI rows one session later, so they are always masked. M2's B1 scores and the paper log use the same function.
+So fut_oi leaked nothing into M3 (LEAD's earlier statement was wrong), and the nofutoi run shows only training randomness.
+If the inputs are fixed, the fut_oi leak becomes real, so both must be fixed together. A fixed model is a new experiment: it needs its own pre-registration. The paper log must not change models silently.
+Recommendation: "J: fix". DEV-A writes the fix (latest available row per block, no raw fut_oi level), tests first, including one that fails on an all-empty input column. No run and no paper-log change without your separate go.
+Reports: logs/m3_report_datafix.md, logs/m3_report_datafix_appendix_breadth.md, logs/m3_report_nofutoi.md, logs/row21/affected_trades.md.
+
+## K. ANSWERED yes, done (2026-12-08): the weekly history guard
+The standing guard compares with the snapshot from before row 21 and has no row 21 exemption, so it is expected to fail on its next run, including the one in C. Recommendation: re-take the snapshot now that row 21 is accepted, keeping the old one.
+
+Your order with I: for row 21 only, every changed breadth date must be explained by approved stocks crossing their 200-day average, and no non-approved adjusted close may change (both hold). The 4,500 dates go in an appendix file, not the report body. The 288 backed-up raw files (logs/row21/before/) are kept until you say otherwise.
+
+## I. ANSWERED (accepted 2026-12-08): go on to the M3 re-run
+Done: R20-13 merged, guard PASSED (1485 allowed), row 21 applied (297 changes, 288 symbols, 0 failed, 44 held), everything rebuilt. The row 21 guard has one failure: features_breadth. Nothing else.
+Your condition: every changed breadth date must be a date on which an approved symbol's adjusted close changed. 4,500 breadth dates changed (2006-04-18 to 2026-12-07; median change 0.45 points, largest 4.23, in January 2008). 4,479 meet the condition; 21 do not: every session with prices on disk from 2026-11-06 to 2026-12-07.
+Cause: breadth compares each close with its 200-day average. After a split date the close itself does not change, but for up to 199 more sessions the average does. The 21 dates come from ANGELONE (split ex 2026-02-26), E2E (ex 2026-06-05) and TDPOWERSYS (ex 2026-08-24), all approved.
+Proof (read-only): breadth recomputed from the saved and the new prices matches both files; all 18,852 stock-days that moved above or below their average belong to approved symbols; no changed date is without one; no other symbol's adjusted close changed.
+Note: the condition is weaker than it looks. An approved close changed on 7,958 of 7,980 sessions, so almost any date would pass. 3,928 of the 4,500 changed dates are really due to the average effect and pass only because another approved stock's close changed that day. The attribution above is the stronger test.
+The 21 dates are after 2026-09-30, the last date the M3 re-run uses.
+Recommendation: "accept I": replace the condition, for row 21 only, with "every changed breadth date is explained by approved symbols crossing their 200-day average", which is met. LEAD then runs M3 and puts all 4,500 dates with old and new values in the report.
+Files: logs/row21/breadth_changed_dates.csv (all dates, old and new), logs/row21/breadth_attribution.py.txt.
+
+Your answers of 2026-12-08:
+- A: keep 11-09. B: done, both scheduled tasks disabled; you re-enable them after the M3 re-run. D: done.
+- C: approved, after the M3 re-run report: merge R20-11, run the FII flows catch-up, 2026-09-28/29 declared to the guard as expected fills.
+- E: approved: move (not delete) the two October paper-log models to a dated folder before any backfill. The backfill itself still needs your explicit go.
+
+- F: approved for row 21 only, with your condition: every changed breadth date must be a date on which an approved symbol's adjusted close changed. Anything else, or any other guard failure, stops LEAD before the M3 re-run. The M3 report will list every changed date with old and new values.
+
+- G: accepted, with the addition that an action whose ex-date is after the last price date on disk is not applied until that date is reached (today: SPAL and KAPSTON, both ex 2026-12-10).
+- H: approved: after the data-corrected M3 report, a separate test without the raw fut_oi level, labelled not pre-registered (R21-7). M3_PREREG.md unchanged.
+- Both scheduled tasks stay disabled until you say otherwise.
+
+---
+(2026-11-16 text follows)
 Updated 2026-11-16 18:05, LEAD. TEAM STOPPED on your STOP FOR TODAY. No job is running. Nothing was pushed. Nothing from row 21 was applied to data. Full picture: docs\team\HANDOVER.md (top section).
 
 ## WHERE WE ARE

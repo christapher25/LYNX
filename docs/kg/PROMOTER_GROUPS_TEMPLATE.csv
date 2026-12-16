@@ -1,0 +1,2 @@
+group,symbol,isin,valid_from,valid_to,source_url,source_date,evidence_quote,filled_by,filled_on,verified,verified_by,verified_on,notes
+EXAMPLE_GROUP,EXAMPLESYM,INE000A00000,2019-04-01,,https://www.example.com/shareholding-pattern-filing,2019-07-15,"Promoter & Promoter Group: Example Holdings Ltd",AB,2026-12-20,false,,,example row: delete before use

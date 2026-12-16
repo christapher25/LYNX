@@ -1332,3 +1332,31 @@ def test_r2011_followup_b_no_hole_no_warning(fake, sandbox, today12):
     finally:
         logger.remove(sink)
     assert rc == 0 and not any("not covered" in m for m in msgs)
+
+
+# R26d ---------------------------------------------------------------------------------------------
+def test_r26d_corporate_actions_exit_3_reads_nse_unreachable_stops_the_chain_and_the_wrapper_returns_3(chain):
+    chain.fail = {"data.ingest_corporate_actions": 3}
+    msgs, sink = capture("ERROR")
+    rows = []
+    sink2 = logger.add(lambda m: rows.append(m.record["message"]), level="INFO")
+    try:
+        rc = rdr.main(["--downstream", "--start", "2026-10-01"])
+    finally:
+        logger.remove(sink)
+        logger.remove(sink2)
+    assert rc == 3
+    assert chain.steps() == ["corporate_actions"]                          # the chain stopped there
+    assert any("FAILED (NSE unreachable, breaker open)" in r and "corporate_actions" in r for r in rows)
+    assert not any("FAILED (exit 3)" in r for r in rows)
+
+
+def test_r26d_another_step_exiting_3_is_still_a_plain_failure(chain):
+    chain.fail = {"data.adjust_prices": 3}
+    rows = []
+    sink = logger.add(lambda m: rows.append(m.record["message"]), level="INFO")
+    try:
+        assert rdr.main(["--downstream", "--start", "2026-10-01"]) == 3
+    finally:
+        logger.remove(sink)
+    assert any("FAILED (exit 3)" in r for r in rows) and not any("NSE unreachable" in r for r in rows)

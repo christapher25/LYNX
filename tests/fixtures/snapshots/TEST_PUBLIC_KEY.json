@@ -1,0 +1,6 @@
+{
+  "key_id": "TEST-ed25519-2026-12",
+  "alg": "Ed25519",
+  "public_key_b64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=",
+  "note": "TEST ONLY. Seed is 32 bytes of 0x01, published in SNAPSHOT_CONTRACT.md. Never trusted outside tests."
+}

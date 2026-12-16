@@ -38,3 +38,14 @@ The tier matrix as a table (endpoint x token -> status, body length); test and m
 
 ## Out of scope
 The exporter that writes the real snapshot (APP-1b; it must not touch the paper log before the owner gives the backfill go). Users, sign-up, payments, passkeys, admin, the immutable signal log, explanations/LLM text, charts, Next.js (APP-2), mobile (APP-3). Deployment.
+
+## LEAD answer to NOTE-DEV-A-20261207-2330
+Installed in the main venv: fastapi 0.165.2, uvicorn 0.56.0, starlette 1.10.0, opentelemetry-api 1.46.1 (a fastapi requirement). Add exactly these four pins to requirements/lockfile.txt in this task (keep it UTF-8; change no other line). You may create api/ and api/routes/. No telemetry exporter or SDK.
+CI installs only requirements/base.txt: anything under tests/invariants/ must import and pass without fastapi. Endpoint tests go in tests/ outside invariants.
+
+## Round 1 fixes (LEAD review of 9c8b7e8, 2026-12-08)
+1. REQUIRED (LOW, fails closed): api/auth.py load_token_hashes: an unhashable tier value (e.g. `{"<hash>": ["pro"]}`) makes `v in TIERS` raise TypeError, so the request ends in a 500 instead of 503 "auth not configured". Check `isinstance(v, str)` first; test with a list and an object value.
+2. REQUIRED: history without bytecode. 78ffed7 holds 10 __pycache__ files that would be pushed with the branch. Create app/api-snapshot-r2 from main (17e3f27) and bring over the final files by explicit path (`git restore --source 9c8b7e8 --staged --worktree -- api config.py requirements/lockfile.txt tests/api tests/invariants/test_api_no_decision_logic.py`), then commit with item 1. No rebase, no amend; keep the old branch.
+3. From now on, every task: stage files by explicit path, never `git add -A`, `git add .` or a bare folder that may hold __pycache__. In the worktrees .env and data\ are NOT ignored (the owner keeps .gitignore local to the main checkout).
+Accepted as built: routes in api/main.py, docs endpoints off, staleness measured on decision_date.
+Logged for later, not this round: login/request rate limits before any deployment; the exporter (APP-1b) must refuse a decision_date in the future.

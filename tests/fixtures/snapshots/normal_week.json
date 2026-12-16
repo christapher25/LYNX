@@ -1,0 +1,90 @@
+{
+  "payload": {
+    "schema_version": 2,
+    "decision_date": "2027-01-08",
+    "data_through": "2027-01-08",
+    "generated_at_utc": "2027-01-09T04:30:00+00:00",
+    "model_version": "m4-b1-2027-test",
+    "gate": {
+      "q": 0.3,
+      "cap": 10,
+      "arm": "a"
+    },
+    "source": "fixture (not real signals)",
+    "horizons": [
+      20,
+      60
+    ],
+    "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+    "signals": [
+      {
+        "symbol": "AAAA",
+        "horizon": 20,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 20 after entry",
+        "percentile": 0.998,
+        "published": true,
+        "rank": 1
+      },
+      {
+        "symbol": "BBBB",
+        "horizon": 20,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 20 after entry",
+        "percentile": 0.991,
+        "published": true,
+        "rank": 2
+      },
+      {
+        "symbol": "CCCC",
+        "horizon": 20,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 20 after entry",
+        "percentile": 0.987,
+        "published": false,
+        "rank": 3
+      },
+      {
+        "symbol": "DDDD",
+        "horizon": 20,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 20 after entry",
+        "percentile": 0.95,
+        "published": false,
+        "rank": 4
+      },
+      {
+        "symbol": "EEEE",
+        "horizon": 60,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 60 after entry",
+        "percentile": 0.996,
+        "published": true,
+        "rank": 1
+      },
+      {
+        "symbol": "AAAA",
+        "horizon": 60,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 60 after entry",
+        "percentile": 0.982,
+        "published": false,
+        "rank": 2
+      },
+      {
+        "symbol": "FFFF",
+        "horizon": 60,
+        "entry_rule": "next session open",
+        "exit_rule": "close of session 60 after entry",
+        "percentile": 0.94,
+        "published": false,
+        "rank": 3
+      }
+    ]
+  },
+  "signature": {
+    "alg": "Ed25519",
+    "key_id": "TEST-ed25519-2026-12",
+    "sig": "G+pGU9azFH8E6AgPYXy5uRoAgRUBh51BOjFMteqXNT6QRO71RtRIWlYO/2iUOY5M6dBWi6mOxE8ZgI7zuSDhBg=="
+  }
+}

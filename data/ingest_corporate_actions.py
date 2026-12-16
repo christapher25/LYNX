@@ -43,6 +43,7 @@ import argparse
 import json
 import random
 import socket
+import ssl
 from collections import Counter
 import sys
 import time
@@ -51,6 +52,7 @@ from datetime import date
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
+from urllib.parse import urljoin, urlparse
 
 MAX_WORKERS = 4   # each with its own session; total request rate stays similar
 
@@ -70,6 +72,7 @@ except ModuleNotFoundError:
     from data.corporate_action_parser import parse_subject, adjustment_factor   # run as a module / imported by tests
 from loguru import logger as log
 from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.util import parse_url
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
 
@@ -105,10 +108,39 @@ BACKOFF_JITTER_S = 1.0
 PROGRESS_EVERY = 100                     # refresh mode: one INFO line per this many symbols
 STALL_SECONDS = 300                      # refresh mode: no symbol finished for this long -> a WARNING naming the in-flight symbols
 WATCHDOG_POLL_S = 15
+NSE_HOST = "www.nseindia.in"             # the host every request goes to (warm-up, API, probe DNS); www.nseindia.com 301s here (OWNER AE, 2026-12-15)
+NSE_BASE = f"https://{NSE_HOST}"
+ALLOWED_HOSTS = frozenset({"www.nseindia.com", "www.nseindia.in"})   # hosts a redirect may lead to: exact match only (OWNER AE)
+CERT_CHECKED_HOSTS = frozenset({"www.nseindia.in"})                  # a new TLS connection to these must carry the organisation below
+EXPECTED_CERT_ORG = "National Stock Exchange of India Ltd."
+MAX_REDIRECT_HOPS = 3                    # same-host redirects followed by hand, all inside the one request deadline
+BREAKER_THRESHOLD = 20                   # consecutive connection-class failures (all workers) that trip the breaker
+BREAKER_COOLDOWN_S = 300                 # wait before the first probe; later probes wait BREAKER_COOLDOWN_S, then 2 x BREAKER_COOLDOWN_S
+BREAKER_JITTER_S = 30                    # up to this much extra on every cooldown
+BREAKER_MAX_PROBES = 3                   # failed probes in one trip -> the run stops
+BREAKER_MAX_TRIPS = 3                    # the 4th trip stops the run at once, without a probe
+PROBE_SYMBOL = "RELIANCE"
+EXIT_NSE_UNREACHABLE = 3
 
 
 class RequestDeadlineError(requests.Timeout):
     """One request took longer than REQUEST_DEADLINE_S of wall clock."""
+
+
+class HTTPStatusError(ValueError):
+    """A non-200 answer. Still a ValueError (callers catch that), with the status kept for the breaker."""
+
+    def __init__(self, status: int):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+class RedirectError(ValueError):
+    """A redirect that was not followed: to another host, to a non-https URL, or one chain too long. Counts toward the breaker."""
+
+
+class BreakerOpen(RuntimeError):
+    """The circuit breaker stopped the run: no further request may start."""
 
 
 def _backoff_sleep(seconds: float) -> None:
@@ -197,8 +229,25 @@ class _GuardedHTTPConnection(_GuardMixin, HTTPConnection):
     pass
 
 
+def check_peer_certificate(cert, host: str) -> None:
+    """For a host in CERT_CHECKED_HOSTS: the verified server certificate (getpeercert(): the TLS layer has already validated the chain and the
+    name) must carry exactly one subject organizationName and it must be EXPECTED_CERT_ORG. An empty or missing certificate, no organisation
+    or another one raises ssl.SSLError (a requests.SSLError, so it counts toward the breaker). Verification is never switched off."""
+    if host not in CERT_CHECKED_HOSTS:
+        return
+    orgs = [value for rdn in (cert or {}).get("subject", ()) for key, value in rdn if key == "organizationName"]
+    if orgs != [EXPECTED_CERT_ORG]:
+        raise ssl.SSLError(f"certificate of {host} does not carry organizationName {EXPECTED_CERT_ORG!r} (found {orgs or 'none'})")
+
+
 class _GuardedHTTPSConnection(_GuardMixin, HTTPSConnection):
-    pass
+    def connect(self):
+        super().connect()
+        try:
+            check_peer_certificate(self.sock.getpeercert() if hasattr(self.sock, "getpeercert") else None, self.host)
+        except ssl.SSLError:
+            _kill_socket(self.sock)
+            raise
 
 
 class _GuardedHTTPPool(HTTPConnectionPool):
@@ -224,6 +273,38 @@ def _ensure_guard(session) -> None:
         session._ca_guarded = True
 
 
+def _reject_odd_characters(text: str) -> None:
+    if any(ch == "\\" or ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise RedirectError("redirect target with a backslash, whitespace or control character")
+
+
+def _check_redirect_target(target: str) -> None:
+    """Raise RedirectError unless `target` is https://<an ALLOWED_HOSTS host>[:443]/... as BOTH urllib.parse and urllib3 (the parser requests connects
+    with) read it. Anything the two parsers could read differently is refused: a backslash, whitespace or control character, userinfo."""
+    _reject_odd_characters(target)
+    try:
+        stdlib, wire = urlparse(target), parse_url(target)
+    except Exception as exc:                                  # noqa: BLE001 - an unparsable target is refused
+        raise RedirectError(f"unparsable redirect target ({type(exc).__name__})") from exc
+    hosts = {(stdlib.hostname or "").lower(), (wire.host or "").lower()}
+    if len(hosts) != 1 or not hosts <= ALLOWED_HOSTS:
+        raise RedirectError(f"redirect to another host: {wire.host or stdlib.hostname}")
+    if wire.auth is not None or stdlib.username is not None or stdlib.password is not None or "@" in (wire.netloc or ""):
+        raise RedirectError(f"redirect target with userinfo")
+    if stdlib.scheme != "https" or wire.scheme != "https":
+        raise RedirectError(f"redirect to a non-https URL")
+    if wire.port not in (None, 443):
+        raise RedirectError(f"redirect to port {wire.port}")
+
+
+def _redirect_location(resp) -> str | None:
+    """The Location of a 3xx answer that has one, else None."""
+    if getattr(resp, "status_code", 200) not in (301, 302, 303, 307, 308):
+        return None
+    headers = getattr(resp, "headers", None) or {}
+    return headers.get("Location") or headers.get("location")
+
+
 def _http_get(session, url: str, params: dict | None = None, headers: dict | None = None) -> bytes:
     """GET with a TOTAL deadline of REQUEST_DEADLINE_S that holds in every phase.
     A timer thread shuts the request's socket down at the deadline, which unblocks a recv() that is waiting for headers, for a
@@ -242,9 +323,23 @@ def _http_get(session, url: str, params: dict | None = None, headers: dict | Non
     timer.start()
     try:
         try:
-            resp = session.get(url, params=params, headers=headers, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S), stream=True)
+            cur_url, cur_params = url, params
+            for hop in range(MAX_REDIRECT_HOPS + 1):
+                resp = session.get(cur_url, params=cur_params, headers=headers, timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S),
+                                   stream=True, allow_redirects=False)
+                location = _redirect_location(resp)
+                if location is None:
+                    break
+                _reject_odd_characters(location)                # before urljoin, which silently drops tabs and newlines
+                target = urljoin(cur_url, location)
+                getattr(resp, "close", lambda: None)()
+                resp = None
+                _check_redirect_target(target)
+                if hop == MAX_REDIRECT_HOPS:
+                    raise RedirectError(f"more than {MAX_REDIRECT_HOPS} redirects")
+                cur_url, cur_params = target, None
             if resp.status_code != 200:
-                raise ValueError(f"HTTP {resp.status_code}")
+                raise HTTPStatusError(resp.status_code)
             if time.monotonic() > deadline:
                 raise RequestDeadlineError(f"no response within {REQUEST_DEADLINE_S} s")
             if not hasattr(resp, "iter_content"):      # a minimal test double that only has .json(); a real requests.Response always streams
@@ -275,6 +370,10 @@ def _http_get(session, url: str, params: dict | None = None, headers: dict | Non
             getattr(resp, "close", lambda: None)()
         if holder.expired and hasattr(session, "close"):
             session.close()                            # never reuse a pool that held the killed connection
+            try:
+                session._ca_dead = True                # the per-worker session cache replaces it before that worker's next symbol
+            except AttributeError:
+                pass
 
 
 def _retry_wait(seconds: float) -> None:
@@ -350,9 +449,183 @@ def get_session() -> requests.Session:
     _rate_limit()
     session.headers.update(BASE_HEADERS)
     try:
-        _http_get(session, "https://www.nseindia.com")
+        _http_get(session, NSE_BASE + "/")
     except (requests.RequestException, ValueError):
         pass   # confirmed in probing: the API responds even when this 403s; a stalled or oversized bootstrap is treated the same
+    return session
+
+
+# --------------------------------------------------------------------------------------------- circuit breaker (R26d)
+_getaddrinfo = socket.getaddrinfo        # tests replace these two; the breaker reads them at call time
+_BREAKER: "_Breaker | None" = None       # the breaker of the run in progress; None outside a run (then nothing below does anything)
+_wtls = threading.local()                # (breaker, generation, session) of this worker thread
+
+
+def _breaker_sleep(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def is_connection_class(exc: BaseException) -> bool:
+    """A failure that says the network or NSE is unreachable, as opposed to a bad answer: any ConnectionError (SSL, DNS, reset), any
+    Timeout (also the request deadline), HTTP 403, 429 or 5xx, and a redirect that was refused. A 200 with a bad body is not."""
+    if isinstance(exc, (requests.ConnectionError, requests.Timeout, RedirectError, requests.exceptions.ChunkedEncodingError,
+                        requests.exceptions.ContentDecodingError)):
+        return True
+    return isinstance(exc, HTTPStatusError) and (exc.status in (403, 429) or exc.status >= 500)
+
+
+class _Breaker:
+    """One counter of consecutive connection-class failures for the whole run (every worker, under one lock). At BREAKER_THRESHOLD it
+    trips: workers block at the gate before their next request, every worker session is discarded, and after a cooldown a probe (DNS,
+    a fresh bootstrap, one API request for PROBE_SYMBOL) decides: pass -> resume with new sessions; BREAKER_MAX_PROBES failed probes, or a
+    4th trip, -> the run stops (`stopped`) and every waiting or later request raises BreakerOpen."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.gate = threading.Event()
+        self.gate.set()
+        self.count = 0
+        self.tripping = False
+        self.stopped = False
+        self.generation = 0
+        self.trips = 0
+        self.probes = 0
+        self.reason: str | None = None
+        self.last_error: str | None = None
+        self.last_probe_dns_failed = False
+        self.sessions: list = []
+        self.on_stop: list = []
+        self.started = time.monotonic()
+
+    def register(self, session) -> None:
+        with self.lock:
+            self.sessions.append(session)
+
+    def before_request(self) -> None:
+        """Block while the breaker is open for a probe; raise BreakerOpen once the run is stopped."""
+        while True:
+            if self.stopped:
+                raise BreakerOpen("circuit breaker open: NSE unreachable")
+            if self.gate.wait(1.0):
+                if self.stopped:
+                    raise BreakerOpen("circuit breaker open: NSE unreachable")
+                return
+
+    def record_success(self) -> None:
+        with self.lock:
+            if not self.tripping and not self.stopped:
+                self.count = 0
+
+    def record_failure(self, exc: BaseException) -> None:
+        with self.lock:
+            if self.stopped or self.tripping:      # in-flight requests that fail while the breaker is open change nothing
+                return
+            self.count += 1
+            self.last_error = type(exc).__name__
+            if self.count < BREAKER_THRESHOLD:
+                return
+            self.tripping = True
+            self.gate.clear()
+            self.trips += 1
+            over = self.trips > BREAKER_MAX_TRIPS
+            old, self.sessions = self.sessions, []
+            self.generation += 1
+        log.warning("circuit breaker TRIPPED (trip {}): {} consecutive connection failures, last {}", self.trips, BREAKER_THRESHOLD,
+                    self.last_error)
+        for session in old:
+            try:
+                session.close()
+            except Exception:                      # noqa: BLE001 - discarding; a close error changes nothing
+                pass
+        try:
+            if over:
+                log.error("circuit breaker: trip {} exceeds the {} allowed; stopping without a probe", self.trips, BREAKER_MAX_TRIPS)
+                self.stop()
+                return
+            for i in range(BREAKER_MAX_PROBES):
+                wait = BREAKER_COOLDOWN_S * (2 if i >= 2 else 1) + random.uniform(0, BREAKER_JITTER_S)
+                log.warning("circuit breaker open: probe {}/{} after {:.0f} s", i + 1, BREAKER_MAX_PROBES, wait)
+                _breaker_sleep(wait)
+                self.probes += 1
+                if self._probe():
+                    with self.lock:
+                        self.count = 0
+                        self.tripping = False
+                        self.generation += 1
+                        self.gate.set()
+                    log.info("circuit breaker closed after probe")
+                    return
+            self.stop()
+        except BaseException:                      # a surprise in the trip path must never leave the other workers blocked at the gate
+            self.stop()
+            raise
+
+    def _probe(self) -> bool:
+        self.last_probe_dns_failed = False
+        try:
+            _getaddrinfo(NSE_HOST, 443)
+        except Exception as exc:                   # noqa: BLE001 - any resolver failure is a DNS failure
+            self.last_probe_dns_failed = True
+            self.last_error = type(exc).__name__
+            log.warning("breaker probe: DNS for {} failed ({})", NSE_HOST, type(exc).__name__)
+            return False
+        try:
+            session = get_session()                # a fresh session: new cookies from the homepage
+            body = _http_get(session, NSE_BASE + "/api/corporates-corporateActions",
+                             params={"index": "equities", "symbol": PROBE_SYMBOL, "from_date": f"01-01-{_today().year}",
+                                     "to_date": f"31-12-{_today().year}"},
+                             headers={"Referer": NSE_BASE + "/companies-listing/corporate-filings-actions"})
+            ok = isinstance(json.loads(body), list)
+        except Exception as exc:                   # noqa: BLE001 - any failure of the probe is a failed probe
+            self.last_error = type(exc).__name__
+            log.warning("breaker probe failed: {}: {}", type(exc).__name__, str(exc)[:200])
+            return False
+        if not ok:
+            log.warning("breaker probe failed: unexpected answer shape")
+        return ok
+
+    def stop(self) -> None:
+        with self.lock:
+            self.stopped = True
+            self.tripping = False
+            self.reason = "dns" if self.last_probe_dns_failed else "refused"
+            self.gate.set()
+            hooks = list(self.on_stop)
+        for hook in hooks:
+            hook()
+
+
+def _start_breaker() -> "_Breaker":
+    global _BREAKER
+    _BREAKER = _Breaker()
+    return _BREAKER
+
+
+def _end_breaker() -> None:
+    global _BREAKER
+    _BREAKER = None
+    _wtls.entry = None
+
+
+def _gate() -> None:
+    if _BREAKER is not None:
+        _BREAKER.before_request()
+
+
+def _worker_session():
+    """The session of this worker thread: created once (one homepage bootstrap), reused for every symbol, rebuilt after a breaker trip
+    or after a deadline kill closed it. Outside a run there is no breaker and no cache: a fresh get_session() each call."""
+    breaker = _BREAKER
+    if breaker is None:
+        return get_session()
+    breaker.before_request()
+    entry = getattr(_wtls, "entry", None)
+    if entry and entry[0] is breaker and entry[1] == breaker.generation and not getattr(entry[2], "_ca_dead", False):
+        return entry[2]
+    generation = breaker.generation
+    session = get_session()
+    breaker.register(session)
+    _wtls.entry = (breaker, generation, session)
     return session
 
 
@@ -367,7 +640,7 @@ def fetch_symbol_year(
 ) -> list[dict]:
     """One symbol, one calendar year. Returns raw NSE records (unparsed). Up to MAX_ATTEMPTS tries (tenacity backoff), each
     bounded by REQUEST_DEADLINE_S; the last error is raised."""
-    url = "https://www.nseindia.com/api/corporates-corporateActions"
+    url = NSE_BASE + "/api/corporates-corporateActions"
     params = {
         "index": "equities",
         "symbol": symbol,
@@ -383,9 +656,17 @@ def fetch_symbol_year(
                             retry=retry_if_exception_type((requests.RequestException, ValueError)),
                             before_sleep=_before_sleep, reraise=True):
         with attempt:
+            _gate()
             _rate_limit()
-            body = _http_get(session, url, params=params,
-                             headers={"Referer": "https://www.nseindia.com/companies-listing/corporate-filings-actions"})
+            try:
+                body = _http_get(session, url, params=params,
+                                 headers={"Referer": NSE_BASE + "/companies-listing/corporate-filings-actions"})
+            except Exception as exc:                   # noqa: BLE001 - classified, then re-raised unchanged
+                if _BREAKER is not None and is_connection_class(exc):
+                    _BREAKER.record_failure(exc)
+                raise
+            if _BREAKER is not None:
+                _BREAKER.record_success()              # an HTTP 200 resets the count, whatever its body holds
             data = json.loads(body)
             if not isinstance(data, list):
                 raise ValueError(f"unexpected response shape: {type(data)}")
@@ -467,9 +748,11 @@ def process_symbol(symbol: str, sym_start: int, sym_end: int) -> dict:
     if out_path.exists():
         return {"symbol": symbol, "status": "skipped"}
 
-    session = get_session()
     try:
+        session = _worker_session()
         df = ingest_symbol(session, symbol, sym_start, sym_end)
+    except BreakerOpen:
+        return {"symbol": symbol, "status": "not_attempted"}
     except Exception as e:                               # noqa: BLE001
         return {"symbol": symbol, "status": "failed", "error": str(e)[:300]}
 
@@ -481,7 +764,8 @@ def process_symbol(symbol: str, sym_start: int, sym_end: int) -> dict:
     return {"symbol": symbol, "status": "ok", "rows": len(df), "unparseable": unparseable}
 
 
-def main(start_year: int = 2000, end_year: int | None = None) -> None:
+def main(start_year: int = 2000, end_year: int | None = None) -> int:
+    """Full (bootstrap) scan. Returns 0, or EXIT_NSE_UNREACHABLE when the circuit breaker stopped the run."""
     if end_year is None:
         end_year = date.today().year
 
@@ -503,15 +787,27 @@ def main(start_year: int = 2000, end_year: int | None = None) -> None:
     completed = 0
     started = time.monotonic()
 
+    breaker = _start_breaker()
+    failed_n = not_attempted = 0
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futures = {
-            pool.submit(process_symbol, sym, lo, hi): sym
-            for sym, (lo, hi) in universe.items()
-        }
+        futures = {}
+        breaker.on_stop.append(lambda: [f.cancel() for f in list(futures)])
+        for sym, (lo, hi) in universe.items():
+            futures[pool.submit(process_symbol, sym, lo, hi)] = sym
+        if breaker.stopped:
+            for f in futures:
+                f.cancel()
 
         for future in as_completed(futures):
+            if future.cancelled():
+                not_attempted += 1
+                continue
             result = future.result()
+            if result["status"] == "not_attempted":
+                not_attempted += 1
+                continue
             completed += 1
+            failed_n += result["status"] == "failed"
 
             with manifest_lock:
                 if result["status"] == "ok":
@@ -541,10 +837,17 @@ def main(start_year: int = 2000, end_year: int | None = None) -> None:
                     manifest.flush()
 
     manifest.flush()
+    try:
+        if breaker.stopped:
+            _log_breaker_stop(breaker, ok=completed - failed_n, failed=failed_n, not_attempted=not_attempted, started=started)
+            return EXIT_NSE_UNREACHABLE
+    finally:
+        _end_breaker()
     logger.info(
         f"Complete. {total_actions:,} actions across {len(universe)} symbols. "
         f"{flagged_unparseable} flagged for manual review."
     )
+    return 0
 
 
 # --------------------------------------------------------------------------------------------- refresh mode
@@ -618,7 +921,9 @@ def refresh_symbol(symbol: str, refresh_from: date, end_year: int) -> dict:
         return {"symbol": symbol, "status": "skipped"}
     try:
         existing = pd.read_parquet(path)
-        fetched = ingest_symbol(get_session(), symbol, refresh_from.year, end_year, raise_on_fetch_error=True)
+        fetched = ingest_symbol(_worker_session(), symbol, refresh_from.year, end_year, raise_on_fetch_error=True)
+    except BreakerOpen:
+        return {"symbol": symbol, "status": "not_attempted"}
     except Exception as e:                                       # noqa: BLE001
         return {"symbol": symbol, "status": "failed", "error": str(e)[:300]}
 
@@ -691,6 +996,10 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
              requests_planned * REQUEST_DELAY / 60)
     manifest = Manifest(MANIFEST_PATH)
     lock = threading.Lock()
+    breaker = _start_breaker()
+    run_started = time.monotonic()
+    last_errors: dict[str, str] = {}
+    pass_counts: Counter = Counter()
     gained: dict[str, list] = {}
     skipped_by_type: Counter = Counter()
     skipped_with_factor: list[tuple] = []
@@ -704,6 +1013,7 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
                 log.warning("{}: its file is gone; skipped in the retry round (not recovered)", result["symbol"])
         if result["status"] == "failed":
             round_failed.append(result["symbol"])
+            last_errors[result["symbol"]] = result["error"]
             if last:
                 manifest.add(DayRecord(result["symbol"], "failed", format_era="refresh", error=result["error"]))
                 log.warning("{}: refresh FAILED, file untouched: {}", result["symbol"], result["error"])
@@ -730,6 +1040,8 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
         stop = threading.Event()
 
         def tracked(sym: str) -> dict:
+            if breaker.stopped:
+                return {"symbol": sym, "status": "not_attempted"}
             with lock:
                 inflight[sym] = time.monotonic()
             try:
@@ -755,8 +1067,17 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
         dog.start()
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = {pool.submit(tracked, sym): sym for sym in batch}
+                futures = {}
+                breaker.on_stop.append(lambda: [f.cancel() for f in list(futures)])     # a stopped run starts nothing more
+                for sym in batch:
+                    futures[pool.submit(tracked, sym)] = sym
+                if breaker.stopped:
+                    for f in futures:
+                        f.cancel()
                 for done, future in enumerate(as_completed(futures), 1):
+                    if future.cancelled():
+                        counts["not_attempted"] += 1
+                        continue
                     result = future.result()
                     with lock:
                         progress["last"] = time.monotonic()
@@ -774,28 +1095,61 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
         finally:
             stop.set()
             dog.join(timeout=5)
+            breaker.on_stop.clear()
+        pass_counts.clear()
+        pass_counts.update(counts)
         manifest.flush()
         return sorted(round_failed)
 
-    failed = one_pass(symbols, last=RETRY_ROUNDS == 0)
-    first_pass_failed = list(failed)
-    for n in range(1, RETRY_ROUNDS + 1):
-        if not failed:
-            break
-        log.info("retry round {}/{}: {} failed symbol(s) after {} s: {}", n, RETRY_ROUNDS, len(failed), RETRY_WAIT_SECONDS, failed)
-        _retry_wait(RETRY_WAIT_SECONDS)
-        failed = one_pass(failed, last=n == RETRY_ROUNDS, retry=True)
-    recovered = sorted(set(retried["ok"]))
-    vanished = sorted(set(retried["vanished"]))
-    log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)); first pass failed {}, recovered {}, vanished {} (file gone "
-             "before its retry){}, still failing {} (files untouched): {}", len(gained), sum(len(v) for v in gained.values()),
-             len(first_pass_failed), len(recovered), len(vanished), f" {vanished}" if vanished else "", len(failed), failed)
-    skipped_with_factor.sort()
-    log.info("pre-refresh_from actions NOT added: {} total, by action_type {}; with an adjustment factor: {}",
-             sum(skipped_by_type.values()), dict(sorted(skipped_by_type.items())), skipped_with_factor)
-    return {"requests": requests_planned, "gained": dict(sorted(gained.items())), "failed": sorted(failed),
-            "first_pass_failed": first_pass_failed, "recovered": recovered, "vanished": vanished,
-            "skipped_by_type": dict(sorted(skipped_by_type.items())), "skipped_with_factor": skipped_with_factor}
+    def stop_pending(failed_syms: list[str], was_last: bool) -> None:
+        """The breaker stopped the run: the retry rounds are skipped, so the symbols that failed are final; record them as failed now."""
+        if not was_last:
+            for sym in failed_syms:
+                manifest.add(DayRecord(sym, "failed", format_era="refresh", error=last_errors.get(sym, "")))
+        manifest.flush()
+
+    try:
+        failed = one_pass(symbols, last=RETRY_ROUNDS == 0)
+        first_counts = Counter(pass_counts)
+        first_pass_failed = list(failed)
+        if breaker.stopped:
+            stop_pending(failed, RETRY_ROUNDS == 0)
+        for n in range(1, RETRY_ROUNDS + 1):
+            if not failed or breaker.stopped:
+                break
+            log.info("retry round {}/{}: {} failed symbol(s) after {} s: {}", n, RETRY_ROUNDS, len(failed), RETRY_WAIT_SECONDS, failed)
+            _retry_wait(RETRY_WAIT_SECONDS)
+            failed = one_pass(failed, last=n == RETRY_ROUNDS, retry=True)
+            if breaker.stopped:
+                stop_pending(failed, n == RETRY_ROUNDS)
+        recovered = sorted(set(retried["ok"]))
+        vanished = sorted(set(retried["vanished"]))
+        log.info("refresh complete: {} symbol(s) gained rows ({} new action(s)); first pass failed {}, recovered {}, vanished {} (file gone "
+                 "before its retry){}, still failing {} (files untouched): {}", len(gained), sum(len(v) for v in gained.values()),
+                 len(first_pass_failed), len(recovered), len(vanished), f" {vanished}" if vanished else "", len(failed), failed)
+        skipped_with_factor.sort()
+        log.info("pre-refresh_from actions NOT added: {} total, by action_type {}; with an adjustment factor: {}",
+                 sum(skipped_by_type.values()), dict(sorted(skipped_by_type.items())), skipped_with_factor)
+        summary = {"requests": requests_planned, "gained": dict(sorted(gained.items())), "failed": sorted(failed),
+                   "first_pass_failed": first_pass_failed, "recovered": recovered, "vanished": vanished,
+                   "skipped_by_type": dict(sorted(skipped_by_type.items())), "skipped_with_factor": skipped_with_factor,
+                   "breaker_open": breaker.stopped}
+        if breaker.stopped:
+            summary["breaker"] = _log_breaker_stop(breaker, ok=first_counts["ok"] + first_counts["skipped"],
+                                                   failed=len(first_pass_failed), not_attempted=first_counts["not_attempted"],
+                                                   started=run_started)
+        return summary
+    finally:
+        _end_breaker()
+
+
+def _log_breaker_stop(breaker: "_Breaker", *, ok: int, failed: int, not_attempted: int, started: float) -> dict:
+    info = {"reason": breaker.reason, "last_error": breaker.last_error, "trips": breaker.trips, "probes": breaker.probes, "ok": ok,
+            "failed": failed, "not_attempted": not_attempted, "elapsed_min": round((time.monotonic() - started) / 60, 1)}
+    log.error("BREAKER OPEN, NSE unreachable: reason {reason}, last error {last_error}, trips {trips}, probes {probes}, symbols ok {ok}, "
+              "failed {failed}, not attempted {not_attempted}, elapsed {elapsed_min} min; retry rounds skipped, files of symbols not "
+              "attempted untouched", **info)
+    return info
 
 
 def _iso_date(text: str) -> date:
@@ -815,8 +1169,7 @@ def cli(argv=None) -> int:
     if args.symbols and args.refresh_from is None:
         parser.error("--symbols is only valid together with --refresh-from")
     if args.refresh_from is None:
-        main()
-        return 0
+        return main() or 0
     try:
         _select_symbols(args.symbols)
     except ValueError as exc:
@@ -828,6 +1181,8 @@ def cli(argv=None) -> int:
         summary = run_refresh(args.refresh_from, symbols=args.symbols)
     finally:
         log.remove(sink)
+    if summary.get("breaker_open"):
+        return EXIT_NSE_UNREACHABLE
     return 1 if summary["failed"] else 0
 
 

@@ -1,28 +1,35 @@
-# DEV-A handover (2026-11-12)
+# DEV-A handover (2026-12-10, stop for the week)
 
-Role: DEV-A. Worktree: C:\Users\chris\PycharmProjects\LYNX_V1-devA. Loop stopped (cron job 642fb25d deleted).
+Role: DEV-A. Worktree: C:\Users\chris\PycharmProjects\LYNX_V1-devA. No loop or cron job is running (CronList empty). Nothing is pushed.
 
 ## Branch and last commit
-- Branch checked out now: row21/reparse-proposal
-- Last commit: 23597ce "Merge main (91790e9) into row21/reparse-proposal" (merge of main on top of 1882509). Tree clean: nothing uncommitted, nothing staged, no WIP commit needed.
-- BOARD (15:40 and 16:15) records R21-2 as merged into main at ead0771.
+- Branch checked out now: **row23/rate-limits**, last commit **32fb10a** ("WIP R23-2b ..."), from main 2b6e73b. Tree clean for tracked files (untracked `catboost_info/` and `tests/_round2_never_written*` are not mine to stage).
 
-## Done (all merged per BOARD.md)
-- R20-1 corporate-actions refresh: Round 1 fix (reworded duplicates inside one fetch, FETCH FAILED via log.warning), merged cafdf68.
-- R20-2 history guard: (a) empty-column dtype tolerance, (c) --expected-changes, (b) refresh keeps each file's stored Arrow schema, (d) process-wide NSE rate limiter. Merged 5b403b7.
-- R20-7 history guard: --expected-fills (owner-approved circuits late fills; real dry check 1,343 ALLOWED, 0 failures) and --exempt-dataset (one-time features_* exemption). Merged 3d02c5b.
-- R21-2 proposed corporate-action changes list (read-only script plus tests; Round 1: bad closes and bad factors are no_price, combined same-day factor and check_combined). Real run: 341 proposed = 337 gain + 4 lose; LEAD ran the official list. Merged ead0771.
-- All dev reports are in LYNX-team\reports (R20-1-dev.md, R20-2-dev.md, R20-7-dev.md, R21-2-dev.md, plus NOTE-DEV-A-20261110-2100.md).
+## Done
+- R26, R26 CA_TERMS change, R26b: merged (main eeb7969).
+- **R23-2a** (one log scrubber, job bootstrap, git verdict cache, key-store content-digest stamp, user-key refresh, 8 more secret shapes): TESTER APPROVED 6e709e4, merged into main as 2b6e73b.
+- Root cause worth remembering: a key-store handle compared (mtime_ns, size); Windows gives equal mtime_ns within a ~15 ms tick, so a same-size rotate+retire left a stale handle encrypting under a retired key. The stamp is now (size, blake2b digest).
 
-## In progress
-Nothing. BOARD.md (updated 2026-11-12 16:15) assigns DEV-A no task; the only open task is R20-10, which belongs to DEV-B.
+## In progress: R23-2b (rate limits, APP-3), WIP commit 32fb10a
+Built and tested (new file 44 passed, 2 skipped; tests/api and invariants pass; 19 mutants run, all killed):
+- `api/ratelimit.py`: Redis fixed window per IP and per token (token hashed), stricter per-IP counter for `/v1/auth/` and `/v1/recovery/`; 429 + Retry-After; Redis down: sign-in class 503 (fail closed), others open with one WARNING a minute; 5 s circuit after a failure; errors carry the exception type only. Redis only through `config.REDIS_URL`.
+- `api/guards.py` (pure ASGI, outermost): 413 (Content-Length and chunked), 400 bad length, 408 slow body, 504 handler timeout. `api/server.py`: uvicorn timeouts (localhost only).
+- `api/main.py`: `create_app(..., limiter=...)`; `tests/conftest.py`: autouse fixture so the default limiter counts nothing in tests.
+- `redis==8.2.0` pinned in serve.txt and lockfile, installed. pip-audit (run in a throwaway venv under the scratchpad, `redis==8.2.0 --no-deps`): "No known vulnerabilities found".
+- Docs: APP-3 row in SECURITY_STANDARD.md names the implementation. Two MAY-SKIP entries added to tests/invariants/ci_expected_skips.txt for the opt-in Redis tests.
+- Not run: the two opt-in Redis integration tests (`LYNX_REDIS_INTEGRATION=1`; no Redis or Docker on this machine). LEAD runs them.
+- Limits are `Limits` defaults (120/min per IP, 60/min per token, 10/min sign-in), not yet config settings. No proxy header is trusted (peer address only).
 
 ## Exact next step
-Read BOARD.md and tasks\ for a new DEV-A assignment. If there is none, stay idle. Before starting anything new: `git switch -c <branch from the brief> main` from a clean tree (main is now at or after ead0771).
+1. Check RAM (3.5 GB free or more, no python over 500 MB).
+2. On row23/rate-limits: write `LYNX-team\reports\R23-2b-dev.md` (what is above, mutant list M1-M18 plus the declared-length one, the not-run integration tests, the limits and proxy notes), then SendMessage LEAD (`uds:\\.\pipe\LOCAL\cc-msg-37c38f85afe1bc893f94848662772003`) "READY" with the head SHA. If the commit message should not say WIP, make a new commit; do not amend.
+3. After R23-2b is merged: R23-2c on its own branch from main. Owner answered YES (OWNER AA) to py_webauthn ("webauthn", Duo Labs): current stable release, pinned with ALL its dependencies in serve.txt and lockfile, pip-audit clean; paste the pip-audit output and the licences in the report. Scope: tasks/R23-2.md part 2c (AUTH-1/3/4/7) plus the carried R23-1b residuals (stale shredded user key is already fixed in 2a; remaining: `LYNX_ENV=prod` exactness, NULL `retained_until` backfill).
 
-## Things to know for the next session
-- No git rebase (it is on the ask-the-owner list and was denied): bring a branch up to date with `git merge main` into your own branch.
-- Every commit runs the full invariant suite in the pre-commit hook (about 2.5-3 minutes). Check free RAM >= 3 GB and that no other pytest/invariants run is in progress first; a hook run was once killed for low memory and had to be retried.
-- Never `git checkout -- <file>` to revert a mutation while the code under test is uncommitted: it also discards the uncommitted work. Commit first, or mutate a backed-up copy and restore the copy.
-- Big multi-line python or heredoc edits in the shell were sometimes rejected by the tool wrapper; writing the script to the scratchpad folder with the Write tool and running it worked every time.
-- The worktree's data folder is a junction to the main checkout's data folder (shared and real): never write under it from here.
+## Things to know
+- Process: commit failing tests first, then code; run mutants and restore after each; explicit-path staging only; never `git add -A`; never stage `tests/_round2_never_written*` or `catboost_info/`; no `--no-verify`; commit only at 3.5 GB free or more. Commit trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>.
+- Never write under `data/` or `logs/` (data is linked to the main checkout). Real-data runs and the Postgres/Redis integration tests are LEAD's.
+- Bash heredocs mangle backslashes (`\n` became real newlines several times): write scripts with the Write tool, or build escapes with `chr(92)`. Many files here are CRLF: edit scripts must normalise newlines.
+- The pre-commit hook runs the invariant suite (about 90 s to 3 min).
+- A hook blocks shell commands naming the job allowlist file.
+- Scratch dir: C:\Users\chris\AppData\Local\Temp\claude\s\591002994092\scratchpad\ (mutant scripts mut19-21.py, auditvenv\ for pip-audit).
+- A background RAM-wait loop was reaped by the harness for low memory; do not restart it unasked.

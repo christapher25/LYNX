@@ -1,9 +1,9 @@
 Task: R21-5
 Role: DEV-A
 Branch: row21/m3-datafix-rerun
-Head SHA: 7ebdc52
+Head SHA: 8e92af0
 Result: READY
-Date: 2026-11-16
+Date: 2026-12-07
 
 ## Cache inventory (item 1): what an untagged M3 run reads, its key, where the tagged run will put it
 | # | cache | where now | key covers | prices/features? | tagged datafix run |
@@ -58,7 +58,7 @@ M3  20  ungated approved   5220 1052  157  2  116 | held 5220   89  37 0 0
 M3  60  gated   approved   4106  782  111  0   65 | held 4106   51   2 0 0
 M3  60  ungated approved   5220 1058  122  3  105 | held 5220   68  17 0 0
 ```
-Headline: published trades whose holding window contains an APPROVED ex-date (the label itself saw the move): 22 in total (M2 16 over its two variants, M3 6), ALL in the ungated comparator; 0 in every gated arm of M1, M1b, M2 and M3. HELD list: 0 spanning trades anywhere. The bigger exposures are price LEVELS (trades decided before an approved ex-date, whose adjusted prices get rescaled; this changes returns only through features and scores, not the trade's own label) and feature look-backs (the 252-session look-back contains an approved ex-date).
+Headline: published trades whose holding window contains an APPROVED ex-date (the label itself saw the move): whole window 22 (M2 16 over its two variants, M3 6); judged window 18 (M2 13, M3 5). ALL in the ungated comparator; 0 in every gated arm of M1, M1b, M2 and M3. HELD list: 0 spanning trades anywhere. The bigger exposures are price LEVELS (trades decided before an approved ex-date, whose adjusted prices get rescaled; this changes returns only through features and scores, not the trade's own label) and feature look-backs (the 252-session look-back contains an approved ex-date).
 
 Part B tests: tests/test_count_row21_affected_trades.py, 9 passed (failed at collection before the module). Mutations, restored, tree clean:
 - (c) a trade ending the session before the ex-date counted as spanning -> test_counts_for_a_hand_built_log, test_m1_style_log_without_dates_derives_the_window, test_trade_csv_lists_spanning_published_trades_with_factor_and_y_net
@@ -133,3 +133,49 @@ Order: after the row 21 apply, re-adjust and rebuild, and after the guard passes
 2. The `--approved` option on `--report` supplies the file name and sha256 for the header. Without it the header says "NOT GIVEN".
 3. Any tagged non-mechanics run (not only datafix) is now isolated, per item 1 ("with a non-empty tag and without --mechanics-check"). A mechanics check keeps today's routing, so it cannot be used to test isolation on real data (see the check above).
 4. Terminal values (`vanta.labels.load_terminal_values`) are read from the universe snapshots and adjusted files on disk, with no cache. After the rebuild they reflect the corrected prices, as intended. The delisting rule uses the newest snapshot's cutoff, which the 2026-11 data refresh could move. That is bounded (it only affects symbols delisted between the two cutoffs) and is noted here rather than capped.
+
+
+## Round 1 (2026-12-07): head 8e92af0, Result: READY
+Commits: 2850b37 forward merge of main (2abbf74) into row21/m3-datafix-rerun (no rebase, no conflicts); 8ab445a the fixes.
+TESTER and verify reports for R21-5 did not exist when I started (only R21-5-dev.md), so this round covers LEAD's items 1-4.
+
+1. route_inputs: an isolated run now also sets run_m1b's OWN M1_DIR to m3_<tag>/inputs, so liquidity_rank_frame's mtime fallback can never read m1/liquidity_rank_*. A non-isolated route sets run_m1b.M1_DIR back to config.PROCESSED_DATA_DIR/"m1", its import-time value, which undoes an earlier isolated route in the same process. run_m1.M1_DIR is still left as it is for untagged runs.
+2. --data-end in the keys, isolated runs only:
+   - capped_bars records the cap in _ROUTE["data_end"] and restores it in finally.
+   - hold_label_dir appends `_end<YYYY-MM-DD>` to the chunk directory.
+   - score_stem/scored_name append `_end<date>` to the scored outputs. run_score's skip check and write_outputs stem, run_cell, load_b1_scores and report()'s fold_report lookup all use the same stem.
+   - Untagged and mechanics runs keep their exact existing directory and file names (tests pin this).
+3. main merged. TESTER's two strict xfails in tests/test_R21-5_tester.py now XPASS, so TESTER must remove the markers (I did not edit that file):
+   - test_isolated_liquidity_rank_never_falls_back_to_shared_m1
+   - test_changing_the_cap_within_a_tag_does_not_reuse_chunks
+   I ran TESTER's file from a scratch copy of tester/R21-5 33f7966: 2 XPASS(strict), the rest pass.
+4. datafix_lines now says "Differs from logs/m3_report.md in the input data: mainly 297 ...". It adds one sentence: the 2026-11-11 correction (AASTHA bonus ex 2026-09-28 and 112 dividends), circuit bands for 2026-09-28 and 2026-09-29 filled late (1,343 allowed guard differences), and corporate actions dated after 2026-09-29 added. The existing header test did not pin "only", so a new test pins the new wording and the absence of "only in the input data".
+
+Tests added (tests/test_run_m3_datafix.py, test_r1_*, 12):
+- isolated route sets run_m1b.M1_DIR; untagged after isolated points back to m1
+- chunk dir carries the cap (two caps give two dirs); untagged chunk key ignores the cap; cap key restored after an exception
+- scored_name with and without the cap
+- run_score skip needs the same cap; untagged skip unchanged
+- the cell loads its own cap's scored file; report() reads its own cap's fold report
+- datafix wording
+Six of these failed before the fix. The others are regression guards. The fixture now also pins run_m1b.M1_DIR and _ROUTE.
+
+Mutation proofs (applied to scripts/run_m3.py, run, restored with git checkout; git status clean):
+- (1) run_m1b.M1_DIR not set: test_r1_isolated_run_points_run_m1b_own_m1_dir_at_its_inputs
+- (2a) chunk key without the cap: test_r1_hold_label_dir_carries_the_active_cap_for_an_isolated_run
+- (2b) scored stem without the cap: test_r1_score_skip_needs_the_same_data_end
+- (2c) report reads the old fold_report name: test_r1_report_reads_the_fold_report_of_its_own_cap
+- (4) old "only" wording: test_r1_datafix_text_does_not_claim_only_the_297
+In each run, TESTER's xfail whose fix is still present stays XPASS(strict) and shows as FAILED. The one whose fix the mutant removed goes back to xfail.
+
+Commands:
+- python -m pytest tests/test_run_m3_datafix.py tests/test_count_row21_affected_trades.py tests/test_m3_invariants.py tests/test_m3_toy.py tests/test_m2_driver.py tests/test_m2_run_driver.py -q → 144 passed
+- the pre-commit hook ran tests/invariants: passed
+
+Differences from the brief and notes for LEAD:
+- Renamed outputs for an isolated run: scored_/fold_report_/... files are b1hold_h<H>_end<data_end>.*, and chunks go in ..._hold_<fp>_end<data_end>/. For the real datafix run the end date is 2026-09-30.
+- No real run here. The long-job command from my earlier section is unchanged.
+
+Items 5 and 6 (added by LEAD after 8ab445a), commit 8e92af0:
+5. Part B headline above now reads "whole window 22 (M2 16 over its two variants, M3 6); judged window 18 (M2 13, M3 5)". This is a report change only.
+6. datafix_lines: the "known, bounded difference" line now adds "Also, terminal values are not capped at --data-end, so the delisting rule uses the newest universe snapshot and can move only symbols delisted between 2026-09-30 and the refresh." New test test_r1_item6_header_says_terminal_values_are_not_capped failed before the change and passes after. tests/test_run_m3_datafix.py: 28 passed; the pre-commit invariant suite passed.

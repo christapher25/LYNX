@@ -52,6 +52,9 @@ UNIVERSE_DIR = PROCESSED_DATA_DIR / "universe"
 FORWARD_LOG_DIR = PROCESSED_DATA_DIR / "forward_log"          # R24-1: the forward paper log (its own folder; the old paper_log is untouched)
 FORWARD_LOG_HEAD_FILE = PROJECT_ROOT / "docs" / "vanta" / "forward_log_head.txt"     # the latest block hash; the owner commits it
 FORWARD_LOG_REHEARSAL_DIR = PROCESSED_DATA_DIR / "forward_log_rehearsal"     # R24-2: trial runs on real data; never the real log folder
+KG_DIR = PROCESSED_DATA_DIR / "kg"     # R27-K2: knowledge-graph edge files (edges/<type>__<version>.parquet); versioned, never overwritten
+PRISM_DIR = PROCESSED_DATA_DIR / "prism"     # R27-P1: PRISM pretraining outputs (nothing is written there by the P1 pipeline)
+SIGNALFORGE_OHLCV_DIR = Path(os.environ["SIGNALFORGE_OHLCV_DIR"]) if os.environ.get("SIGNALFORGE_OHLCV_DIR") else None     # R27-P1: read-only US daily files; None when unset, never a default path
 
 
 # R25-1: the Python 3.12 interpreter scripts/ci_equivalent.py builds its fresh venv from (a path or a name; None = pass --python).
@@ -250,7 +253,10 @@ EMBARGO_DAYS = {
 
 # ── Hardware ─────────────────────────────────────────────────────
 LOCAL_GPU_VRAM_GB = 4.3
-LLM_MODEL_NAME = "unsloth/Qwen3-4B-bnb-4bit"
+LLM_MODEL_NAME = "Qwen/Qwen3-4B"                    # L1 (LLM_PREREG O-2): the official Qwen organisation's checkpoint, not a third-party repack
+LLM_MODEL_REVISION = None                           # the repository revision hash; LEAD pins it at download, nothing runs for real while it is None
+LLM_WEIGHTS_DIR = Path(os.getenv("LYNX_LLM_WEIGHTS_DIR") or DATA_ROOT / "llm_weights")   # outside git; never inside the labeling folder
+LLM_OUTPUT_DIR = Path(os.getenv("LYNX_LLM_OUTPUT_DIR") or PROCESSED_DATA_DIR / "llm")    # one new versioned folder per extraction run
 
 # ── Directory creation ───────────────────────────────────────────
 def ensure_directories() -> None:

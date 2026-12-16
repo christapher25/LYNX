@@ -2,7 +2,7 @@
 
 For the teammates who label announcements by hand. The 500 labels are the test the extraction model is judged against (precision and recall per event type; v6 L1320 and L1992-1994), so consistency between people matters more than speed.
 
-"v6 Lnnn" means line nnn of `docs/LYNX-v6-Final-Architecture-and-Setup-Documentation.txt`. Items marked **(proposed)** are not fixed by v6; the owner confirms them before labelling starts.
+"v6 Lnnn" means line nnn of `docs/LYNX-v6-Final-Architecture-and-Setup-Documentation.txt`. Items marked **(owner-approved)** are not fixed by v6; the owner approved them on 2026-12-10 (the 18 event types, the polarity, magnitude and horizon scales and their rules, and the kappa rule).
 
 ## The one rule
 
@@ -47,7 +47,7 @@ If the text names the kind of event but gives no detail ("Release of Pledge on s
 Each example is quoted from the NSE archive; `span` is a good source_span for it.
 
 ### results_beat
-Reported results that are better. **(proposed)** NSE text rarely mentions expectations, so "better" means the text states growth over the comparison period. Use profit if it is given; revenue or sales only if profit is not.
+Reported results that are better. **(owner-approved)** NSE text rarely mentions expectations, so "better" means the text states growth over the comparison period. Use profit if it is given; revenue or sales only if profit is not.
 Include: profit or revenue growth stated with a figure or in words. Exclude: a bare "results are enclosed"; forecasts (guidance).
 - DABUR, 2021-01-29: > Dabur India Limited has informed the Exchange regarding a press release dated January 29, 2021, titled "Dabur Q3 Consolidated Revenue up 16%, net profit surges 18.5%, India FMCG Volume Growth at 18.1%".
   span: `net profit surges 18.5%`
@@ -144,7 +144,7 @@ A real event that fits none of the above: dividend, bonus, split, buyback, a pla
 - TATAELXSI, 2025-01-04: > Tata Elxsi Limited has informed the Exchange regarding '' a minor fire incident occurred in one of the electrical control rooms at Tata Elxsi s premises located at Neyyar, Technopark campus in Trivandrum on the evening of January 03, 2025".
   span: `a minor fire incident occurred`
 
-**(proposed)** Polarity for common `other` events: a dividend declared or recommended is `+`; a fire, strike, accident or plant shutdown is `-`; use `0` where the text only announces a meeting, a date or a name change.
+**(owner-approved)** Polarity for common `other` events: a dividend declared or recommended is `+`; a fire, strike, accident or plant shutdown is `-`; use `0` where the text only announces a meeting, a date or a name change.
 
 When you choose `other`, write the kind of event in the note.
 
@@ -199,7 +199,7 @@ How long the event takes to play out, from the day of the announcement.
 
 - 50 of the 500 items are marked `double`. A second person labels them without seeing the first person's file and without discussing them.
 - Run `python tools/labeling/agreement.py labels_AB.csv labels_CD.csv`. It reports the share of equal answers and Cohen's kappa for event or not, type, polarity, magnitude and horizon, and how often one span is contained in the other (a partial overlap counts as different).
-- **(proposed)** If kappa is below 0.6 for "event or not" or for event type, the two compare their disagreements, the guide is made clearer, and those items are labelled again. The first-round figures are kept and reported.
+- **(owner-approved)** If kappa is below 0.6 for "event or not" or for event type, the two compare their disagreements, the guide is made clearer, and those items are labelled again. The first-round figures are kept and reported.
 - The first 20 items are a warm-up to talk through together; do not use the double items for it (the sampler never puts one among the first 20).
 
 ## Using the tool
