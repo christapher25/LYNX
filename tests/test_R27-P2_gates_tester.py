@@ -97,3 +97,14 @@ def test_a_job_state_probe_that_raises_still_restores_sys_path(monkeypatch):
     with pytest.raises(OSError):
         gates._job_state("data_refresh")
     assert sys.path == before
+
+
+def test_nvidia_smi_is_run_with_check_and_a_timeout(monkeypatch):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(kw)
+        return types.SimpleNamespace(stdout="")
+    monkeypatch.setattr(gates.subprocess, "run", run)
+    gates._gpu_other_mb()
+    assert seen and all(k.get("check") is True and k.get("timeout") for k in seen)
