@@ -290,3 +290,28 @@ def test_an_edge_type_that_would_leave_the_edges_folder_is_refused(tmp_path):
     with pytest.raises(ValueError):
         E.write_edges(E._empty(), "../../escape", tmp_path / "kg" / "a", "v1")
     assert not (tmp_path / "kg" / "escape__v1.parquet").exists() and not list(tmp_path.rglob("escape__v1.parquet"))
+
+
+# ---- K2-edge-type follow-up ----------------------------------------------------------------------------------------------------------------
+BAD_NAMES = ["", ".", "..", "a/b", "a\\b", "../x", "..\\x", "a..b", "a b", "a\tb", "a\nb", "v1\n", "C:x", "/abs", "é", "ａｂ", "-x", "x;rm", "x|y", None, 5, b"x", ["a"]]
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES, ids=lambda b: repr(b)[:12])
+def test_a_bad_edge_type_or_version_of_any_shape_is_refused_and_creates_nothing(tmp_path, bad):
+    for et, ver in ((bad, "v1"), ("corr_knn", bad)):
+        with pytest.raises(ValueError):
+            E.write_edges(E._empty(), et, tmp_path / "kg", ver)
+    assert not (tmp_path / "kg").exists()
+
+
+@pytest.mark.parametrize("et", ["same_sector", "corr_knn", "same_promoter_group", "x.y", "A-1"])
+def test_every_edge_type_the_code_uses_is_accepted_and_lands_in_the_edges_folder(tmp_path, et):
+    p = E.write_edges(E._empty(), et, tmp_path / "kg", "v1")
+    assert p.parent == tmp_path / "kg" / "edges" and p.name == f"{et}__v1.parquet"
+
+
+def test_an_existing_version_is_still_never_overwritten_after_the_validation_change(tmp_path):
+    E.write_edges(E._empty(), "corr_knn", tmp_path, "v1")
+    with pytest.raises(FileExistsError):
+        E.write_edges(E._empty(), "corr_knn", tmp_path, "v1")
+    E.write_edges(E._empty(), "same_sector", tmp_path, "v1")                       # another type with the same version is a different file
