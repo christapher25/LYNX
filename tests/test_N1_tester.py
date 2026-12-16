@@ -275,3 +275,9 @@ def test_an_in_scope_index_with_a_slightly_different_heading_is_not_silently_out
 def test_a_document_that_is_not_the_circular_is_refused_and_pdf_without_text_is_refused():
     with pytest.raises(P.ParseError):
         P.parse_circular("hello", "u")
+
+
+def test_the_quote_carries_the_notice_context_not_only_the_company_row():
+    t = _text("FAOP43881")
+    for r in P.parse_circular(t, "u")["rows"]:
+        assert "w.e.f" in r["quote"] and r["quote"].index("w.e.f") < r["quote"].index(r["symbol"])
