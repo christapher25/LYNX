@@ -33,3 +33,74 @@ def listnet_loss(scores: torch.Tensor, gain: torch.Tensor, temperature: float = 
         raise ValueError("ListNet needs finite scores and gains")
     target = torch.softmax(gain / temperature, dim=0)
     return -(target * torch.log_softmax(scores / temperature, dim=0)).sum()
+
+
+# ---- training loop (A1.1 step 6) --------------------------------------------------------------------------------
+import json  # noqa: E402
+import random  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from prism import lineage  # noqa: E402
+from prism.rgat import HeadModel  # noqa: E402
+
+LR, WEIGHT_DECAY, EPOCHS, CLIP = 1e-3, 1e-4, 30, 1.0
+RUNS, MODELS_PER_RUN = 5, 5
+
+
+@dataclass
+class DateList:
+    """One date's candidate list: features (n, d), gain (n,) (None at prediction time), edges {type: (2, E)}."""
+    x: "torch.Tensor"
+    gain: "torch.Tensor | None"
+    edges: dict
+
+
+def train_model(dates: list, relations: tuple, seed: int, ridge_coef=None, ridge_intercept: float = 0.0, epochs: int = EPOCHS) -> HeadModel:
+    """One model: AdamW (lr 1e-3, wd 1e-4), `epochs` passes, dates shuffled by `seed` each epoch, one step per date, clip 1.0, NO early stopping."""
+    if not dates:
+        raise ValueError("no training dates")
+    torch.manual_seed(seed)
+    rng = random.Random(seed)
+    model = HeadModel(dates[0].x.shape[1], tuple(relations), ridge_coef=ridge_coef, ridge_intercept=ridge_intercept)
+    opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    model.train()
+    for _ in range(epochs):
+        order = list(range(len(dates)))
+        rng.shuffle(order)
+        for i in order:
+            d = dates[i]
+            if d.gain is None:
+                raise ValueError("a training date has no gain")
+            opt.zero_grad(set_to_none=True)
+            loss = listnet_loss(model(d.x, d.edges), d.gain)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), CLIP)
+            opt.step()
+    model.eval()
+    return model
+
+
+def train_run(dates: list, relations: tuple, run: int, **kw) -> list:
+    """One run = MODELS_PER_RUN models with seeds 5r .. 5r+4."""
+    return [train_model(dates, relations, MODELS_PER_RUN * run + k, **kw) for k in range(MODELS_PER_RUN)]
+
+
+@torch.no_grad()
+def predict(models: list, d: DateList) -> "torch.Tensor":
+    """A run's score for a date: the mean of its models' scores."""
+    return torch.stack([m.eval()(d.x, d.edges) for m in models]).mean(0)
+
+
+def write_head_manifest(*, weights_path, models: list, relations: tuple, run: int, fold, cutoff, parent_manifest, input_files,
+                        eligible_count: int, max_window_end, code_commit: str, config_hash: str) -> Path:
+    """Save one run's models and write a lineage manifest chained to the fold's encoder manifest (N14); it names the edge types used."""
+    weights_path = Path(weights_path)
+    torch.save([m.state_dict() for m in models], weights_path)
+    out = lineage.write_manifest(weights_path=weights_path, fold=fold, cutoff=cutoff, parent_manifest=parent_manifest, input_files=input_files,
+                                 eligible_count=eligible_count, max_window_end=max_window_end, code_commit=code_commit, config_hash=config_hash,
+                                 seed=MODELS_PER_RUN * run)
+    rec = json.loads(out.read_text(encoding="utf-8"))
+    rec.update({"kind": "prism_head", "edge_types": sorted(relations), "run": run, "seeds": [MODELS_PER_RUN * run + k for k in range(MODELS_PER_RUN)]})
+    out.write_text(json.dumps(rec, sort_keys=True, indent=2), encoding="utf-8")
+    return out
