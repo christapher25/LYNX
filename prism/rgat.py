@@ -86,9 +86,9 @@ class RGAT(nn.Module):
 
 
 class HeadModel(nn.Module):
-    """score_i = w . (x_i - x_mean) / x_std + b + v . h_i with h = RGAT(x) (A1.1 step 4 as clarified in A1.7 C2). w, b start from the ridge and v
-    starts at ZERO, so the scores at step 0 are the ridge scores and ListNet then fine-tunes both paths. x_mean and x_std are the training fold's
-    constants, saved with the weights; only the linear (ridge) path reads the standardised x."""
+    """z_i = (x_i - x_mean) / x_std; score_i = w . z_i + b + v . h_i with h = RGAT(z) (A1.1 step 4 as clarified in A1.7 C2 and owner decision D-1).
+    w, b start from the ridge and v starts at ZERO, so the scores at step 0 are the ridge scores and ListNet then fine-tunes both paths. x_mean and
+    x_std are the training fold's constants, saved with the weights: BOTH paths read the same z. A missing value stays missing: nothing is filled."""
 
     def __init__(self, in_dim: int, relations: tuple, ridge_coef=None, ridge_intercept: float = 0.0, x_mean=None, x_std=None, **kw):
         super().__init__()
@@ -103,4 +103,5 @@ class HeadModel(nn.Module):
             self.linear.bias.fill_(float(ridge_intercept))
 
     def forward(self, x: torch.Tensor, edges: dict) -> torch.Tensor:
-        return (self.linear((x - self.x_mean) / self.x_std) + self.graph_out(self.rgat(x, edges))).squeeze(-1)
+        z = (x - self.x_mean) / self.x_std
+        return (self.linear(z) + self.graph_out(self.rgat(z, edges))).squeeze(-1)

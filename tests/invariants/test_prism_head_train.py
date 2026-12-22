@@ -221,14 +221,69 @@ def test_the_constants_come_from_the_training_fold_only_and_are_saved_unchanged_
     assert T.fit_warm_start(ds, FLAGS).mean[0] != ws.mean[0]                         # and a TRAINING value does move them
 
 
-def test_only_the_linear_path_is_standardised_the_graph_path_reads_x_as_built():
-    ds = _scaled_lists(n_dates=1)
+# ---- round 4 (owner D-1): the R-GAT reads x standardised with the same training-fold constants ----------------------
+def _seen_by_both_paths(model, d):
+    seen = {}
+    hooks = [model.rgat.register_forward_pre_hook(lambda mod, args: seen.__setitem__("graph", args[0].clone())),
+             model.linear.register_forward_pre_hook(lambda mod, args: seen.__setitem__("ridge", args[0].clone()))]
+    out = model(d.x, d.edges)
+    for h in hooks:
+        h.remove()
+    return seen, out
+
+
+def _fitted(ds, epochs=0):
     ws = T.fit_warm_start(ds, FLAGS)
-    m = T.train_model(ds, ("same_sector",), 0, warm=ws, epochs=0)
-    seen = []
-    m.rgat.register_forward_pre_hook(lambda mod, args: seen.append(args[0]))
-    m(ds[0].x, ds[0].edges)
-    torch.testing.assert_close(seen[0], ds[0].x, atol=0, rtol=0)
+    return ws, T.train_model(ds, ("same_sector",), 0, warm=ws, epochs=epochs)
+
+
+def test_both_paths_receive_the_same_standardised_values():
+    ds = _scaled_lists(n_dates=2)
+    ws, m = _fitted(ds)
+    seen, _ = _seen_by_both_paths(m, ds[0])
+    want = torch.from_numpy(((ds[0].x.numpy().astype(np.float64) - ws.mean) / ws.std).astype(np.float32))
+    torch.testing.assert_close(seen["graph"], want, rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(seen["graph"], seen["ridge"], atol=0, rtol=0)
+
+
+def test_a_feature_scaled_by_1000_gives_the_same_graph_input():
+    plain, scaled = _scaled_lists(n_dates=2), _scaled_lists(n_dates=2)
+    for d in scaled:
+        d.x[:, 0] *= 1000.0
+    a, _ = _seen_by_both_paths(_fitted(plain)[1], plain[0])
+    b, _ = _seen_by_both_paths(_fitted(scaled)[1], scaled[0])
+    torch.testing.assert_close(a["graph"], b["graph"], rtol=1e-4, atol=1e-4)
+
+
+def test_a_test_date_changes_no_constant_and_a_constant_feature_is_only_centred():
+    ds, test_date = _scaled_lists(n_dates=2), _scaled_lists(n_dates=1, seed=9)[0]
+    ws, m = _fitted(ds, epochs=2)
+    before = (m.x_mean.clone(), m.x_std.clone())
+    test_date.x[:, 0] = 1e6
+    test_date.x[:, 4] = 9.0                                                        # constant 7 in the training fold
+    seen, _ = _seen_by_both_paths(m.eval(), test_date)
+    torch.testing.assert_close((m.x_mean, m.x_std), before, atol=0, rtol=0)
+    assert ws.std[4] == 1.0 and torch.equal(seen["graph"][:, 4], torch.full((test_date.x.shape[0],), 2.0))
+
+
+def test_constants_come_from_labelled_training_rows_only():
+    ds = _scaled_lists(n_dates=2)
+    mask = torch.ones(ds[0].x.shape[0], dtype=torch.bool)
+    mask[0] = False
+    masked = [T.DateList(d.x.clone(), d.gain.clone(), d.edges, mask) for d in ds]
+    for d in masked:
+        d.x[0, 0] = 1e6                                                            # an unlabelled node
+    np.testing.assert_allclose(T.fit_warm_start(masked, FLAGS).mean[0], np.vstack([d.x[mask].numpy() for d in masked])[:, 0].mean(), rtol=1e-6)
+
+
+def test_a_missing_value_stays_missing_through_the_standardisation():
+    ds = _scaled_lists(n_dates=2)
+    _, m = _fitted(ds)
+    d = _scaled_lists(n_dates=1, seed=9)[0]
+    d.x[3, 1] = float("nan")
+    seen, out = _seen_by_both_paths(m, d)
+    assert torch.isnan(seen["graph"]).nonzero().tolist() == [[3, 1]] == torch.isnan(seen["ridge"]).nonzero().tolist()
+    assert torch.isnan(out[3])                                                     # nothing is filled in on either path
 
 
 # ---- round 2: the model follows the data's device (LEAD's GPU smoke crashed) --------------------------------------
