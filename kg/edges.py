@@ -56,8 +56,12 @@ def as_of(edges: pd.DataFrame, day, traded: set | None = None) -> pd.DataFrame:
 
 
 def traded_on(close: pd.DataFrame, day) -> set:
-    """The symbols with a price bar on `day`, from a close frame of sessions x symbols. Only that day's row is read; a day with no row trades nothing."""
-    row = close[pd.to_datetime(close.index) == _d(day)]
+    """The symbols with a price bar on `day`, from a close frame of sessions x symbols. Only that day's row is read; a day with no row trades nothing.
+    An index with a timezone or a clock time is refused: it would match no day, so every edge would be dropped without a word."""
+    index = pd.DatetimeIndex(pd.to_datetime(close.index))
+    if index.tz is not None or not index.equals(index.normalize()):
+        raise ValueError("traded_on: the close index must be plain dates, with no timezone and no clock time")
+    row = close[index == _d(day)]
     return set(row.columns[row.notna().any(axis=0)])
 
 
