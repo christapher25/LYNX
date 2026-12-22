@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ALWAYS = frozenset(dir(builtins)) | {"__file__", "__name__", "__doc__", "__spec__", "__package__", "__loader__", "__path__", "__cached__",
                                      "__builtins__", "__annotations__", "__module__", "__qualname__"}
 # fixed by DEV-B's K2c; remove this entry and the xfail test below when it merges
-KNOWN = {("scripts/kg_build_edges.py", "date")}
+KNOWN: set = set()
 
 
 def _scopes(table):
@@ -67,11 +67,6 @@ def test_no_tracked_python_file_reads_a_global_that_is_never_bound():
     assert len(files) > 100 and "scripts/kg_build_edges.py" in files            # the scan really saw the repository
     bad = [f"{p}: {name}" for p in files for name in _scan(p) if (p, name) not in KNOWN]
     assert not bad, "never bound ('*' = a star import, which hides what is bound):\n" + "\n".join(bad)
-
-
-@pytest.mark.xfail(strict=True, reason="scripts/kg_build_edges.py uses `date` without importing it; fixed by K2c")
-def test_the_known_crash_in_kg_build_edges_is_fixed():
-    assert "date" not in _scan("scripts/kg_build_edges.py")
 
 
 @pytest.mark.parametrize("source, name", [

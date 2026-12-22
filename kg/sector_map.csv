@@ -1,6 +1,6 @@
 industry,sector
 Abrasives,Capital Goods
-Airconditioners,Capital Goods
+Airconditioners,FMCG and Consumer
 Aluminium,Metals and Mining
 Auto Ancillaries,Auto Components
 Automobiles - 2 And 3 Wheelers,Automobiles
@@ -23,8 +23,8 @@ Computers - Software,Information Technology
 Construction,Construction and Infrastructure
 Consumer Durables,FMCG and Consumer
 Cycles,Automobiles
-Detergents,Chemicals
-Diesel Engines,Automobiles
+Detergents,FMCG and Consumer
+Diesel Engines,Capital Goods
 Diversified,Trading and Diversified
 Dyes And Pigments,Chemicals
 Electrical Equipment,Capital Goods
@@ -38,7 +38,7 @@ Finance - Housing,Financial Services
 Financial Institution,Financial Services
 Food And Food Processing,FMCG and Consumer
 Gas,Oil Gas and Energy
-Gems Jewellery And Watches,Hospitality and Leisure
+Gems Jewellery And Watches,FMCG and Consumer
 Hotels,Hospitality and Leisure
 Leather And Leather Products,Textiles and Apparel
 Leisure Facilities,Hospitality and Leisure
@@ -49,7 +49,7 @@ Mining,Metals and Mining
 Miscellaneous,unmapped
 Oil Exploration/Production,Oil Gas and Energy
 Packaging,Packaging and Plastics
-Paints,Chemicals
+Paints,FMCG and Consumer
 Paper And Paper Products,Packaging and Plastics
 Personal Care,FMCG and Consumer
 Pesticides And Agrochemicals,Agriculture and Fertilisers
@@ -61,7 +61,7 @@ Printing And Publishing,Media and Publishing
 Refineries,Oil Gas and Energy
 Refractories,Metals and Mining
 Shipping,Transport and Logistics
-Solvent Extraction,Chemicals
+Solvent Extraction,FMCG and Consumer
 Steel And Steel Products,Metals and Mining
 Sugar,Agriculture and Fertilisers
 Tea And Coffee,Agriculture and Fertilisers
@@ -73,4 +73,4 @@ Textiles - Synthetic,Textiles and Apparel
 Trading,Trading and Diversified
 Transmission Towers,Construction and Infrastructure
 Travel And Transport,Transport and Logistics
-Tyres,Automobiles
+Tyres,Auto Components

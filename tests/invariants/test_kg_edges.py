@@ -174,9 +174,9 @@ def test_promoter_reader_uses_verified_rows_only_and_never_backdates(tmp_path):
     p = tmp_path / "p.csv"
     hdr = "group,symbol,isin,valid_from,valid_to,source_url,source_date,evidence_quote,filled_by,filled_on,verified,verified_by,verified_on,notes\n"
     p.write_text(hdr +
-                 "G1,AAA,,,,u,2020-01-01,q,AB,2026-12-01,true,CD,2026-12-10,\n"
-                 "G1,BBB,,2019-04-01,,u,2020-01-01,q,AB,2026-12-01,true,CD,2026-12-10,\n"
-                 "G1,CCC,,2019-04-01,,u,2020-01-01,q,AB,2026-12-01,false,,,\n"
+                 "G1,AAA,INE000A01001,,,u,2020-01-01,q,AB,2026-12-01,true,CD,2026-12-10,\n"
+                 "G1,BBB,INE000B01002,2019-04-01,,u,2020-01-01,q,AB,2026-12-01,true,CD,2026-12-10,\n"
+                 "G1,CCC,INE000C01003,2019-04-01,,u,2020-01-01,q,AB,2026-12-01,false,,,\n"
                  "EXAMPLE_GROUP,X,,,,u,,q,,,true,,2026-12-10,\n")
     ed = E.load_promoter_edges(p)
     assert len(ed) == 1 and (ed.src[0], ed.dst[0]) == ("AAA", "BBB")
