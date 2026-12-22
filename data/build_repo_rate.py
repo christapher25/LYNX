@@ -32,6 +32,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config import PROJECT_ROOT
+from data.ist_clock import today_ist
 
 OUTPUT_PATH = PROJECT_ROOT / "data" / "raw" / "macro" / "repo_rate.parquet"
 
@@ -136,7 +137,7 @@ def build_daily_series(start: date, end: date) -> pd.DataFrame:
 def main() -> None:
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    daily = build_daily_series(date(1996, 1, 1), date.today())
+    daily = build_daily_series(date(1996, 1, 1), today_ist())
     daily.to_parquet(OUTPUT_PATH, index=False)
 
     print(f"Repo rate: {len(REPO_RATE_HISTORY)} change events, "

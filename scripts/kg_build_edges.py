@@ -8,8 +8,6 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
-import time
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,6 +16,7 @@ import pandas as pd                                        # noqa: E402
 import pyarrow.parquet as pq                               # noqa: E402
 
 import config                                              # noqa: E402
+from data.ist_clock import now_ist, today_ist                # noqa: E402
 from kg import edges as E                                  # noqa: E402
 
 
@@ -39,10 +38,10 @@ def main(argv=None) -> int:
     from data.trading_calendar import trading_sessions
     sessions = trading_sessions((config.BHAVCOPY_DIR,))
     out_dir = Path(args.out_dir or config.KG_DIR)
-    version = time.strftime("%Y%m%d_%H%M%S")
+    version = now_ist().strftime("%Y%m%d_%H%M%S")
     commit = _commit()
     uni = {}
-    for y in range(2010, date.today().year + 1):
+    for y in range(2010, today_ist().year + 1):
         f = Path(config.UNIVERSE_DIR) / f"{y}.parquet"
         if f.exists():
             uni[y] = set(pq.read_table(f, columns=["SYMBOL"]).column(0).to_pylist())
@@ -50,16 +49,16 @@ def main(argv=None) -> int:
     if args.limit:
         keep = set(sorted(set().union(*uni.values()))[: args.limit])
         uni = {y: s & keep for y, s in uni.items()}
+    frames = []
+    for f in sorted(Path(config.ANNOUNCEMENTS_DIR).glob("*.parquet")):
+        t = pq.read_table(f, columns=["PUBLISHED_AT", "TICKER", "INDUSTRY"]).to_pandas()
+        t = t[t["TICKER"].notna()]
+        if keep is not None:
+            t = t[t["TICKER"].isin(keep)]
+        frames.append(t)
+    a = pd.concat(frames, ignore_index=True).rename(columns={"TICKER": "company", "PUBLISHED_AT": "published_at", "INDUSTRY": "industry"})
+    sm = E.load_sector_map(Path(__file__).resolve().parents[1] / "kg" / "sector_map.csv")
     if "same_sector" in args.types:
-        frames = []
-        for f in sorted(Path(config.ANNOUNCEMENTS_DIR).glob("*.parquet")):
-            t = pq.read_table(f, columns=["PUBLISHED_AT", "TICKER", "INDUSTRY"]).to_pandas()
-            t = t[t["TICKER"].notna()]
-            if keep is not None:
-                t = t[t["TICKER"].isin(keep)]
-            frames.append(t)
-        a = pd.concat(frames, ignore_index=True).rename(columns={"TICKER": "company", "PUBLISHED_AT": "published_at", "INDUSTRY": "industry"})
-        sm = E.load_sector_map(Path(__file__).resolve().parents[1] / "kg" / "sector_map.csv")
         ed = E.same_sector_edges(a, sessions, sm, code_commit=commit)
         p = E.write_edges(ed, "same_sector", out_dir, version)
         print(f"same_sector: {len(ed)} edges, {a.company.nunique()} companies with announcements -> {p}")
@@ -73,10 +72,14 @@ def main(argv=None) -> int:
                 d["DATE"] = pd.to_datetime(d["DATE"]).dt.date
                 cols[s] = d.drop_duplicates("DATE").set_index("DATE")["ADJ_CLOSE"]
         close = pd.DataFrame(cols).reindex(sessions)
-        ed = E.corr_knn_edges(E.log_returns(close), sessions, uni, code_commit=commit, start=args.start)
+        excluded: dict = {}
+        spans = E.sector_spans(a, sessions, sm)                      # A1.2: same-known-sector pairs are excluded before the top 8
+        ed = E.corr_knn_edges(E.log_returns(close), sessions, uni, code_commit=commit, start=args.start, spans=spans, excluded=excluded)
         p = E.write_edges(ed, "corr_knn", out_dir, version)
         months = ed["valid_from"].nunique() if len(ed) else 0
         print(f"corr_knn: {len(ed)} edges over {months} months, {len(cols)} symbols with prices -> {p}")
+        for T, n_ex in sorted(excluded.items()):
+            print(f"  {T}: {n_ex} same-sector ordered pairs excluded")
     return 0
 
 

@@ -32,6 +32,8 @@ Every write is atomic and versioned. A rebuild with new inputs writes new files;
 | valid_from, valid_to | date | when this symbol and name held, from the ISIN bridge (`data/isin_bridge.py`); valid_to NULL = still valid |
 | source | string | `isin_bridge` |
 
+Ordinary shares only (2026-12-22, LEAD's real-data check): an entity is built only from an ISIN matching `INE[A-Z0-9]{4}01\d{3}`. NSE lists bonds, preference shares, IN9 shares, funds and government paper under the same symbols; they are left out, counted by ISIN type in the build log. A symbol with no ordinary-share ISIN has no entity. The overlap check is unchanged.
+
 ### events (from the extractor, `docs/llm/LLM_PREREG.md`)
 | column | type | meaning |
 |---|---|---|

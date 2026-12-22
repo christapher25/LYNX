@@ -52,7 +52,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import ANNOUNCEMENTS_DIR, BHAVCOPY_DIR, LOG_DIR, MANIFEST_DIR
+from config import ANNOUNCEMENTS_DIR, ANNOUNCEMENTS_PROVISIONAL_DIR, BHAVCOPY_DIR, LOG_DIR, MANIFEST_DIR
 from data.entity_resolution import (
     RESOLUTION_COLUMNS,
     SymbolMaster,
@@ -62,6 +62,7 @@ from data.entity_resolution import (
 )
 from data.ingest_common import DayRecord, Manifest, write_parquet_atomic
 from data.publication import IST
+from data.ist_clock import today_ist
 
 FIRST_AVAILABLE = date(2003, 1, 1)
 HOME_URL = "https://www.nseindia.com/"
@@ -342,8 +343,15 @@ def clean_leftovers(out_dir: Path, covering: Path) -> None:
 
 
 def run(start: date, end: date, *, out_dir: Path, manifest_path: Path, master: SymbolMaster,
-        fetch_fn: Callable[[date, date], tuple[list, int]] | None = None, delay: float = 1.0) -> dict:
-    """Resumable chunk loop. Returns counts of ok / empty / failed / skipped chunks and rows written."""
+        fetch_fn: Callable[[date, date], tuple[list, int]] | None = None, delay: float = 1.0, provisional: bool = False) -> dict:
+    """Resumable chunk loop. Returns counts of ok / empty / failed / skipped chunks and rows written.
+
+    ANN-1: a stored chunk is final (later runs treat its dates as covered), so a range that reaches today (IST) or later is refused:
+    NSE goes on publishing until midnight. provisional=True is for a separate folder read the same evening only: it may hold the
+    unfinished day and each run overwrites its file."""
+    today = today_ist()
+    if not provisional and end >= today:
+        raise ValueError(f"announcements: {end} is not over (today is {today} IST); end the range at {today - timedelta(days=1)} or earlier")
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = Manifest(manifest_path)
     fetch = fetch_fn
@@ -353,7 +361,7 @@ def run(start: date, end: date, *, out_dir: Path, manifest_path: Path, master: S
 
     for i, (a, b) in enumerate(chunks, 1):
         path, key = chunk_path(out_dir, a, b), f"{a}_{b}"
-        overlap, others = classify_overlap(out_dir, a, b)
+        overlap, others = ("clear", []) if provisional else classify_overlap(out_dir, a, b)
         if overlap == "covered":
             counts["skipped"] += 1
             clean_leftovers(out_dir, others[0])
@@ -409,9 +417,11 @@ def main() -> None:
     ap.add_argument("--days", type=int, help="only the last N days")
     ap.add_argument("--delay", type=float, default=1.0, help="seconds between requests (default 1.0)")
     ap.add_argument("--out-dir", type=str, help="override the output directory (verification runs)")
+    ap.add_argument("--provisional", action="store_true",
+                    help="ANN-1: fetch an unfinished day into the provisional folder (own manifest); never the day's final file")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today() - timedelta(days=1)
+    end = date.fromisoformat(args.end) if args.end else today_ist() - timedelta(days=0 if args.provisional else 1)
     start = end - timedelta(days=args.days - 1) if args.days else (
         date.fromisoformat(args.start) if args.start else FIRST_AVAILABLE)
     start = max(start, FIRST_AVAILABLE)
@@ -419,8 +429,9 @@ def main() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logger.add(LOG_DIR / "announcements.log", rotation="10 MB")
     master = build_symbol_master(BHAVCOPY_DIR)
-    run(start, end, out_dir=Path(args.out_dir) if args.out_dir else ANNOUNCEMENTS_DIR,
-        manifest_path=MANIFEST_PATH, master=master, delay=args.delay)
+    out_dir = Path(args.out_dir) if args.out_dir else (ANNOUNCEMENTS_PROVISIONAL_DIR if args.provisional else ANNOUNCEMENTS_DIR)
+    run(start, end, out_dir=out_dir, manifest_path=out_dir / "_manifest.jsonl" if args.provisional else MANIFEST_PATH,
+        master=master, delay=args.delay, provisional=args.provisional)
 
 
 if __name__ == "__main__":

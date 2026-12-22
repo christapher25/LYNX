@@ -1,35 +1,29 @@
-# DEV-A handover (2026-12-10, stop for the week)
+# DEV-A handover (2026-12-16, owner pause)
 
-Role: DEV-A. Worktree: C:\Users\chris\PycharmProjects\LYNX_V1-devA. No loop or cron job is running (CronList empty). Nothing is pushed.
+Role: DEV-A. Worktree: C:\Users\chris\PycharmProjects\LYNX_V1-devA. Loop cron job 97dcffe0 CANCELLED (CronDelete confirmed). Nothing pushed. Tracked files clean; only untracked scratch (catboost_info/ etc.) remains. No job or fetch running.
 
-## Branch and last commit
-- Branch checked out now: **row23/rate-limits**, last commit **32fb10a** ("WIP R23-2b ..."), from main 2b6e73b. Tree clean for tracked files (untracked `catboost_info/` and `tests/_round2_never_written*` are not mine to stage).
+## Branches and heads (all committed with the pre-commit hook)
+- **row26c/incremental-rebuild 53f0696** (from main 1a0be4c, main 77fe21b merged in) - R26c IN PROGRESS, not READY.
+- **app/snapshot-v2 1ceaad2** - P-EXPORT READY (main 77fe21b merged), NOT yet reviewed by TESTER.
+- **kg/k1-tables 72330e3** - K1, VERIFIER and TESTER round 1 fixed, awaiting round-2 check. **kg/k3-features 67b17ac** - K3 READY.
+- **row23/rate-limits 0dd3447** (R23-2b) and **row23/passkeys 20310cc** (R23-2c): both landed on main (537cd2f, 77fe21b); nothing left to do on them.
+- llm/l2-eval 0c83502, llm/l3-qlora d2816f9: merged by LEAD.
 
 ## Done
-- R26, R26 CA_TERMS change, R26b: merged (main eeb7969).
-- **R23-2a** (one log scrubber, job bootstrap, git verdict cache, key-store content-digest stamp, user-key refresh, 8 more secret shapes): TESTER APPROVED 6e709e4, merged into main as 2b6e73b.
-- Root cause worth remembering: a key-store handle compared (mtime_ns, size); Windows gives equal mtime_ns within a ~15 ms tick, so a same-size rotate+retire left a stale handle encrypting under a retired key. The stamp is now (size, blake2b digest).
+K3, K1 fixes, L2/L3 merges, R23-2b, R23-2c, P-EXPORT (+ merge of main, create_app resolved, `trust_test_key` fixture in tests/conftest.py), R26c slice 1 (adjust_prices) and slice 2a (delivery).
 
-## In progress: R23-2b (rate limits, APP-3), WIP commit 32fb10a
-Built and tested (new file 44 passed, 2 skipped; tests/api and invariants pass; 19 mutants run, all killed):
-- `api/ratelimit.py`: Redis fixed window per IP and per token (token hashed), stricter per-IP counter for `/v1/auth/` and `/v1/recovery/`; 429 + Retry-After; Redis down: sign-in class 503 (fail closed), others open with one WARNING a minute; 5 s circuit after a failure; errors carry the exception type only. Redis only through `config.REDIS_URL`.
-- `api/guards.py` (pure ASGI, outermost): 413 (Content-Length and chunked), 400 bad length, 408 slow body, 504 handler timeout. `api/server.py`: uvicorn timeouts (localhost only).
-- `api/main.py`: `create_app(..., limiter=...)`; `tests/conftest.py`: autouse fixture so the default limiter counts nothing in tests.
-- `redis==8.2.0` pinned in serve.txt and lockfile, installed. pip-audit (run in a throwaway venv under the scratchpad, `redis==8.2.0 --no-deps`): "No known vulnerabilities found".
-- Docs: APP-3 row in SECURITY_STANDARD.md names the implementation. Two MAY-SKIP entries added to tests/invariants/ci_expected_skips.txt for the opt-in Redis tests.
-- Not run: the two opt-in Redis integration tests (`LYNX_REDIS_INTEGRATION=1`; no Redis or Docker on this machine). LEAD runs them.
-- Limits are `Limits` defaults (120/min per IP, 60/min per token, 10/min sign-in), not yet config settings. No proxy header is trusted (peer address only).
+## R26c state (reports\R26c-dev.md has details)
+- Done: `data/incremental.py` (watermark `_built_through.json`, changed-symbols file, logged fallback); adjust_prices `--incremental --day --changed-file` (15 tests, mutants killed); delivery `--incremental` (17 tests, 21-row window, 90-day rule, stale-file rule, ratio column agrees to rtol 1e-12, all else bit-exact; mutants killed).
+- Universe: no change planned (year files already skipped when present).
+- NOT done: pledging, circuits, fno blocks; flows and breadth (market level); wiring in scripts/run_data_refresh_daily.py (pass `--incremental --day D --changed-file F`, write F from `ca_symbols(day)`); synthetic timing; final report update; no real-data check (LEAD's).
 
 ## Exact next step
-1. Check RAM (3.5 GB free or more, no python over 500 MB).
-2. On row23/rate-limits: write `LYNX-team\reports\R23-2b-dev.md` (what is above, mutant list M1-M18 plus the declared-length one, the not-run integration tests, the limits and proxy notes), then SendMessage LEAD (`uds:\\.\pipe\LOCAL\cc-msg-37c38f85afe1bc893f94848662772003`) "READY" with the head SHA. If the commit message should not say WIP, make a new commit; do not amend.
-3. After R23-2b is merged: R23-2c on its own branch from main. Owner answered YES (OWNER AA) to py_webauthn ("webauthn", Duo Labs): current stable release, pinned with ALL its dependencies in serve.txt and lockfile, pip-audit clean; paste the pip-audit output and the licences in the report. Scope: tasks/R23-2.md part 2c (AUTH-1/3/4/7) plus the carried R23-1b residuals (stale shredded user key is already fixed in 2a; remaining: `LYNX_ENV=prod` exactness, NULL `retained_until` backfill).
+On row26c/incremental-rebuild: read features/blocks/pledging.py, circuits.py, fno.py (per-symbol blocks, same pattern as delivery.py: LOOKBACK constant, `run_*_incremental`, watermark written by the full run, tests/test_R26c_<block>_incremental.py with synthetic tmp dirs, commit, then mutation proofs from the committed state via a temp driver). Then flows and breadth, then wire the daily script, time on synthetic data, update the report, report READY.
 
-## Things to know
-- Process: commit failing tests first, then code; run mutants and restore after each; explicit-path staging only; never `git add -A`; never stage `tests/_round2_never_written*` or `catboost_info/`; no `--no-verify`; commit only at 3.5 GB free or more. Commit trailer: Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>.
-- Never write under `data/` or `logs/` (data is linked to the main checkout). Real-data runs and the Postgres/Redis integration tests are LEAD's.
-- Bash heredocs mangle backslashes (`\n` became real newlines several times): write scripts with the Write tool, or build escapes with `chr(92)`. Many files here are CRLF: edit scripts must normalise newlines.
-- The pre-commit hook runs the invariant suite (about 90 s to 3 min).
-- A hook blocks shell commands naming the job allowlist file.
-- Scratch dir: C:\Users\chris\AppData\Local\Temp\claude\s\591002994092\scratchpad\ (mutant scripts mut19-21.py, auditvenv\ for pip-audit).
-- A background RAM-wait loop was reaped by the harness for low memory; do not restart it unasked.
+## Queued after R26c (briefs exist, NOT started; owner pause)
+SEC-NAMES (tasks\SEC-NAMES.md; no fetch before owner resumes), P-ENROL, P-CHARTS. Also pending when relevant: TESTER re-check of P-EXPORT; K1 round 2.
+
+## Blockers / open questions
+- P-EXPORT open decision: which run and arm feed the snapshot (default arm a, run 0, all published rows + top 10 per horizon).
+- Pre-existing, not mine: test_R26_tester.py order dependency; test_R26b_ca_scan.py flaky under load.
+- Optional L1 VERIFIER minors not done (compute dtype float16 vs bf16; old scripts/verify_llm_vram.py unsloth name).

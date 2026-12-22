@@ -126,13 +126,29 @@ def month_starts(sessions) -> list[date]:
     return out
 
 
+def _sector_on(spans: pd.DataFrame | None, T: pd.Timestamp) -> dict:
+    """{company: sector} for the spans with start <= T < end (end NaT = open). Empty without spans."""
+    if spans is None or not len(spans):
+        return {}
+    start = pd.to_datetime(spans["start"])
+    end = pd.to_datetime(spans["end"])
+    live = spans[(start <= T) & (end.isna() | (T < end))]
+    return dict(zip(live["company"], live["sector"]))
+
+
 def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, built_at=None, code_commit: str = "unknown",
-                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID, start: date | None = None) -> pd.DataFrame:
+                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID, start: date | None = None,
+                   spans: pd.DataFrame | None = None, excluded: dict | None = None) -> pd.DataFrame:
     """Directed top-k correlation edges, rebuilt on the first session T of each month from trailing data only.
 
     The window is the `window` sessions ending at the session BEFORE T. A symbol needs `min_valid` valid returns in it and
     to be in the point-in-time universe of T's year. Pearson on pairwise-complete returns. Each symbol's k best
     (highest correlation, ties by name) become edges valid [T, next month's first session); the last month stays open.
+
+    PRISM_PREREG A1.2 (frozen): pairs with the SAME KNOWN sector on T are excluded BEFORE the top k is taken. `spans` is the
+    output of sector_spans (valid [start, end) in the same 19:00 usable_from terms as same_sector); a symbol with no known sector
+    on T (no span, or no spans at all) never matches anything, so nothing of its is excluded. `excluded`, if given, is filled
+    with {T: number of ordered same-sector pairs dropped}.
     """
     sessions = list(sessions)
     returns = returns.reindex(sessions)                           # align BY DATE: a frame missing a session must not shift the window onto day T
@@ -152,7 +168,9 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
         w = win[cols]
         corr = w.corr(method="pearson", min_periods=2)           # pairwise-complete
         vt = pd.Timestamp(starts[n + 1]) if n + 1 < len(starts) else pd.NaT
+        sec = _sector_on(spans, pd.Timestamp(T))
         names = np.array(cols)
+        dropped = 0
         mat = corr.to_numpy(copy=True)
         np.fill_diagonal(mat, np.nan)
         for r, src in enumerate(cols):
@@ -160,9 +178,18 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
             idx = np.nonzero(~np.isnan(row))[0]
             if not len(idx):
                 continue
+            s_src = sec.get(src)
+            if s_src is not None:                                  # unknown sector matches nothing
+                keep = [j for j in idx if sec.get(names[j]) != s_src]
+                dropped += len(idx) - len(keep)
+                idx = np.array(keep, dtype=int)
+                if not len(idx):
+                    continue
             order = sorted(idx, key=lambda j: (-row[j], names[j]))[:k]
             for j in order:
                 parts.append((src, names[j], "corr_knn", pd.Timestamp(T), vt, float(row[j]), "prices", built_at, code_commit))
+        if excluded is not None:
+            excluded[T] = dropped
     if not parts:
         return _empty()
     return pd.DataFrame(parts, columns=EDGE_COLUMNS)
@@ -206,8 +233,9 @@ def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd
 # ---- storage ----------------------------------------------------------------------------------------------
 def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Path:
     """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file."""
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) or ".." in version:
-        raise ValueError(f"version {version!r} must be a plain name (letters, digits, _ . -)")
+    for label, name in (("edge_type", edge_type), ("version", version)):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or ".." in name:
+            raise ValueError(f"{label} {name!r} must be a plain name (letters, digits, _ . -)")
     out_dir = Path(kg_dir) / "edges"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{edge_type}__{version}.parquet"

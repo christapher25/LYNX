@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import FNO_BAN_DIR, LOG_DIR, MANIFEST_DIR
 from data.ingest_common import run_ingestion
+from data.ist_clock import today_ist
 
 FIRST_AVAILABLE = date(2008, 1, 1)       # probed: 2007-12-31 -> 404, 2008-01-01 -> 200
 
@@ -154,7 +155,7 @@ def main() -> None:
                          "default is weekdays only")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today()
+    end = date.fromisoformat(args.end) if args.end else today_ist()
     if args.days:
         start = end - timedelta(days=args.days)
     elif args.start:

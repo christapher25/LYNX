@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import PROJECT_ROOT
 from data.ingest_common import run_ingestion
+from data.ist_clock import today_ist
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "indices"
 MANIFEST_PATH = PROJECT_ROOT / "data" / "raw" / "_manifests" / "indices.jsonl"
@@ -197,7 +198,7 @@ def main() -> None:
     ap.add_argument("--weekends", action="store_true", help="request Saturdays and Sundays only (special sessions)")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today()
+    end = date.fromisoformat(args.end) if args.end else today_ist()
     if args.days:
         start = end - timedelta(days=args.days)
     elif args.start:
