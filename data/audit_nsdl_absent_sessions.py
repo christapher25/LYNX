@@ -39,6 +39,7 @@ from config import NSDL_FPI_DIR
 from data.trading_calendar import trading_sessions
 from data.ingest_nsdl_fpi import FIRST_DAILY, HEADERS, fetch_month_html, page_dates    # page_dates is re-exported for callers/tests
 from data.publication import IST
+from data.ist_clock import today_ist
 
 ABSENT = "absent_on_nsdl_page"
 LOST = "on_page_but_missing_from_data"
@@ -60,7 +61,7 @@ def _page_for(session: requests.Session, month_start: date, today: date) -> str:
 def run(delay: float = 0.6) -> pd.DataFrame:
     from features.blocks.flows import load_fpi_daily
 
-    today = date.today()
+    today = today_ist()
     sessions = [pd.Timestamp(s).date() for s in trading_sessions()]
     have = {d.date() for d in pd.to_datetime(load_fpi_daily().dropna(subset=["net_cr"])["date"])}
     last_reported = max(have)
