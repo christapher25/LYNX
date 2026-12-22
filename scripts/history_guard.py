@@ -595,7 +595,17 @@ def _remove_expected(path: Path, cutoff: pd.Timestamp, entries: list[dict], repo
     ex = pd.to_datetime(frame["ex_date"])
     factor = pd.to_numeric(frame["adjustment_factor"], errors="coerce").round(12)
     ok = True
-    for e in entries:
+    # a row dated after the cutoff is not among the history rows: it must exist in the file, and there is nothing to remove
+    later = [e for e in entries if e["ex_date"] > cutoff]
+    if later:
+        whole = pd.read_parquet(path)
+        w_ex = pd.to_datetime(whole["ex_date"]).dt.normalize()
+        w_factor = pd.to_numeric(whole["adjustment_factor"], errors="coerce").round(12)
+        for e in later:
+            if e["adjustment_factor"] is None or int(((w_ex == e["ex_date"]) & (w_factor == e["adjustment_factor"]) & (whole["action_type"] == e["action_type"])).sum()) != 1:
+                report.failures.append(f"corporate_actions:{e['symbol']}: expected action not present: {_describe(e)}")
+                ok = False
+    for e in (e for e in entries if e["ex_date"] <= cutoff):
         same_factor = factor.isna() if e["adjustment_factor"] is None else factor == e["adjustment_factor"]
         match = (ex == e["ex_date"]) & (frame["action_type"] == e["action_type"]) & same_factor
         if int(match.sum()) == 0:

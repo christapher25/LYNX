@@ -54,6 +54,8 @@ def load_approved(path) -> list[dict]:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise ApprovedListError(f"cannot read approved list: {e}") from e
+    if isinstance(data, dict) and data.get("kind") == "ca-combined":
+        raise ApprovedListError("this is a ca-combined file: apply it with scripts.ca_correction only")
     if not isinstance(data, dict) or not isinstance(data.get("actions"), list):
         raise ApprovedListError("approved list must be an object with an 'actions' list")
     cutoff = _parse_date(data.get("history_cutoff"), "history_cutoff")
