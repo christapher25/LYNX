@@ -64,7 +64,6 @@ def test_the_cap_never_brings_back_an_edge_outside_its_interval():
     assert len(E.as_of(e, date(2024, 2, 1), traded={"A", "B"})) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="K2c TESTER F1: a tz-aware or clock-timed close index matches no day, silently, so every edge is dropped")
 @pytest.mark.parametrize("index", [pd.DatetimeIndex(["2024-01-02"]).tz_localize("Asia/Kolkata"), pd.DatetimeIndex(["2024-01-02 15:30"])])
 def test_a_close_index_that_cannot_be_matched_is_not_silently_read_as_nobody_traded(index):
     close = pd.DataFrame({"A": [1.0]}, index=index)

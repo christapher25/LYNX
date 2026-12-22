@@ -125,3 +125,21 @@ def test_the_cli_fills_the_isins_from_the_entity_table_and_reports_the_blank_cel
     assert "2 ISIN cell(s) blank" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         cli.main(["--types", "same_sector", "--out-dir", str(out)])                  # no entity table: refused, never blank by default
+
+
+# ---- follow-up: an index that could never match a day is refused, not read as "nothing traded" -----------------
+@pytest.mark.parametrize("index", [
+    pd.DatetimeIndex(["2024-03-28", "2024-03-29"]).tz_localize("Asia/Kolkata"),
+    pd.DatetimeIndex(["2024-03-28 15:30", "2024-03-29 15:30"]),
+    pd.DatetimeIndex(["2024-03-28", "2024-03-29 00:00:01"]),
+])
+def test_a_timezone_aware_or_clock_timed_close_index_is_refused(index):
+    close = pd.DataFrame(100.0, index=index, columns=["A"])
+    with pytest.raises(ValueError, match="plain dates"):
+        E.traded_on(close, date(2024, 3, 29))
+
+
+def test_plain_dates_of_either_kind_still_work_and_a_missing_day_is_empty():
+    for index in (pd.DatetimeIndex(["2024-03-29"]), pd.Index([date(2024, 3, 29)])):
+        close = pd.DataFrame(100.0, index=index, columns=["A"])
+        assert E.traded_on(close, date(2024, 3, 29)) == {"A"} and E.traded_on(close, date(2024, 3, 30)) == set()
