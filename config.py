@@ -27,6 +27,7 @@ FNO_BHAVCOPY_DIR = RAW_DATA_DIR / "fno_bhavcopy"
 FNO_BAN_DIR = RAW_DATA_DIR / "fno_ban"
 NSDL_FPI_DIR = RAW_DATA_DIR / "nsdl_fpi"
 SEC_LIST_DIR = RAW_DATA_DIR / "sec_list"             # daily security list: the price band per security per date
+SEC_NAMES_DIR = RAW_DATA_DIR / "sec_names"           # SEC-NAMES: the company name the same list carried on each date
 PRICE_BAND_HITS_DIR = RAW_DATA_DIR / "price_band_hits"   # PR-zip bh file: securities that hit their band that day
 SHP_DIR = RAW_DATA_DIR / "shp"                       # per-symbol shareholding-pattern filings with promoter encumbrance
 FII_DII_DIR = RAW_DATA_DIR / "fii_dii"

@@ -247,3 +247,60 @@ def test_in_the_window_it_refuses_to_start_even_with_nothing_to_fetch_and_writes
     (tmp_path / "sec_list").mkdir()
     assert ing.run(out_dir=tmp_path / "new", sec_list_dir=tmp_path / "sec_list", session=None) == 3
     assert not (tmp_path / "new").exists()
+
+
+def test_a_trading_day_without_a_sec_list_file_is_a_gap_not_a_bridge(tmp_path):
+    for name in ("names", "sec_list", "bhavcopy"):
+        (tmp_path / name).mkdir()
+    days = [date(2020, 4, 15), date(2020, 4, 16), date(2020, 4, 17)]                 # 16 April traded, but no list was stored
+    for d in days:
+        (tmp_path / "bhavcopy" / f"{d}.parquet").touch()
+    for d in (days[0], days[2]):
+        (tmp_path / "sec_list" / f"{d}.parquet").touch()
+        pd.DataFrame({"SYMBOL": ["X"], "SERIES": ["EQ"], "SECURITY_NAME": ["X Ltd"], "TRADE_DATE": [pd.Timestamp(d)]}).to_parquet(
+            tmp_path / "names" / f"{d}.parquet")
+    names = sn.load_names_pit(tmp_path / "names", tmp_path / "sec_list", calendar_dirs=[tmp_path / "bhavcopy"])
+    assert len(names) == 2 and sn.name_at(names, "X", days[1]) is None and sn.name_at(names, "X", days[2]) == "X Ltd"
+    assert sn.renames(names) == []
+
+
+def test_symbol_and_isin_links_report_each_rename_once():
+    days = [date(2024, 1, d) for d in (1, 2, 3, 4, 5)]
+    rows = pd.DataFrame([{"SYMBOL": s, "SERIES": "EQ", "SECURITY_NAME": n, "TRADE_DATE": d}
+                         for d, s, n in zip(days, ["X", "X", "X", "Y", "Y"], ["A Ltd", "A Ltd", "B Ltd", "C Ltd", "C Ltd"])])
+    names = sn.build_names_pit(rows, days)
+    entities = pd.DataFrame({"entity_id": ["NSE:INE1", "NSE:INE2", "NSE:INE2"], "symbol": ["X", "X", "Y"],     # ISIN changes on 2 January,
+                             "valid_from": pd.to_datetime([days[0], days[1], days[3]]),                        # inside the first name's span
+                             "valid_to": pd.to_datetime([days[1], days[3], None])})
+    assert [r[:3] for r in sn.renames(names, entities)] == [("X", "A Ltd", "B Ltd"), ("X -> Y", "B Ltd", "C Ltd")]
+
+
+def test_content_failures_do_not_stop_the_run_and_failed_dates_go_last(world):
+    days = tuple(D + timedelta(days=i) for i in range(8))
+    blank = lambda url: Resp(text=csv_text("ZOMATO,EQ,,5,-", *ROWS[1:]))
+    bad = {ing.build_url(d) for d in days[:6]}
+    rc, session, _ = run(world, lambda url: blank(url) if url in bad else Resp(text=csv_text(*ROWS)), days=days)
+    assert rc == 1 and len(session.urls) == 8 and (world[1] / f"{days[7]}.parquet").exists()
+    later = D + timedelta(days=8)
+    rc, session, _ = run(world, lambda url: blank(url) if url in bad else Resp(text=csv_text(*ROWS)), days=(*days, later))
+    assert rc == 1 and session.urls[0] == ing.build_url(later) and len(session.urls) == 7
+
+
+def test_the_exit_code_stays_1_while_an_earlier_date_is_still_failed(world):
+    days = (D, D + timedelta(days=1))
+    run(world, lambda url: Resp(status=404) if url == ing.build_url(D) else Resp(text=csv_text(*ROWS)), days=days)
+    stored(world[0], D + timedelta(days=2))
+    clock = Clock()
+    assert ing.run(out_dir=world[1], sec_list_dir=world[0], start=days[1], session=Session(clock, lambda url: Resp(text=csv_text(*ROWS))),
+                   clock=clock.monotonic, sleep=clock.sleep) == 1
+
+
+@pytest.mark.parametrize("body", ["<html><body>Access Denied</body></html>", "\ufeff  \r\n<!DOCTYPE html>\n", "Please try again later\n", ""])
+def test_five_replies_that_are_not_a_security_list_stop_the_run(world, body):
+    rc, session, _ = run(world, lambda url: Resp(text=body), days=tuple(D + timedelta(days=i) for i in range(9)))
+    assert rc == 1 and len(session.urls) == 5 and not list(world[1].glob("*.parquet"))
+
+
+def test_five_lists_with_a_blank_name_do_not_stop_the_run(world):
+    rc, session, _ = run(world, lambda url: Resp(text=csv_text("ZOMATO,EQ,,5,-", *ROWS[1:])), days=tuple(D + timedelta(days=i) for i in range(9)))
+    assert rc == 1 and len(session.urls) == 9

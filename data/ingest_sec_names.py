@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import json
 import sys
 import time
 from datetime import date, datetime, timedelta
@@ -35,17 +36,16 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import LOG_DIR, RAW_DATA_DIR, SEC_LIST_DIR
+from config import LOG_DIR, SEC_LIST_DIR, SEC_NAMES_DIR
 from data.ingest_common import DEFAULT_HEADERS, DayRecord, Manifest, write_parquet_atomic
-from data.ingest_sec_list import build_url, parse_sec_list
+from data.ingest_sec_list import EXPECTED_HEADER, EXTENDED_HEADER, build_url, parse_sec_list
 from data.ist_clock import now_ist
 
-SEC_NAMES_DIR = RAW_DATA_DIR / "sec_names"
 HOST = "nsearchives.nseindia.com"
 MIN_INTERVAL_S = 3.0                          # owner: at least 3 s between requests
 QUIET_FROM, QUIET_UNTIL = clock_time(20, 30), clock_time(23, 0)      # IST
 ATTEMPTS = 3
-MAX_CONSECUTIVE_FAILURES = 5                  # a block or an outage must not be hammered through 1,700 dates
+MAX_CONSECUTIVE_FAILURES = 5                  # transport, HTTP and host failures: a block or an outage must not be hammered through 1,700 dates
 OUTPUT_COLS = ["SYMBOL", "SERIES", "SECURITY_NAME", "TRADE_DATE", "LAST_MODIFIED_UTC"]
 EXIT_OK, EXIT_FAILED, EXIT_WINDOW = 0, 1, 3
 
@@ -60,6 +60,17 @@ class QuietWindow(Exception):
 
 class Transient(Exception):
     """A connection problem or a 5xx/429: worth another paced attempt."""
+
+
+class HttpFailed(Exception):
+    """Any other status than 200."""
+
+
+class NotAList(Exception):
+    """A 200 reply that is not a security list at all (a block or error page)."""
+
+
+HOST_FAILURES = (Transient, HttpFailed, HostRefused, NotAList)     # only these count toward the stop; a bad list says nothing about the host
 
 
 def in_quiet_window(now: datetime) -> bool:
@@ -99,7 +110,7 @@ def _get(session, url: str, pacer: Pacer):
     if resp.status_code == 429 or resp.status_code >= 500:
         raise Transient(f"HTTP {resp.status_code}")
     if resp.status_code != 200:
-        raise ValueError(f"HTTP {resp.status_code}")           # the date is in sec_list, so a 404 is a failure, not a holiday
+        raise HttpFailed(f"HTTP {resp.status_code}")           # the date is in sec_list, so a 404 is a failure, not a holiday
     return resp
 
 
@@ -109,6 +120,10 @@ def parse_names(content: bytes, trade_date: date, last_modified: str | None) -> 
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = content.decode("cp1252")
+    body = text.lstrip("\ufeff \t\r\n")
+    header = [cell.strip() for cell in next(csv.reader(io.StringIO(body)), [])]
+    if body.startswith("<") or header not in (EXPECTED_HEADER, EXTENDED_HEADER):
+        raise NotAList(f"not a security list: starts {body[:60]!r}")
     checked = parse_sec_list(text, trade_date, last_modified)
     names: dict[tuple[str, str], str] = {}
     for row in [r for r in csv.reader(io.StringIO(text.lstrip("﻿"))) if r][1:]:
@@ -139,6 +154,21 @@ def session_dates(sec_list_dir: Path, start: date | None = None, end: date | Non
     return [d for d in days if (start is None or d >= start) and (end is None or d <= end)]
 
 
+def failed_dates(manifest_path: Path) -> set[date]:
+    """Every date the manifest ever recorded as failed; a line cut short by a crash is skipped."""
+    found: set[date] = set()
+    if not manifest_path.exists():
+        return found
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        try:
+            record = json.loads(line)
+            if record["status"] == "failed":
+                found.add(date.fromisoformat(record["trade_date"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
 def run(*, out_dir: Path = SEC_NAMES_DIR, sec_list_dir: Path = SEC_LIST_DIR, start: date | None = None, end: date | None = None,
         session=None, clock=time.monotonic, sleep=time.sleep) -> int:
     if in_quiet_window(now_ist()):
@@ -153,6 +183,8 @@ def run(*, out_dir: Path = SEC_NAMES_DIR, sec_list_dir: Path = SEC_LIST_DIR, sta
     pacer = Pacer(clock, sleep)
     dates = session_dates(sec_list_dir, start, end)
     todo = [d for d in dates if not (out_dir / f"{d.isoformat()}.parquet").exists()]
+    before = failed_dates(manifest.path)
+    todo.sort(key=lambda d: (d in before, d))     # what failed before goes last, so it cannot hold up the rest
     logger.info("sec_names: {} sessions, {} already stored, {} to fetch", len(dates), len(dates) - len(todo), len(todo))
     ok = failed = in_a_row = 0
     for day in todo:
@@ -167,20 +199,21 @@ def run(*, out_dir: Path = SEC_NAMES_DIR, sec_list_dir: Path = SEC_LIST_DIR, sta
             return EXIT_WINDOW
         except Exception as exc:                     # noqa: BLE001 - one bad date is recorded and the run goes on
             failed += 1
-            in_a_row += 1
+            in_a_row = in_a_row + 1 if isinstance(exc, HOST_FAILURES) else 0
             manifest.add(DayRecord(day.isoformat(), "failed", error=str(exc)[:300]))
             manifest.flush()
             logger.error("{}: FAILED: {}", day, exc)
             if in_a_row >= MAX_CONSECUTIVE_FAILURES:
-                logger.error("{} failures in a row: stopping", in_a_row)
+                logger.error("{} transport or HTTP failures in a row: stopping", in_a_row)
                 break
             continue
         write_parquet_atomic(frame, out_dir / f"{day.isoformat()}.parquet")
         manifest.add(DayRecord(day.isoformat(), "ok", rows=len(frame), bytes_downloaded=len(resp.content)))
         manifest.flush()
         ok, in_a_row = ok + 1, 0
-    logger.info("sec_names: ok={} failed={}", ok, failed)
-    return EXIT_FAILED if failed else EXIT_OK
+    still = sorted(d for d in failed_dates(manifest.path) if not (out_dir / f"{d.isoformat()}.parquet").exists())
+    logger.info("sec_names: ok={} failed={}, {} date(s) still failed {}", ok, failed, len(still), [d.isoformat() for d in still[:10]])
+    return EXIT_FAILED if still else EXIT_OK
 
 
 def main(argv=None) -> int:

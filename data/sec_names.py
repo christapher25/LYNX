@@ -4,7 +4,8 @@ data/sec_names.py
 SEC-NAMES: point-in-time company names, built from data/raw/sec_names (data/ingest_sec_names.py). Pure compute, plus a loader and a report.
 
 names_pit: one row per (SYMBOL, SECURITY_NAME, valid_from, valid_to), both ends inclusive, over CONSECUTIVE sessions. A rename closes one
-span and opens the next. A session on which the symbol is absent, or for which no file was stored, is a gap: it is never bridged.
+span and opens the next. A session on which the symbol is absent, or for which no file was stored, is a gap: it is never bridged. Sessions are the
+trading calendar plus sec_list's own dates, so a day that traded without a stored list is a gap too.
 name_at returns None wherever there is no observed name. It never falls back to today's name.
 
 There is no source before 2019-12-30, so every earlier date is None. Survivorship caveat: names before that date are unknown, including
@@ -23,9 +24,10 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import KG_DIR, SEC_LIST_DIR, UNIVERSE_DIR
+from config import KG_DIR, SEC_LIST_DIR, SEC_NAMES_DIR, UNIVERSE_DIR
 from data.ingest_sec_list import FIRST_AVAILABLE
-from data.ingest_sec_names import SEC_NAMES_DIR, session_dates
+from data.ingest_sec_names import session_dates
+from data.trading_calendar import DEFAULT_SESSION_DIRS, trading_sessions
 from kg.entities import entity_at
 
 COLUMNS = ["SYMBOL", "SECURITY_NAME", "valid_from", "valid_to"]
@@ -65,15 +67,23 @@ def name_at(names_pit: pd.DataFrame, symbol: str, day) -> str | None:
 
 def renames(names_pit: pd.DataFrame, entities: pd.DataFrame | None = None) -> list[tuple[str, str, str, pd.Timestamp]]:
     """(symbol, old name, new name, first session of the new name), oldest first. A gap with the same name on both sides is no rename.
-    A company that changed its TICKER with its name (ZOMATO -> ETERNAL) is linked only through `entities`, K1's ISIN-keyed table; the
-    symbol is then shown as "OLD -> NEW". Without the table each symbol stands alone."""
-    ids = [(entity_at(entities, r.SYMBOL, r.valid_from) if entities is not None else None) or r.SYMBOL for r in names_pit.itertuples()]
-    ordered = names_pit.assign(_key=ids).sort_values(["_key", "valid_from"])
-    by_key = ordered.groupby("_key")
-    old_name, old_symbol = by_key["SECURITY_NAME"].shift(), by_key["SYMBOL"].shift()
-    changed = ordered[old_name.notna() & (old_name != ordered["SECURITY_NAME"])]
-    found = [(r.SYMBOL if old_symbol[r.Index] == r.SYMBOL else f"{old_symbol[r.Index]} -> {r.SYMBOL}", old_name[r.Index], r.SECURITY_NAME,
-              r.valid_from) for r in changed.itertuples()]
+    A span follows the latest earlier span with the same symbol OR the same entity, so each rename is reported once. A company that changed
+    its TICKER with its name (ZOMATO -> ETERNAL) is linked only through `entities`, K1's ISIN-keyed table, and shown as "OLD -> NEW";
+    the symbol link keeps a rename that came with a new ISIN."""
+    def entity(symbol, day):
+        return None if entities is None else entity_at(entities, symbol, day)
+
+    by_symbol, by_entity, found = {}, {}, []
+    for span in names_pit.sort_values(["valid_from", "SYMBOL"]).itertuples(index=False):
+        earlier = [p for p in (by_symbol.get(span.SYMBOL), by_entity.get(entity(span.SYMBOL, span.valid_from))) if p is not None]
+        prev = max(earlier, key=lambda p: p.valid_from, default=None)
+        if prev is not None and prev.SECURITY_NAME != span.SECURITY_NAME:
+            symbol = span.SYMBOL if prev.SYMBOL == span.SYMBOL else f"{prev.SYMBOL} -> {span.SYMBOL}"
+            found.append((symbol, prev.SECURITY_NAME, span.SECURITY_NAME, span.valid_from))
+        by_symbol[span.SYMBOL] = span
+        for day in (span.valid_from, span.valid_to):              # the ISIN may change inside a span
+            if (key := entity(span.SYMBOL, day)) is not None:
+                by_entity[key] = span
     return sorted(found, key=lambda x: (x[3], x[0]))
 
 
@@ -88,12 +98,14 @@ def coverage(names_pit: pd.DataFrame, universe: Mapping[int, Collection[str]]) -
     return out
 
 
-def load_names_pit(names_dir: Path = SEC_NAMES_DIR, sec_list_dir: Path = SEC_LIST_DIR) -> pd.DataFrame:
+def load_names_pit(names_dir: Path = SEC_NAMES_DIR, sec_list_dir: Path = SEC_LIST_DIR,
+                   calendar_dirs: Sequence[Path] = DEFAULT_SESSION_DIRS) -> pd.DataFrame:
     files = sorted(Path(names_dir).glob("????-??-??.parquet"))
     if not files:
         raise FileNotFoundError(f"no name files in {names_dir}; run data.ingest_sec_names first")
     rows = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
-    return build_names_pit(rows, session_dates(sec_list_dir))
+    traded = [d for d in trading_sessions(calendar_dirs) if d >= FIRST_AVAILABLE]
+    return build_names_pit(rows, sorted({*traded, *session_dates(sec_list_dir)}))
 
 
 if __name__ == "__main__":
