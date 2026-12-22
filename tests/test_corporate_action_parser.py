@@ -244,3 +244,25 @@ def test_a_combined_subject_keeps_both_halves_and_its_type():
     assert p.action_type == ActionType.BONUS and (p.ratio_new, p.ratio_old, p.face_value_from, p.face_value_to) == (4, 1, 10, 5)
     split = parse_subject("Agm/Div-Rs.2 Per Share/Fv Rs10tors5")
     assert split.action_type == ActionType.SPLIT and split.dividend_amount == 2.0
+
+
+# ---- CA-COMBINED review: a dividend the old parser read stays; consolidations are read
+@pytest.mark.parametrize("subject, amount, percent", [
+    ("Fv Spl-Rs10to2/Div-Rs2.50", 2.5, None), ("Spl Rs10 To Rs2 /Div-125%", 2.5, 125.0), ("Agm/Div-Rs.2/Fv Rs10tors5", 2.0, None),
+    ("Div-Rs.5.50 Pr Sh/Bon 5:1purpose Revised", 5.5, None),
+])
+def test_a_dividend_beside_a_short_form_is_still_read(subject, amount, percent):
+    p = parse_subject(subject, "10" if percent is None else "2")
+    assert p.dividend_amount == amount and p.dividend_percent == percent and adjustment_factor(p) is not None
+
+
+@pytest.mark.parametrize("subject, factor", [
+    ("Consolidation Of Equity Shares From Re 1 Per Share To Rs 10 Per Share", 10.0),
+    ("Consolidation Of Equity Shares From Re 1/- Each To Rs.10/- Each", 10.0),
+    ("Capital Reduction Rs 10 To Rs 3.30 / Consolidation Rs 3.30 To Rs.10", None),
+    ("Capital Reduction And Consolidation", None), ("Consolidation Of Equity Shares", None),
+    ("Bonus 1:1/Consolidation Of Equity Shares", None),
+])
+def test_a_consolidation_is_read_unless_capital_is_reduced_with_it(subject, factor):
+    got = adjustment_factor(parse_subject(subject))
+    assert got is None if factor is None else got == pytest.approx(factor)

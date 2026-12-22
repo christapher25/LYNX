@@ -27,7 +27,6 @@ def _doc(tmp_path, names=("AAA",)):
 
 
 @pytest.mark.parametrize("value", [None, "", "  NOT APPROVED", "not approved yet", False])
-@pytest.mark.xfail(strict=True, reason="TESTER F1: any approved_by not starting with exactly 'NOT APPROVED' counts as approval, also null and empty")
 def test_a_missing_or_empty_approval_writes_nothing(tmp_path, value):
     act, doc = _doc(tmp_path)
     doc["approved_by"] = value
@@ -56,7 +55,6 @@ def test_a_row_that_no_longer_holds_the_old_value_is_left_alone_and_a_second_run
     assert pd.read_parquet(tmp_path / "bk" / "AAA.parquet")["adjustment_factor"].tolist() == [0.5]     # the original stays the original
 
 
-@pytest.mark.xfail(strict=True, reason="TESTER F2: a backup cut off by a crash is kept on the rerun and the file is then changed: original lost")
 def test_a_crash_during_the_backup_never_loses_the_original(tmp_path, monkeypatch):
     act, doc = _doc(tmp_path)
     _approve(doc)

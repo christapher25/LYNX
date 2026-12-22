@@ -110,6 +110,43 @@ def _usable(values: tuple[float, float] | None) -> bool:
     return values is not None and values[0] > 0 and values[1] > 0 and values[0] != values[1]
 
 
+def _parse_dividend(subject: str, text: str, face_val_at_record: str | None) -> ParsedAction:
+    m = _DIVIDEND_RUPEE.search(text)
+    if not m:
+        m = _DIVIDEND_RUPEE_LOOSE.search(text)
+    if m:
+        return ParsedAction(
+            ActionType.DIVIDEND, subject,
+            dividend_amount=float(m.group(1)), parse_confidence="high",
+        )
+
+    m_pct = _DIVIDEND_PERCENT.search(text)
+    if m_pct:
+        pct = float(m_pct.group(1))
+        amount = None
+        if face_val_at_record:
+            try:
+                amount = round(float(face_val_at_record) * pct / 100, 4)
+            except ValueError:
+                pass
+        return ParsedAction(
+            ActionType.DIVIDEND, subject,
+            dividend_percent=pct, dividend_amount=amount,
+            parse_confidence="high" if amount is not None else "low",
+        )
+
+    return ParsedAction(ActionType.DIVIDEND, subject, parse_confidence="low")
+
+
+def _kept_dividend(subject: str, text: str, lower: str, face_val_at_record: str | None) -> tuple[float | None, float | None]:
+    """(amount, percent) for a notice that is now read as a split or bonus but used to be read as a dividend; (None, None) otherwise."""
+    earlier = ("bonus", "split", "sub-division", "subdivision", "rights", "buyback", "buy back", "demerger", "scheme of", "arrangement")
+    if "div" not in lower or any(w in lower for w in earlier):
+        return None, None
+    d = _parse_dividend(subject, text, face_val_at_record)
+    return d.dividend_amount, d.dividend_percent
+
+
 def parse_subject(subject: str, face_val_at_record: str | None = None) -> ParsedAction:
     text = subject.strip()
     lower = text.lower()
@@ -118,34 +155,37 @@ def parse_subject(subject: str, face_val_at_record: str | None = None) -> Parsed
         return ParsedAction(ActionType.NO_ACTION, subject, parse_confidence="high")
 
     change = _CHANGE_NAMED.search(text) is not None
+    reduction = "capital reduction" in lower          # with it on the same day, the net share count is not in the text
+    consolidation = "consolidat" in lower
 
     if "bonus" in lower or _BON.search(text):
         m = _BONUS_RATIO.search(text) or _BON_RATIO.search(text)
         if m is None:
             return ParsedAction(ActionType.BONUS, subject, parse_confidence="low")
-        usable = _NON_EQUITY_BONUS.search(text) is None
+        usable = _NON_EQUITY_BONUS.search(text) is None and not reduction
+        change = change or consolidation
         values = _face_values(text) if change else None
         # a face-value change named beside the bonus must be readable too: a factor is both halves or nothing
         if (change and not _usable(values)) or (not change and _BARE_SPL.search(text)):
             usable = False
+        amount, percent = _kept_dividend(subject, text, lower, face_val_at_record)
         return ParsedAction(
-            ActionType.BONUS, subject,
+            ActionType.BONUS, subject, dividend_amount=amount, dividend_percent=percent,
             ratio_new=float(m.group(1)), ratio_old=float(m.group(2)),
             face_value_from=values[0] if values else None, face_value_to=values[1] if values else None,
             parse_confidence="high" if usable else "low",
         )
 
-    if change:
+    # a consolidation is read only when its two face values are: without them the notice stays what it was
+    if change or (consolidation and not reduction and _usable(_face_values(text))):
         values = _face_values(text)
-        # "Sub-Division" contains "div": only the short forms, which used to parse as dividends, keep the amount
-        plain = "split" in lower or "sub-division" in lower or "subdivision" in lower
-        dividend = _DIVIDEND_RUPEE.search(text) if "div" in lower and not plain else None
+        amount, percent = _kept_dividend(subject, text, lower, face_val_at_record)
         return ParsedAction(
             ActionType.SPLIT, subject,
             face_value_from=values[0] if values else None, face_value_to=values[1] if values else None,
-            dividend_amount=float(dividend.group(1)) if dividend else None,
+            dividend_amount=amount, dividend_percent=percent,
             # high only for two positive, different face values; anything else is never guessed into a factor
-            parse_confidence="high" if _usable(values) else "low",
+            parse_confidence="high" if _usable(values) and not reduction else "low",
         )
 
     if "rights" in lower:
@@ -167,31 +207,7 @@ def parse_subject(subject: str, face_val_at_record: str | None = None) -> Parsed
         return ParsedAction(ActionType.UNKNOWN, subject, parse_confidence="failed")
 
     if "div" in lower:  # catches div, dividend, divided (typo variant seen in real data)
-        m = _DIVIDEND_RUPEE.search(text)
-        if not m:
-            m = _DIVIDEND_RUPEE_LOOSE.search(text)
-        if m:
-            return ParsedAction(
-                ActionType.DIVIDEND, subject,
-                dividend_amount=float(m.group(1)), parse_confidence="high",
-            )
-
-        m_pct = _DIVIDEND_PERCENT.search(text)
-        if m_pct:
-            pct = float(m_pct.group(1))
-            amount = None
-            if face_val_at_record:
-                try:
-                    amount = round(float(face_val_at_record) * pct / 100, 4)
-                except ValueError:
-                    pass
-            return ParsedAction(
-                ActionType.DIVIDEND, subject,
-                dividend_percent=pct, dividend_amount=amount,
-                parse_confidence="high" if amount is not None else "low",
-            )
-
-        return ParsedAction(ActionType.DIVIDEND, subject, parse_confidence="low")
+        return _parse_dividend(subject, text, face_val_at_record)
 
     return ParsedAction(ActionType.UNKNOWN, subject, parse_confidence="failed")
 

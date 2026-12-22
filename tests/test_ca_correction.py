@@ -8,6 +8,7 @@ from scripts import ca_correction as K
 from scripts.history_guard import Report, _remove_expected
 from scripts.propose_corp_action_reparse import PARSED_FIELDS, default_reparse
 
+OK = "OWNER APPROVED 2026-12-23 all lines"
 COMBINED = "Bonus 1:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share"
 
 
@@ -67,7 +68,7 @@ def test_apply_keeps_the_originals_adds_the_missing_row_and_a_rerun_changes_noth
 
     with pytest.raises(K.Refused, match="approval"):
         K.apply(doc, actions, tmp_path / "backup", dry_run=False)
-    doc["approved_by"] = "owner, test"
+    K.approve(doc, OK)
     first = K.apply(doc, actions, tmp_path / "backup", dry_run=False)
     assert first["failed"] == 0 and first["changed"] == 1 and first["added"] == 1
     assert _factors(actions, "HALF") == [pytest.approx(0.1)] and 10.0 in _factors(actions, "CONS")
@@ -94,7 +95,7 @@ def test_the_added_row_quotes_the_announcement_only_and_an_unapproved_file_is_re
 def test_apply_leaves_a_file_alone_when_its_old_value_is_not_what_was_listed(tmp_path):
     _store(tmp_path, "HALF", [("2016-09-08", COMBINED, 0.5)])
     doc = K.build([("D-11 #1", "HALF", "2016-09-08", 0.1)], tmp_path, rows_before=lambda s, d: 5, manual={}, additions=[])
-    doc["approved_by"] = "owner, test"
+    K.approve(doc, OK)
     _store(tmp_path, "HALF", [("2016-09-08", COMBINED, 0.25)])
     got = K.apply(doc, tmp_path, tmp_path / "backup", dry_run=False)
     assert got["failed"] == 1 and _factors(tmp_path, "HALF") == [0.25]
@@ -109,3 +110,86 @@ def test_the_guard_accepts_an_expected_row_dated_after_its_cutoff_only_if_the_fi
     missing = dict(entry, adjustment_factor=5.0)
     assert _remove_expected(tmp_path / "CONS.parquet", pd.Timestamp("2026-09-29"), [missing], report) is None
     assert "expected action not present" in report.failures[0]
+
+
+def test_a_backup_is_checked_by_hash_listed_and_never_replaced(tmp_path, monkeypatch):
+    actions, backup = tmp_path / "actions", tmp_path / "backup"
+    actions.mkdir()
+    _store(actions, "HALF", [("2016-09-08", COMBINED, 0.5)])
+    doc = K.build([("D-11 #1", "HALF", "2016-09-08", 0.1)], actions, rows_before=lambda s, d: 5, manual={}, additions=[])
+    K.approve(doc, OK)
+    original = (actions / "HALF.parquet").read_bytes()
+
+    def cut_off(src, dst):                                      # the copy dies half way
+        from pathlib import Path
+        Path(dst).write_bytes(Path(src).read_bytes()[:20])
+    monkeypatch.setattr(K.shutil, "copy2", cut_off)
+    got = K.apply(doc, actions, backup, dry_run=False)
+    assert got["failed"] == 1 and (actions / "HALF.parquet").read_bytes() == original and not (backup / "HALF.parquet").exists()
+    monkeypatch.undo()
+
+    assert K.apply(doc, actions, backup, dry_run=False)["failed"] == 0
+    assert (backup / "HALF.parquet").read_bytes() == original
+    assert (backup / "originals.sha256").read_text().split() == [K.R._sha256(backup / "HALF.parquet"), "HALF.parquet"]
+
+    (backup / "HALF.parquet").write_bytes(original[:20])         # a damaged backup: refuse, leave both as they are
+    changed = (actions / "HALF.parquet").read_bytes()
+    got = K.apply(doc, actions, backup, dry_run=False)
+    assert got["failed"] == 1 and "backup" in got["failures"][0]
+    assert (actions / "HALF.parquet").read_bytes() == changed and (backup / "HALF.parquet").read_bytes() == original[:20]
+
+
+def test_a_later_nse_row_for_an_added_consolidation_is_not_applied_on_top(tmp_path, monkeypatch):
+    from datetime import date
+
+    from data import ingest_corporate_actions as ing
+    from data.corporate_action_parser import adjustment_factor, parse_subject
+    _store(tmp_path, "CCAVENUE", [("2020-01-01", "Dividend - Rs 2 Per Share", None)])
+    K._add_row(tmp_path / "CCAVENUE.parquet", K.ADDITIONS[0], dry_run=False)
+    stored = pd.read_parquet(tmp_path / "CCAVENUE.parquet")
+    nse = "Consolidation Of Equity Shares From Re 1 Per Share To Rs 10 Per Share"
+    parsed = parse_subject(nse)
+    fetched = stored.iloc[[-1]].assign(raw_subject=nse, action_type=parsed.action_type.value, adjustment_factor=adjustment_factor(parsed))
+    monkeypatch.setattr(ing, "OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(ing, "_worker_session", lambda: None)
+    monkeypatch.setattr(ing, "ingest_symbol", lambda *a, **k: fetched.copy())
+    got = ing.refresh_symbol("CCAVENUE", date(2026, 10, 1), 2026)
+    assert got["status"] == "ok" and got["added"] == []
+    assert pd.read_parquet(tmp_path / "CCAVENUE.parquet")["adjustment_factor"].dropna().tolist() == [10.0]
+
+
+@pytest.mark.parametrize("record", [None, "", False, "  NOT APPROVED", "not approved yet", "owner", "OWNER APPROVED", "OWNER APPROVED 2026-12-23",
+                                    "OWNER APPROVED 2026-13-40 all", "owner approved 2026-12-23 all"])
+def test_apply_runs_only_with_a_positive_approval_record(tmp_path, record):
+    _store(tmp_path, "HALF", [("2016-09-08", COMBINED, 0.5)])
+    doc = K.build([("D-11 #1", "HALF", "2016-09-08", 0.1)], tmp_path, rows_before=lambda s, d: 5, manual={}, additions=[])
+    doc["approved_by"], doc["approved_rows_sha256"] = record, K.rows_sha256(doc)
+    with pytest.raises(K.Refused, match="approval"):
+        K.apply(doc, tmp_path, tmp_path / "backup", dry_run=False)
+    assert _factors(tmp_path, "HALF") == [0.5] and not (tmp_path / "backup").exists()
+
+
+def test_rows_changed_after_the_approval_are_refused(tmp_path):
+    _store(tmp_path, "HALF", [("2016-09-08", COMBINED, 0.5)])
+    doc = K.build([("D-11 #1", "HALF", "2016-09-08", 0.1)], tmp_path, rows_before=lambda s, d: 5, manual={}, additions=[])
+    K.approve(doc, OK)
+    doc["approved"][0]["new"]["adjustment_factor"] = 0.01
+    with pytest.raises(K.Refused, match="changed after"):
+        K.apply(doc, tmp_path, tmp_path / "backup", dry_run=False)
+    del doc["approved_rows_sha256"]
+    with pytest.raises(K.Refused, match="changed after"):
+        K.apply(doc, tmp_path, tmp_path / "backup", dry_run=False)
+    assert _factors(tmp_path, "HALF") == [0.5]
+    with pytest.raises(K.Refused, match="approval"):
+        K.approve(doc, "yes")
+
+
+def test_a_skip_that_matches_no_line_refuses_and_the_lines_left_out_are_returned():
+    held = pd.DataFrame([{"section": "A", "symbol": "AAA", "stated_factor": 0.1, "ex_date": "2024-01-02", "measured_on": "2024-01-02"}])
+    combined = pd.DataFrame([{"group": "A", "symbol": "BBB", "ex_date": "2016-09-08", "stated_factor": 0.1}])
+    add = [{"symbol": "CCAVENUE", "ex_date": "2026-10-19"}]
+    lines, additions, left_out = K.select(held, combined, ["AAA:2024-01-02", "CCAVENUE:2026-10-19"], add)
+    assert [x[1] for x in lines] == ["BBB"] and additions == [] and left_out == ["AAA:2024-01-02", "CCAVENUE:2026-10-19"]
+    for typo in (["aaa:2024-01-02"], ["AAA:2024-01-03"], ["AAA:2024-01-02", "ZZZ"]):
+        with pytest.raises(K.Refused, match="matches no line"):
+            K.select(held, combined, typo, add)

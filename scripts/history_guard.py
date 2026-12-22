@@ -602,7 +602,7 @@ def _remove_expected(path: Path, cutoff: pd.Timestamp, entries: list[dict], repo
         w_ex = pd.to_datetime(whole["ex_date"]).dt.normalize()
         w_factor = pd.to_numeric(whole["adjustment_factor"], errors="coerce").round(12)
         for e in later:
-            if e["adjustment_factor"] is None or int(((w_ex == e["ex_date"]) & (w_factor == e["adjustment_factor"])).sum()) != 1:
+            if e["adjustment_factor"] is None or int(((w_ex == e["ex_date"]) & (w_factor == e["adjustment_factor"]) & (whole["action_type"] == e["action_type"])).sum()) != 1:
                 report.failures.append(f"corporate_actions:{e['symbol']}: expected action not present: {_describe(e)}")
                 ok = False
     for e in (e for e in entries if e["ex_date"] <= cutoff):
