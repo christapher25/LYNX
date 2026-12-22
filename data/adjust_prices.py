@@ -298,13 +298,16 @@ def main(argv=None) -> None:
     ap.add_argument("--incremental", action="store_true", help="R26c daily path: append --day, recompute only the changed symbols in full")
     ap.add_argument("--day", help="YYYY-MM-DD (with --incremental)")
     ap.add_argument("--changed-file", help="JSON from the daily job: the symbols whose corporate actions changed (with --incremental)")
-    args = ap.parse_args(argv)
+    args = ap.parse_args([] if argv is None else argv)      # main() with no argument is the full rebuild, whatever the caller's argv
     logger = get_logger("price_adjustment", LOG_DIR)
     if args.incremental:
         if not args.day or not args.changed_file:
             ap.error("--incremental needs --day and --changed-file")
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        r = incremental_update(args.day, inc.read_changed_file(Path(args.changed_file), args.day), logger)
+        changed = inc.read_changed_file(Path(args.changed_file), args.day)
+        r = incremental_update(args.day, changed, logger)
+        # The later steps compute D from a recent window, so they must hear of every history this step rebuilt (a split reached on D, for one)
+        inc.write_changed_file(Path(args.changed_file), args.day, changed | set(r["reasons"]))
         logger.info(f"incremental adjust_prices {args.day}: appended {r['appended']}, full {r['full']}, no row today {r['untouched']}")
         return
     logger = get_logger("price_adjustment", LOG_DIR)
@@ -344,4 +347,4 @@ def main(argv=None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

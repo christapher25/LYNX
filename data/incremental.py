@@ -78,7 +78,11 @@ def write_inputs(out_dir: Path, record: dict) -> None:
 
 
 def write_changed_file(path: Path, day, symbols) -> None:
-    Path(path).write_text(json.dumps({"day": pd.Timestamp(day).date().isoformat(), "changed": sorted(set(symbols))}), encoding="utf-8")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"day": pd.Timestamp(day).date().isoformat(), "changed": sorted(set(symbols))}), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def read_changed_file(path: Path, day) -> frozenset[str]:

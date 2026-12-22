@@ -244,3 +244,15 @@ def test_the_changed_file_must_be_for_the_day(tmp_path):
 def test_the_cli_incremental_needs_a_day_and_a_changed_file(world):
     with pytest.raises(SystemExit):
         ap.main(["--incremental"])
+
+
+def test_the_cli_adds_every_rescaled_symbol_to_the_changed_file_for_the_later_steps(world, monkeypatch, tmp_path):
+    b, a, o = world
+    i = SESSIONS.index(date(2026, 2, 20))                        # CCC's bonus, announced long ago, takes effect on D
+    put(b, SESSIONS[: i + 1])
+    for f in run_full(world, monkeypatch, tmp_path, SESSIONS[:i], "prev").iterdir():
+        (o / f.name).write_bytes(f.read_bytes())
+    changed = tmp_path / "changed.json"
+    inc.write_changed_file(changed, SESSIONS[i], ["AAA"])
+    ap.main(["--incremental", "--day", SESSIONS[i].isoformat(), "--changed-file", str(changed)])
+    assert inc.read_changed_file(changed, SESSIONS[i]) == {"AAA", "CCC"}
