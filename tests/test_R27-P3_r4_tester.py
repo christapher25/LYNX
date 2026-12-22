@@ -32,7 +32,7 @@ def test_test_period_features_move_no_constant_from_the_label_table_to_the_model
         x = {(d, s): np.array([i, i * 2.0 + k, 5.0], np.float32) for k, d in enumerate((CAL[10], CAL[11])) for i, s in enumerate("ABCD")}
         x.update({(CAL[150], s): np.full(3, test_value, np.float32) for s in "ABCD"})
         edges = {d: {"same_sector": [("A", "B")]} for d in (CAL[10], CAL[11], CAL[150])}
-        ds = T.training_lists(lab, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=REL)
+        ds = T.training_lists(lab, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=REL, traded={d: set("ABCD") for d, _ in x})
         ws = T.fit_warm_start(ds, np.zeros(3, bool))
         return len(ds), ws.mean, ws.std
 

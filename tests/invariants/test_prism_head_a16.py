@@ -57,7 +57,7 @@ def test_n11_the_limit_is_strict_and_an_empty_end_date_is_never_matured():
 
 
 def _lists(labels, x, edges, rels=("same_sector",)):
-    return T.training_lists(labels, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=rels)
+    return T.training_lists(labels, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=rels, traded={d: {s for _, s in x} for d, _ in x})
 
 
 def _date_inputs(b_end=90, b_gain=2.0):

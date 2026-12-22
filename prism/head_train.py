@@ -176,11 +176,16 @@ def predict(models: list, d: DateList) -> "torch.Tensor":
 
 
 def write_head_manifest(*, weights_path, models: list, relations: tuple, run: int, fold, cutoff, parent_manifest, input_files,
-                        eligible_count: int, max_window_end, code_commit: str, config_hash: str, imputer=None, winsor=None) -> Path:
+                        eligible_count: int, max_window_end, code_commit: str, config_hash: str, imputer=None, winsor=None,
+                        corr_knn_direction: str | None = None) -> Path:
     """Save one run's models and write a lineage manifest chained to the fold's encoder manifest (N14); it names the edge types used. `imputer` and
     `winsor` are the training fold's (head_features): saved beside the weights and hashed in the manifest; load_preprocessing refuses a head without."""
     if (imputer is None) != (winsor is None):
         raise ValueError("the imputer and the winsor bounds are saved together or not at all")
+    if "corr_knn" in relations and corr_knn_direction not in CORR_DIRECTIONS:
+        raise ValueError(f"a head with corr_knn records its training direction, one of {CORR_DIRECTIONS}; got {corr_knn_direction!r}")
+    if "corr_knn" not in relations and corr_knn_direction is not None:
+        raise ValueError("a corr_knn direction without corr_knn among the edge types")
     check_weights(models)
     weights_path = Path(weights_path)
     torch.save([m.state_dict() for m in models], weights_path)
@@ -190,6 +195,8 @@ def write_head_manifest(*, weights_path, models: list, relations: tuple, run: in
     rec = json.loads(out.read_text(encoding="utf-8"))
     rec.update({"deterministic_algorithms": True, "cublas_workspace_config": os.environ.get(CUBLAS_VAR)})
     rec.update({"kind": "prism_head", "edge_types": sorted(relations), "run": run, "seeds": [MODELS_PER_RUN * run + k for k in range(MODELS_PER_RUN)]})
+    if corr_knn_direction is not None:
+        rec["corr_knn_direction"] = corr_knn_direction
     if imputer is not None:
         prep = Path(str(weights_path) + PREP_SUFFIX)
         prep.write_text(json.dumps({"columns": list(imputer.columns), "medians": imputer.medians, "winsor_lo": winsor.lo, "winsor_hi": winsor.hi},
@@ -214,6 +221,21 @@ def load_preprocessing(manifest_path) -> tuple:
         raise lineage.LineageError("the saved imputer and winsor bounds are missing or changed")
     d = json.loads(prep.read_text(encoding="utf-8"))
     return Imputer(tuple(d["columns"]), d["medians"]), Winsor(d["winsor_lo"], d["winsor_hi"])
+
+
+def head_prediction_list(manifest_path, day, x: dict, edges_of_day: dict, *, traded: set, relations: tuple | None = None,
+                         corr_knn_direction: str | None = None, names: tuple | None = None) -> tuple:
+    """(DateList, symbols, Imputer, Winsor) for scoring with a saved head: the edge types, the corr_knn direction and the preprocessing come from its
+    manifest. A caller may state them; a different value is refused."""
+    rec = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    saved, direction = tuple(rec["edge_types"]), rec.get("corr_knn_direction")
+    if relations is not None and set(relations) != set(saved):
+        raise ValueError(f"the head was trained with edge types {sorted(saved)}, asked with {sorted(relations)}")
+    if corr_knn_direction is not None and corr_knn_direction != direction:
+        raise ValueError(f"the head was trained with corr_knn direction {direction!r}, asked with {corr_knn_direction!r}")
+    imputer, winsor = load_preprocessing(manifest_path)
+    d, symbols = prediction_list(day, x, edges_of_day, saved, traded=traded, corr_knn_direction=direction, names=names)
+    return d, symbols, imputer, winsor
 
 
 def training_rows(labels, horizon: int, *, train_start, val_start, sessions, embargo: int = lineage.EMBARGO_SESSIONS):
@@ -252,7 +274,8 @@ def prediction_list(day, x: dict, edges_of_day: dict, relations: tuple, *, trade
     """(DateList without gains, its symbols) for one decision date: nodes are the symbols with features on `day` AND a price bar that day, edges only
     among them. Nothing of another date is read."""
     day = _one_date(day)
-    at = {k[1]: v for k, v in x.items() if _one_date(k[0]) == day and k[1] in traded}
+    x = _by_date(x, lambda k: (_one_date(k[0]), k[1]), "feature")                     # two keys of one day and symbol are refused, as in training
+    at = {s: v for (d, s), v in x.items() if d == day and s in traded}
     symbols = sorted(at)
     if not symbols:
         raise ValueError(f"no candidate with features and a price bar on {day}")
@@ -275,7 +298,7 @@ def _by_date(mapping: dict, key, what: str) -> dict:
     return out
 
 
-def training_lists(labels, *, horizon: int, train_start, val_start, sessions, x: dict, edges: dict, relations: tuple,
+def training_lists(labels, *, horizon: int, train_start, val_start, sessions, x: dict, edges: dict, relations: tuple, traded: dict,
                    embargo: int = lineage.EMBARGO_SESSIONS, corr_knn_direction: str | None = None, names: tuple | None = None) -> list:
     """The head's training input, one DateList per decision date. labels has one row per candidate of each date and carries `gain`; x is
     {(decision_date, symbol): features}, edges is {decision_date: {type: [(src symbol, dst symbol), ...]}}. Every candidate with features (a complete
@@ -285,6 +308,7 @@ def training_lists(labels, *, horizon: int, train_start, val_start, sessions, x:
     labels = labels.assign(decision_date=pd.Series([_one_date(d) for d in labels["decision_date"]], index=labels.index, dtype=object))
     x = _by_date(x, lambda k: (_one_date(k[0]), k[1]), "feature")
     edges = _by_date(edges, _one_date, "edge")
+    traded = _by_date(traded, _one_date, "traded")
     purged = training_rows(labels, horizon, train_start=train_start, val_start=val_start, sessions=sessions, embargo=embargo)
     matured = set(zip(purged["decision_date"], purged["symbol"]))
     usable = [(d, s) for d, s, g in zip(purged["decision_date"], purged["symbol"], purged["gain"]) if np.isfinite(g)]
@@ -292,7 +316,8 @@ def training_lists(labels, *, horizon: int, train_start, val_start, sessions, x:
         raise ValueError(f"{len(usable)} labelled rows find no feature in x: the keys do not match the labels' (decision_date, symbol)")
     out = []
     for day, g in labels[labels["horizon"] == horizon].groupby("decision_date", sort=True):
-        g = g[[(day, s) in x for s in g["symbol"]]].sort_values("symbol", kind="stable")
+        bars = traded.get(day)
+        g = g[[(day, s) in x and (bars is None or s in bars) for s in g["symbol"]]].sort_values("symbol", kind="stable")
         symbols = list(g["symbol"])
         pos = {s: i for i, s in enumerate(symbols)}
         if len(pos) != len(symbols):
@@ -301,6 +326,8 @@ def training_lists(labels, *, horizon: int, train_start, val_start, sessions, x:
         mask = np.array([(day, s) in matured for s in symbols], bool) & np.isfinite(gain)
         if not mask.any():
             continue
+        if bars is None:
+            raise ValueError(f"no traded set for {day}: a node needs a price bar on the day, as at scoring")
         d = DateList(torch.from_numpy(np.stack([x[(day, s)] for s in symbols])), torch.from_numpy(np.where(mask, gain, np.float32("nan"))),
                      node_edges(edges[day], pos, relations, corr_knn_direction, day), torch.from_numpy(mask), day, names)
         check_finite(d)

@@ -25,6 +25,7 @@ def labels(rows):
 
 def lists(lab, x, edges=None, rels=REL, **kw):
     edges = edges or {d: {r: [] for r in rels} for d in {k[0] for k in x}}
+    kw.setdefault("traded", {d: {s for e, s in x if e == d} for d, _ in x})
     return T.training_lists(lab, horizon=20, train_start=TRAIN_START, val_start=VAL_START, sessions=CAL, x=x, edges=edges, relations=rels, **kw)
 
 
@@ -196,7 +197,8 @@ def test_the_scores_at_t_do_not_change_when_later_prices_edges_and_labels_are_ap
             rows += [(345, s, 20, 365, 50.0) for s in symbols] + [(395, s, 20, 399, -50.0) for s in symbols]
             x.update({(CAL[399], s): np.full(3, 1e6, np.float32) for s in symbols})
             edges[CAL[399]] = {"same_sector": [("A", "C")]}
-        ds = T.training_lists(labels(rows), horizon=20, train_start=TRAIN_START, val_start=val_start, sessions=CAL, x=x, edges=edges, relations=REL)
+        ds = T.training_lists(labels(rows), horizon=20, train_start=TRAIN_START, val_start=val_start, sessions=CAL, x=x, edges=edges, relations=REL,
+                              traded={d: set("ABC") for d, _ in x})
         model = T.train_model(ds, REL, 0, epochs=2)
         d, names = T.prediction_list(day, x, edges[day], REL, traded=set("ABC"))
         assert names == ["A", "B", "C"] and d.edges["same_sector"].tolist() == [[0], [1]]
@@ -214,3 +216,59 @@ def test_a_validation_year_row_with_a_wrong_early_end_date_is_still_refused():
     lab = labels([(20, "FIRST", 20, 40, 1.0), (200, "WRONG_END", 20, 100, 1.0)])                  # the purge alone would keep it
     kept = T.training_rows(lab, 20, train_start=TRAIN_START, val_start=VAL_START, sessions=CAL)
     assert list(kept["symbol"]) == ["FIRST"]
+
+
+# -------------------------------------------------------------------------------------------------------------- round 2
+def head(tmp_path, rels, **kw):
+    imputer, winsor = prep()
+    return T.write_head_manifest(models=[vmodel(rels)], imputer=imputer, winsor=winsor, **{**manifest_kw(tmp_path), "relations": rels, **kw})
+
+
+def test_the_manifest_keeps_the_corr_knn_direction_and_requires_it_only_with_corr_knn(tmp_path):
+    with pytest.raises(ValueError, match="direction"):
+        head(tmp_path, ("corr_knn",))
+    with pytest.raises(ValueError, match="direction"):
+        head(tmp_path, ("corr_knn",), corr_knn_direction="both")
+    with pytest.raises(ValueError, match="direction"):
+        head(tmp_path, ("same_sector",), corr_knn_direction="source_to_target")
+    assert not (tmp_path / "head.pt").exists()
+    assert json.loads(head(tmp_path, ("corr_knn",), corr_knn_direction="target_to_source").read_text())["corr_knn_direction"] == "target_to_source"
+    assert "corr_knn_direction" not in json.loads(head(tmp_path, ("same_sector",)).read_text())
+
+
+def test_prediction_takes_direction_types_and_preprocessing_from_the_manifest(tmp_path):
+    man = head(tmp_path, ("corr_knn",), corr_knn_direction="target_to_source")
+    x, edges = xs(), {"corr_knn": [("A", "B")]}
+    d, symbols, imputer, winsor = T.head_prediction_list(man, CAL[30], x, edges, traded=set("ABCD"))
+    assert symbols == list("ABCD") and d.edges["corr_knn"].tolist() == [[1], [0]] and (imputer, winsor) == prep()
+    same = T.head_prediction_list(man, CAL[30], x, edges, traded=set("ABCD"), corr_knn_direction="target_to_source", relations=("corr_knn",))
+    assert torch.equal(same[0].x, d.x)
+    with pytest.raises(ValueError, match="direction"):
+        T.head_prediction_list(man, CAL[30], x, edges, traded=set("ABCD"), corr_knn_direction="source_to_target")
+    with pytest.raises(ValueError, match="edge types"):
+        T.head_prediction_list(man, CAL[30], x, edges, traded=set("ABCD"), relations=("same_sector",))
+
+
+def test_training_and_prediction_see_the_same_nodes_and_edges_on_a_date():
+    x = xs()
+    edges = {d: {"same_sector": [("A", "B"), ("C", "D"), ("B", "C")]} for d in (CAL[30], CAL[31])}
+    traded = {CAL[30]: set("ABD"), CAL[31]: set("ABCD")}                                          # C has features on day 30 but no bar
+    first, second = lists(LAB, x, edges, traded=traded)
+    d, symbols = T.prediction_list(CAL[30], x, edges[CAL[30]], REL, traded=traded[CAL[30]])
+    assert symbols == ["A", "B", "D"] and torch.equal(first.x, d.x) and torch.equal(first.edges["same_sector"], d.edges["same_sector"])
+    assert second.x.shape[0] == 4
+
+
+def test_traded_is_required_and_a_date_without_it_is_refused():
+    x = xs()
+    edges = {d: {"same_sector": []} for d in (CAL[30], CAL[31])}
+    with pytest.raises(TypeError):
+        T.training_lists(LAB, horizon=20, train_start=TRAIN_START, val_start=VAL_START, sessions=CAL, x=x, edges=edges, relations=REL)
+    with pytest.raises(ValueError, match="traded"):
+        lists(LAB, x, edges, traded={CAL[30]: set("ABCD")})
+
+
+def test_two_keys_of_one_day_and_symbol_are_refused_at_prediction():
+    x = {**xs(), (pd.Timestamp(CAL[30]), "A"): np.zeros(3, np.float32)}
+    with pytest.raises(ValueError, match="same date"):
+        T.prediction_list(CAL[30], x, {"same_sector": []}, REL, traded=set("ABCD"))

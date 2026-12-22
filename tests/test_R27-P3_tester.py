@@ -169,7 +169,7 @@ def _lists(lab, x=None, rels=("same_sector",)):
     if x is None:
         x = {(d, s): np.full(3, ord(s[0]), np.float32) for d, s in zip(lab["decision_date"], lab["symbol"])}
     edges = {d: {r: [] for r in rels} for d in lab["decision_date"]}
-    return T.training_lists(lab, horizon=20, train_start=CAL[0], val_start=START, sessions=CAL, x=x, edges=edges, relations=rels)
+    return T.training_lists(lab, horizon=20, train_start=CAL[0], val_start=START, sessions=CAL, x=x, edges=edges, relations=rels, traded={d: {s for _, s in x} for d, _ in x})
 
 
 ROWS = [(10, "A", 20, 30, 1.0), (10, "B", 20, 39, np.inf), (10, "C", 20, 40, 3.0), (10, "D", 20, None, 4.0), (10, "E", 20, 39, 5.0),
