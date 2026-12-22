@@ -168,3 +168,10 @@ def test_the_cli_sends_the_provisional_fetch_to_its_own_folder_and_manifest(tmp_
     assert seen["out_dir"] == (config.ANNOUNCEMENTS_PROVISIONAL_DIR if flag else config.ANNOUNCEMENTS_DIR)
     assert seen.get("provisional", False) is flag
     assert (seen["manifest_path"].parent == config.ANNOUNCEMENTS_PROVISIONAL_DIR) is flag
+
+
+def test_a_missing_final_chunk_fails_a_rerun_of_a_past_day(world):
+    """No provisional fetch here (D is over), so only the coverage check can catch it."""
+    world.late.add("announcements")
+    assert run_day(world, D, datetime(2026, 12, 9, 0, 1, tzinfo=IST)) == 1
+    assert "failed step: announcements" in world.owner.read_text(encoding="utf-8")
