@@ -16,6 +16,7 @@ import pandas as pd
 from loguru import logger
 
 import config
+from data.ist_clock import today_ist
 from kg import edges as kg_edges
 from kg import entities as kg_entities
 from kg import promoter
@@ -72,7 +73,9 @@ def main(argv=None, *, master=None, promoter_file=PROMOTER_FILE) -> int:
     if taken:                                                              # both or neither: never a half-written version
         raise FileExistsError(f"{taken[0]} exists: a rebuild must use a new version")
     p1 = kg_entities.write_entities(entities, out, args.version)
-    p2 = kg_edges.write_edges(edges, "same_promoter_group", out, args.version)
+    # the sidecar: the data is the hand-verified CSV as it is today
+    p2 = kg_edges.write_edges(edges, "same_promoter_group", out, args.version, data_through=today_ist(), code_commit=_commit(),
+                              history_fingerprint="not price data")
     multi = int((entities.groupby("entity_id")["symbol"].nunique() > 1).sum()) if len(entities) else 0
     logger.info(f"entities: {len(entities)} span(s), {entities['entity_id'].nunique() if len(entities) else 0} entit(ies), {multi} with more than one symbol -> {p1.name}")
     logger.info(f"same_promoter_group: {report['edges']} edge(s) from {report['used_rows']} verified row(s) of {report['rows']}" + (" (0 edges: no verified rows yet)" if not report["edges"] else "") + f" -> {p2.name}")

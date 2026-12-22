@@ -63,7 +63,8 @@ def main(argv=None) -> int:
     sm = E.load_sector_map(Path(__file__).resolve().parents[1] / "kg" / "sector_map.csv")
     if "same_sector" in args.types:
         ed, blank = E.attach_isins(E.same_sector_edges(a, sessions, sm, code_commit=commit), entities)
-        p = E.write_edges(ed, "same_sector", out_dir, version)
+        p = E.write_edges(ed, "same_sector", out_dir, version, data_through=pd.to_datetime(a["published_at"]).max().date(), code_commit=commit,
+                          history_fingerprint="not price data")
         print(f"same_sector: {len(ed)} edges, {a.company.nunique()} companies with announcements, {blank} ISIN cell(s) blank -> {p}")
     if "corr_knn" in args.types:
         syms = sorted(set().union(*uni.values()))
@@ -79,7 +80,16 @@ def main(argv=None) -> int:
         spans = E.sector_spans(a, sessions, sm)                      # A1.2: same-known-sector pairs are excluded before the top 8
         ed = E.corr_knn_edges(E.log_returns(close), sessions, uni, code_commit=commit, start=args.start, spans=spans, excluded=excluded)
         ed, blank = E.attach_isins(ed, entities)
-        p = E.write_edges(ed, "corr_knn", out_dir, version)
+        through = close.dropna(how="all").index.max()                  # the sidecar: what these edges were computed from
+        side = {}
+        try:
+            raw = E.read_raw(config.ADJUSTED_PRICES_DIR)
+        except (KeyError, ValueError) as exc:          # fail closed: no sidecar, so the fold driver refuses the file
+            print(f"corr_knn: NO SIDECAR, the adjusted files lack the raw columns ({str(exc).splitlines()[0]}); the fold driver will refuse this file")
+        else:
+            history = E.history_fingerprint(raw, E.read_actions(config.CORPORATE_ACTIONS_DIR), through + pd.Timedelta(days=1).to_pytimedelta())
+            side = {"data_through": through, "code_commit": commit, "history_fingerprint": history}
+        p = E.write_edges(ed, "corr_knn", out_dir, version, **side)
         months = ed["valid_from"].nunique() if len(ed) else 0
         print(f"corr_knn: {len(ed)} edges over {months} months, {len(cols)} symbols with prices, {blank} ISIN cell(s) blank -> {p}")
         for T, n_ex in sorted(excluded.items()):

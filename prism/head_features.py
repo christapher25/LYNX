@@ -62,26 +62,37 @@ def encode_z(model, series_by_symbol: dict, pairs: list[tuple[str, object]], dev
 class Imputer:
     columns: tuple
     medians: dict
+    empty: tuple = ()             # owner item D-14: no value in the training fold, so held missing for the WHOLE fold, whatever arrives later
 
     def transform(self, df: pd.DataFrame) -> pd.DataFrame:
         """The columns with NaN replaced by the TRAINING median, plus one `<col>_missing` flag column per column (1.0 where it was NaN)."""
         out = {}
         for c in self.columns:
             col = pd.to_numeric(df[c], errors="raise").astype(float)
+            if c in self.empty:
+                col = col * np.nan
             out[c] = col.fillna(self.medians[c])
             out[f"{c}_missing"] = col.isna().astype(float)
         return pd.DataFrame(out, index=df.index)
 
 
-def fit_imputer(train: pd.DataFrame, columns) -> Imputer:
+EMPTY_AS_MISSING = "missing"             # owner item D-14, option A
+EMPTY_CONSTANT = 0.0                     # what a held-empty column reads; its missing flag is 1 everywhere
+
+
+def fit_imputer(train: pd.DataFrame, columns, empty_inputs: str | None = None) -> Imputer:
     """Medians of the training fold's values. A column with no value at all in the training fold has no median: that is an error, not a zero."""
-    med = {}
+    med, empty = {}, []
     for c in columns:
         v = pd.to_numeric(train[c], errors="raise").astype(float)
         if not v.notna().any():
-            raise ValueError(f"column {c!r} has no value in the training fold: no median to impute with")
+            if empty_inputs != EMPTY_AS_MISSING:
+                raise ValueError(f"column {c!r} has no value in the training fold: no median to impute with")
+            empty.append(c)
+            med[c] = EMPTY_CONSTANT
+            continue
         med[c] = float(v.median())
-    return Imputer(tuple(columns), med)
+    return Imputer(tuple(columns), med, tuple(empty))
 
 
 def flag_mask(imputer: Imputer, z_dim: int = 256) -> np.ndarray:
@@ -89,6 +100,28 @@ def flag_mask(imputer: Imputer, z_dim: int = 256) -> np.ndarray:
     mask = np.zeros(z_dim + 2 * len(imputer.columns), bool)
     mask[z_dim + 1::2] = True                                                  # transform() emits (value, flag) pairs
     return mask
+
+
+ATR_SESSIONS = 20                        # A1.1 step 3: ATR%_20
+ATR_DEFINITION = "wilder20"              # owner item D-13, option A: Wilder's smoothing, as the house ATR(14), with 20
+
+
+def atr_pct_20(rows: pd.DataFrame, bars) -> np.ndarray:
+    """ATR over 20 sessions / close at T, a FRACTION (as vanta/gains.py), per (decision_date, symbol) of `rows`. `bars(symbol)` gives DATE,
+    ADJ_HIGH, ADJ_LOW, ADJ_CLOSE. Only bars up to T are used; NaN with no bar on T or fewer than 20. It scales the gain; it is not an input."""
+    out = np.full(len(rows), np.nan)
+    days = pd.to_datetime(rows["decision_date"]).dt.normalize().to_numpy()
+    for symbol, at in rows.reset_index(drop=True).groupby("symbol").indices.items():
+        f = bars(symbol)
+        if f is None or not len(f):
+            continue
+        f = f.assign(DATE=pd.to_datetime(f["DATE"]).dt.normalize()).drop_duplicates("DATE").sort_values("DATE").set_index("DATE")
+        high, low, close = f["ADJ_HIGH"], f["ADJ_LOW"], f["ADJ_CLOSE"]
+        prev = close.shift(1)
+        true_range = pd.concat([high - low, (high - prev).abs(), (low - prev).abs()], axis=1).max(axis=1)
+        atr = true_range.ewm(alpha=1 / ATR_SESSIONS, min_periods=ATR_SESSIONS, adjust=False).mean()
+        out[at] = (atr / close.where(close > 0)).reindex(days[at]).to_numpy()
+    return out
 
 
 # ---- gain (O-3) -------------------------------------------------------------------------------------------
