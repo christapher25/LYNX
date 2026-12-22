@@ -313,3 +313,38 @@ def test_a_ticker_change_after_an_isin_split_inside_the_name_span_is_still_linke
     entities = pd.DataFrame({"entity_id": ["NSE:INE1", "NSE:INE2", "NSE:INE2"], "symbol": ["X", "X", "Y"],
                              "valid_from": pd.to_datetime([days[0], days[1], days[2]]), "valid_to": pd.to_datetime([days[1], days[2], None])})
     assert [r[:3] for r in sn.renames(sn.build_names_pit(rows, days), entities)] == [("X -> Y", "A Ltd", "B Ltd")]
+
+
+# -------------------------------------------------------------------------------------------------- follow-up: a blank security name
+def _many(blank=1, total=200):
+    return csv_text(*[f"S{k},EQ,{'' if k < blank else f'Name {k} Ltd'},5,-" for k in range(total)])
+
+
+def test_a_blank_name_is_stored_as_missing_logged_and_the_day_is_kept():
+    said = []
+    sink = ing.logger.add(said.append, level="WARNING")
+    frame = ing.parse_names(_many(blank=2).encode(), D, LM)                      # exactly 1%: kept
+    ing.logger.remove(sink)
+    assert len(frame) == 200 and frame["SECURITY_NAME"].isna().sum() == 2 and not (frame["SECURITY_NAME"] == "").any()
+    assert any("S0" in m and "S1" in m for m in said)
+
+
+def test_more_than_one_percent_blank_names_refuse_the_day():
+    with pytest.raises(ValueError, match="blank security name"):
+        ing.parse_names(_many(blank=3).encode(), D, LM)
+
+
+def test_a_blank_and_a_name_for_the_same_security_are_still_two_names():
+    body = _many(blank=0) + "S5,EQ,,5,-\n"
+    with pytest.raises(ValueError):
+        ing.parse_names(body.encode(), D, LM)
+
+
+@pytest.mark.parametrize("missing", [None, float("nan"), ""])
+def test_readers_skip_a_missing_name(missing):
+    days = [date(2024, 1, d) for d in (1, 2, 3)]
+    rows = pd.DataFrame([{"SYMBOL": "X", "SERIES": "EQ", "SECURITY_NAME": n, "TRADE_DATE": d} for d, n in zip(days, ["A Ltd", missing, "A Ltd"])]
+                        + [{"SYMBOL": "X", "SERIES": "BE", "SECURITY_NAME": "Other Ltd", "TRADE_DATE": days[1]}])
+    names = sn.build_names_pit(rows, days)
+    assert list(names["SECURITY_NAME"]) == ["A Ltd", "A Ltd"] and sn.name_at(names, "X", days[1]) is None     # not filled, not from another series
+    assert sn.renames(names) == []
