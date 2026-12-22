@@ -4,6 +4,8 @@ entity_id is `NSE:<ISIN>` (the ISIN is the stable key, a ticker is not). A span 
 is EXCLUSIVE (the day after its last session) and None while the symbol is still trading at the master's latest session. Two rules keep it honest:
   * a symbol that maps to two ISINs on overlapping dates, or an ISIN with two symbols on overlapping dates, FAILS loudly (listed), never resolved by guessing;
   * `entity_at` / `symbol_at` answer None outside every span, never the nearest one.
+Entities are ORDINARY SHARES only (ISIN `INE` + 4 characters + `01` + 3 digits): NSE lists bonds, preference shares, IN9 shares, funds and government
+paper under the same symbols. What is left out is counted by ISIN type and logged by the build job; a symbol with no ordinary-share ISIN has no entity.
 The name column is filled only from an explicit {isin: name} map: the bridge holds no names, and a missing name stays None."""
 from __future__ import annotations
 
@@ -18,6 +20,18 @@ from kg.edges import as_of
 
 ENTITY_COLUMNS = ["entity_id", "symbol", "name", "valid_from", "valid_to", "source"]
 SOURCE = "isin_bridge"
+ORDINARY_ISIN = re.compile(r"INE[A-Z0-9]{4}01\d{3}")
+
+
+def is_ordinary(isin: str) -> bool:
+    return ORDINARY_ISIN.fullmatch(isin) is not None
+
+
+def _isin_type(isin: str) -> str:
+    """The label a left-out window is counted under: "INE type 07", "IN9", "INF", ... or "malformed"."""
+    if len(isin) != 12:
+        return "malformed"
+    return f"INE type {isin[7:9]}" if isin.startswith("INE") else isin[:3]
 
 
 class EntityOverlapError(ValueError):
@@ -36,9 +50,10 @@ def windows_of(master):
     return [(isin, sym, first, last) for isin, ws in by_isin.items() for sym, first, last in ws]
 
 
-def build_entities(windows, names: dict | None = None, as_of_day: date | None = None) -> pd.DataFrame:
+def build_entities(windows, names: dict | None = None, as_of_day: date | None = None, left_out: dict | None = None) -> pd.DataFrame:
     """windows: iterable of (isin, symbol, first_session, last_session), last inclusive. `as_of_day` replays what was known then: windows that start after it
-    are dropped and later ends are clipped to it (so the tables built from truncated inputs equal the full tables on every date up to it)."""
+    are dropped and later ends are clipped to it (so the tables built from truncated inputs equal the full tables on every date up to it).
+    Only ordinary-share windows become entities; `left_out`, if given, is filled with {ISIN type: number of windows left out}."""
     rows = []
     for isin, sym, first, last in windows:
         first, last = pd.Timestamp(first).date(), pd.Timestamp(last).date()
@@ -50,9 +65,14 @@ def build_entities(windows, names: dict | None = None, as_of_day: date | None = 
             raise ValueError(f"window of {sym}/{isin} ends before it starts")
         rows.append((isin, sym, first, last))
     rows = list(dict.fromkeys(rows))                                # the same window listed twice is one span
+    latest = max((last for _, _, _, last in rows), default=None)   # the master's latest session, over EVERY security, not only the kept ones
+    if left_out is not None:
+        for isin, *_ in rows:
+            if not is_ordinary(isin):
+                left_out[_isin_type(isin)] = left_out.get(_isin_type(isin), 0) + 1
+    rows = [r for r in rows if is_ordinary(r[0])]
     if not rows:
         return pd.DataFrame({c: pd.Series(dtype="object") for c in ENTITY_COLUMNS})
-    latest = max(last for _, _, _, last in rows)
     names = names or {}
     out = [{"entity_id": f"NSE:{isin}", "symbol": sym, "name": names.get(isin), "valid_from": pd.Timestamp(first),
             "valid_to": pd.NaT if last == latest else pd.Timestamp(last + timedelta(days=1)), "source": SOURCE}

@@ -2,7 +2,7 @@
 
     python -m scripts.kg_build_tables --out-dir <folder> --version v1 [--limit 50] [--as-of 2026-03-02] [--names isin_names.csv]
 
---limit takes the first N ISINs of the symbol master (a trial run); --as-of replays what was known on that date (windows starting later are dropped, later
+Entities are ordinary shares only; the windows left out are counted by ISIN type in the log. --limit takes the first N ordinary-share ISINs of the symbol master (a trial run); --as-of replays what was known on that date (windows starting later are dropped, later
 ends clipped). Reads the bhavcopy symbol master (read-only) and docs/kg/PROMOTER_GROUPS_TEMPLATE.csv. --out-dir is required: nothing is written to a default
 place. Log output goes through loguru only."""
 from __future__ import annotations
@@ -46,8 +46,8 @@ def main(argv=None, *, master=None, promoter_file=PROMOTER_FILE) -> int:
         master = build_symbol_master(Path(config.BHAVCOPY_DIR))
     windows = kg_entities.windows_of(master)
     if args.limit:
-        keep = sorted({w[0] for w in windows})[:args.limit]
-        windows = [w for w in windows if w[0] in set(keep)]
+        keep = set(sorted({w[0] for w in windows if kg_entities.is_ordinary(w[0])})[:args.limit])
+        windows = [w for w in windows if w[0] in keep or not kg_entities.is_ordinary(w[0])]          # the others stay, to be counted
     try:
         as_of_day = pd.Timestamp(args.as_of).date() if args.as_of else None
         names = dict(pd.read_csv(args.names, dtype=str, keep_default_na=False)[["isin", "name"]].itertuples(index=False)) if args.names else None
@@ -55,12 +55,14 @@ def main(argv=None, *, master=None, promoter_file=PROMOTER_FILE) -> int:
         logger.error(f"bad --as-of or --names: {exc}")
         return 2
     try:
-        entities = kg_entities.build_entities(windows, names, as_of_day)
+        left_out: dict = {}
+        entities = kg_entities.build_entities(windows, names, as_of_day, left_out)
     except kg_entities.EntityOverlapError as exc:
         logger.error(f"entities refused: {exc}")
         for line in exc.overlaps:
             logger.error(f"  overlap: {line}")
         return 3
+    logger.info(f"left out, not ordinary shares: {sum(left_out.values())} window(s)" + "".join(f"; {k}: {v}" for k, v in sorted(left_out.items())))
     edges, report = promoter.load_promoter_groups(promoter_file, code_commit=_commit())
     for line, group, symbol, reason in report["skipped"]:
         logger.info(f"promoter row {line} ({group}/{symbol}) skipped: {reason}")

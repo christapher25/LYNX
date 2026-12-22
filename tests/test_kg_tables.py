@@ -272,3 +272,51 @@ def test_a_bad_as_of_or_names_file_ends_cleanly_and_writes_nothing(tmp_path):
     assert run(tmp_path, "--as-of", "not a date") == 2
     assert run(tmp_path, "--names", str(tmp_path / "missing.csv")) == 2
     assert not (tmp_path / "kg").exists()
+
+
+# --------------------------------------------------------------------------------------------------------------- round 2: ordinary shares only
+NOT_ORDINARY = [("INE000A07010", "NEWA", D(2019, 1, 1), LATEST),      # a bond under the share's symbol
+                ("INE000A04010", "NEWA", D(2019, 1, 1), LATEST),      # a preference share
+                ("IN9000A01010", "NEWA", D(2019, 1, 1), LATEST),      # an IN9 (partly paid / DVR) share
+                ("INF000A01010", "FUND", D(2019, 1, 1), LATEST),      # a fund unit
+                ("IN0020200010", "GOVT", D(2019, 1, 1), LATEST),      # government paper
+                ("INE", "STUB", D(2019, 1, 1), LATEST)]               # a broken ISIN
+
+
+def test_bonds_preference_and_in9_shares_under_a_symbol_leave_one_ordinary_entity():
+    left = {}
+    t = table(WINDOWS + NOT_ORDINARY, left_out=left)
+    pd.testing.assert_frame_equal(t, table())
+    assert set(t[t.symbol == "NEWA"].entity_id) == {"NSE:INE000A01010"}
+    assert ent.entity_at(t, "NEWA", "2022-01-01") == "NSE:INE000A01010"
+    for sym in ("FUND", "GOVT", "STUB"):
+        assert ent.entity_at(t, sym, "2022-01-01") is None              # no ordinary-share ISIN: no entity, never a guess
+    assert left == {"INE type 07": 1, "INE type 04": 1, "IN9": 1, "INF": 1, "IN0": 1, "malformed": 1}
+
+
+def test_two_ordinary_isins_on_the_same_days_still_fail_with_the_filter_in_place():
+    with pytest.raises(ent.EntityOverlapError):
+        table(WINDOWS + NOT_ORDINARY + [("INE000Z01019", "NEWA", D(2021, 1, 4), LATEST)])
+
+
+def test_a_table_of_left_out_securities_only_is_empty_not_an_error():
+    t = table(NOT_ORDINARY)
+    assert t.empty and list(t.columns) == ent.ENTITY_COLUMNS
+
+
+def test_a_span_is_open_only_at_the_masters_latest_session_even_if_only_a_bond_traded_then():
+    t = table([("INE000A01010", "A", D(2020, 1, 1), D(2021, 1, 1)), ("INE000B07011", "BOND", D(2020, 1, 1), D(2021, 6, 1))])
+    assert t.iloc[0].valid_to == pd.Timestamp("2021-01-02")
+
+
+def test_the_job_logs_what_it_left_out_and_the_limit_counts_ordinary_isins(tmp_path):
+    from loguru import logger
+    msgs = []
+    sink = logger.add(msgs.append, level="INFO")
+    try:
+        assert run(tmp_path, "--limit", "2", master=FakeMaster(WINDOWS + NOT_ORDINARY)) == 0
+    finally:
+        logger.remove(sink)
+    assert pd.read_parquet(tmp_path / "kg" / "entities" / "entities__v1.parquet").entity_id.nunique() == 2
+    line, = [m for m in msgs if "left out" in m]
+    assert "6 window(s)" in line and "IN9: 1" in line and "INE type 07: 1" in line
