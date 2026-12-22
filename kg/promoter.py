@@ -13,8 +13,9 @@ import numpy as np
 import pandas as pd
 
 from kg.edges import EDGE_COLUMNS, _empty
+from kg.entities import is_ordinary
 
-PROMOTER_EDGE_COLUMNS = EDGE_COLUMNS + ["src_isin", "dst_isin"]
+PROMOTER_EDGE_COLUMNS = EDGE_COLUMNS
 _ISIN = re.compile(r"IN[A-Z0-9]{10}")
 _ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
@@ -59,6 +60,9 @@ def load_promoter_groups(path, built_at=None, code_commit: str = "unknown") -> t
         if not r["symbol"].strip() or not _ISIN.fullmatch(r["isin"].strip()):
             skipped.append((*who, "symbol empty or ISIN malformed"))
             continue
+        if not is_ordinary(r["isin"].strip()):                             # a bond, preference or IN9 ISIN has no entity (K1)
+            skipped.append((*who, "ISIN is not an ordinary share"))
+            continue
         if not r["source_url"].strip() or not r["evidence_quote"].strip():
             skipped.append((*who, "no source URL or evidence quote"))
             continue
@@ -88,7 +92,7 @@ def load_promoter_groups(path, built_at=None, code_commit: str = "unknown") -> t
                 parts.append((a["symbol"], b["symbol"], "same_promoter_group", lo, hi, np.nan, f"promoter group {grp}: {a['source']} ; {b['source']}", built_at, code_commit,
                               a["isin"], b["isin"]))
     edges = pd.DataFrame(parts, columns=PROMOTER_EDGE_COLUMNS).drop_duplicates(["src", "dst", "valid_from", "valid_to"]) if parts else \
-        _empty().assign(src_isin=pd.Series(dtype="object"), dst_isin=pd.Series(dtype="object"))
+        _empty()
     edges = edges.sort_values(["src", "dst", "valid_from"], kind="stable").reset_index(drop=True) if len(edges) else edges
     report = {"rows": len(df), "used_rows": len(used), "edges": len(edges), "skipped": skipped, "groups": sorted({u["group"] for u in used})}
     return edges, report

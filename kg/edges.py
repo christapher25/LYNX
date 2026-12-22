@@ -19,7 +19,8 @@ import pandas as pd
 
 from data.publication import usable_from_series
 
-EDGE_COLUMNS = ["src", "dst", "edge_type", "valid_from", "valid_to", "weight", "source", "built_at", "code_commit"]
+_BUILT_COLUMNS = ["src", "dst", "edge_type", "valid_from", "valid_to", "weight", "source", "built_at", "code_commit"]
+EDGE_COLUMNS = _BUILT_COLUMNS + ["src_isin", "dst_isin"]        # one schema for every type; a builder leaves the ISINs blank, attach_isins fills them
 CORR_WINDOW = 120
 CORR_MIN_VALID = 100
 CORR_K = 8
@@ -29,17 +30,51 @@ def _empty() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype="object") for c in EDGE_COLUMNS})
 
 
+def _frame(parts: list) -> pd.DataFrame:
+    return pd.DataFrame(parts, columns=_BUILT_COLUMNS).assign(src_isin=None, dst_isin=None)
+
+
 def _d(x):
     return pd.Timestamp(x).normalize()
 
 
 # ---- as_of ------------------------------------------------------------------------------------------------
-def as_of(edges: pd.DataFrame, day) -> pd.DataFrame:
-    """Exactly the edges with valid_from <= day < valid_to (an open valid_to never ends)."""
+def as_of(edges: pd.DataFrame, day, entities: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Exactly the edges with valid_from <= day < valid_to (an open valid_to never ends).
+
+    With `entities` (K1's table), an edge is also dropped when an endpoint SYMBOL had stopped trading: it has a span that started on or before `day`
+    and none contains it (the delisted cap). Only spans starting on or before `day` are read, so a later resumption changes nothing on earlier days.
+    A symbol with no such span is unknown, not delisted. The test is by symbol, not ISIN: a face-value split changes the ISIN while trading goes on."""
     t = _d(day)
     vf = pd.to_datetime(edges["valid_from"])
     vt = pd.to_datetime(edges["valid_to"])
-    return edges[(vf <= t) & (vt.isna() | (t < vt))]
+    live = edges[(vf <= t) & (vt.isna() | (t < vt))]
+    if entities is None:
+        return live
+    start, end = pd.to_datetime(entities["valid_from"]), pd.to_datetime(entities["valid_to"])
+    started = set(entities.loc[start <= t, "symbol"])
+    trading = set(entities.loc[(start <= t) & (end.isna() | (t < end)), "symbol"])
+    gone = started - trading
+    return live[~live["src"].isin(gone) & ~live["dst"].isin(gone)]
+
+
+def attach_isins(edges: pd.DataFrame, entities: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """(edges with src_isin and dst_isin from entity_at(symbol, valid_from), number of cells left blank). A symbol with no span on that date stays
+    blank and is counted: never the nearest span, never a guess."""
+    from kg.entities import entity_at                             # imported here: kg.entities imports this module
+    by_symbol = {s: g for s, g in entities.groupby("symbol")}
+    seen: dict = {}
+
+    def isin(symbol, day):
+        if (symbol, day) not in seen:
+            found = entity_at(by_symbol[symbol], symbol, day) if symbol in by_symbol else None
+            seen[(symbol, day)] = None if found is None else found.split(":", 1)[1]
+        return seen[(symbol, day)]
+
+    out = edges.copy()
+    for side, column in (("src", "src_isin"), ("dst", "dst_isin")):
+        out[column] = pd.Series([isin(s, d) for s, d in zip(out[side], out["valid_from"])], index=out.index, dtype="object")
+    return out, int(out[["src_isin", "dst_isin"]].isna().sum().sum())
 
 
 # ---- same_sector ------------------------------------------------------------------------------------------
@@ -102,7 +137,7 @@ def same_sector_edges(ann: pd.DataFrame, sessions, sector_map: dict, built_at=No
                 parts.append((a_, b_, "same_sector", l, en, np.nan, f"announcement INDUSTRY: {sector}", built_at, code_commit))
     if not parts:
         return _empty()
-    df = pd.DataFrame(parts, columns=EDGE_COLUMNS)
+    df = _frame(parts)
     return df.sort_values(["src", "dst", "valid_from"], kind="stable").reset_index(drop=True)
 
 
@@ -192,7 +227,7 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
             excluded[T] = dropped
     if not parts:
         return _empty()
-    return pd.DataFrame(parts, columns=EDGE_COLUMNS)
+    return _frame(parts)
 
 
 # ---- slots that K2 does not fill --------------------------------------------------------------------------
@@ -202,32 +237,9 @@ def index_comembership_edges(*_args, **_kwargs):
 
 
 def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd.DataFrame:
-    """same_promoter_group from the verified CSV rows only (verified = true with a verified_on date; the example row is skipped).
-    A row with an empty valid_from starts at its verified_on date, never backdated (O-2); a stated valid_from is the source
-    document's date and is used as stated."""
-    df = pd.read_csv(path, dtype=str, keep_default_na=False)
-    df = df[df["verified"].str.lower() == "true"]
-    df = df[df["verified_on"] != ""]
-    df = df[~df["group"].str.startswith("EXAMPLE")]
-    built_at = built_at or datetime.now(timezone.utc).isoformat()
-    parts = []
-    for grp, g in df.groupby("group", sort=True):
-        g = g.copy()
-        g["vf"] = [pd.Timestamp(a) if a else pd.Timestamp(b) for a, b in zip(g["valid_from"], g["verified_on"])]
-        g["vt"] = [pd.Timestamp(a) if a else pd.NaT for a in g["valid_to"]]
-        rows = list(g[["symbol", "vf", "vt"]].itertuples(index=False))
-        for x in range(len(rows)):
-            for y in range(x + 1, len(rows)):
-                (s1, f1, t1), (s2, f2, t2) = rows[x], rows[y]
-                if s1 == s2:
-                    continue
-                lo = max(f1, f2)
-                hi = t1 if pd.isna(t2) else (t2 if pd.isna(t1) else min(t1, t2))
-                if pd.notna(hi) and not lo < hi:
-                    continue
-                a_, b_ = sorted((s1, s2))
-                parts.append((a_, b_, "same_promoter_group", lo, hi, np.nan, f"promoter group {grp}", built_at, code_commit))
-    return pd.DataFrame(parts, columns=EDGE_COLUMNS) if parts else _empty()
+    """same_promoter_group edges through K1's loader (kg/promoter.py), the one reader of the CSV: its rules decide what is used."""
+    from kg.promoter import load_promoter_groups                  # imported here: kg.promoter imports this module
+    return load_promoter_groups(path, built_at=built_at, code_commit=code_commit)[0]
 
 
 # ---- storage ----------------------------------------------------------------------------------------------
