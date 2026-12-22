@@ -34,6 +34,8 @@ class World:
         self.manifests.mkdir()
         self.ca = tmp / "ca"
         self.ca.mkdir()
+        self.provisional = tmp / "provisional"          # ANN-1: the unfinished day's announcements
+        self.provisional.mkdir()
         self.holidays = tmp / "holidays"
         self.holidays.mkdir()
         (self.holidays / "nse_holidays_2026.json").write_text(json.dumps(
@@ -60,6 +62,7 @@ class World:
         mp.setattr(rdr, "_today", lambda: self.day)
         mp.setattr(daily, "_now", lambda: self.now)
         mp.setattr(daily, "CORPORATE_ACTIONS_DIR", self.ca)
+        mp.setattr(daily, "ANNOUNCEMENTS_PROVISIONAL_DIR", self.provisional)
         mp.setattr(daily, "nse_holidays_path", lambda y: self.holidays / f"nse_holidays_{y}.json")
         mp.setattr(daily, "OWNER_FILE", str(self.owner))
         mp.setattr(subprocess, "run", self._run)
@@ -93,13 +96,21 @@ class World:
             (self.dirs[step.name] / f"{self.day:%Y-%m}.parquet").write_bytes(b"x")
             rec = "ok"
         elif step.name == "announcements":
-            frame = self.announcements.copy()
-            frame.to_parquet(self.dirs[step.name] / f"announcements_{day}_{day}.parquet")
+            end = date.fromisoformat(args[args.index("--end") + 1])
+            folder = self.provisional if "--provisional" in args else self.dirs[step.name]
+            frame = self.announcements
+            when = pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date
+            frame[(when >= day) & (when <= end)].to_parquet(folder / f"announcements_{day}_{end}.parquet")
             rec = "ok"
         else:
             (self.dirs[step.name] / f"{day}.parquet").write_bytes(b"x")
             rec = "ok"
-        if step.has_manifest:
+        if step.name == "announcements":
+            end = date.fromisoformat(args[args.index("--end") + 1])
+            log = self.provisional / "_manifest.jsonl" if "--provisional" in args else self.manifests / "announcements.jsonl"
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"trade_date": f"{day}_{end}", "status": rec}) + "\n")
+        elif step.has_manifest:
             key = f"{day}_{day}" if step.name == "announcements" else (f"{day:%Y-%m}-01" if step.name == "nsdl_fpi" else str(day))
             with open(self.manifests / f"{step.name}.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"trade_date": key, "status": rec}) + "\n")
@@ -178,7 +189,7 @@ def test_a_real_day_runs_all_ten_ingesters_for_that_day_only_without_a_weekend_p
     world.ann([])
     assert world.run() == 0
     ing = world.ingest_calls()
-    assert [c[1] for c in ing] == [s.module for s in rdr.STEPS] and len(ing) == 10
+    assert [c[1] for c in ing] == [s.module for s in rdr.STEPS] + ["data.ingest_announcements"]       # ANN-1: final chunk, then D provisionally
     assert not any("--weekends" in c for c in ing)
     for c in ing:
         step = MODULE_STEP[c[1]]
@@ -186,8 +197,10 @@ def test_a_real_day_runs_all_ten_ingesters_for_that_day_only_without_a_weekend_p
             assert c == ["-m", "data.ingest_fii_dii"]
         elif step.name == "nsdl_fpi":
             assert c[2:4] == ["--start", "2026-12-01"] and "--refetch-start-month" in c
-        else:
+        elif step.name != "announcements":
             assert c[2:6] == ["--start", str(D), "--end", str(D)]
+    y = str(D - timedelta(days=1))
+    assert [c[2:] for c in ing if c[1] == "data.ingest_announcements"] == [["--start", y, "--end", y], ["--start", str(D), "--end", str(D), "--provisional"]]
 
 
 # ---------------------------------------------------------------------------------------------------------------- a missing file is a failure
@@ -449,7 +462,7 @@ def test_the_symbols_come_from_the_days_corporate_action_announcements(world):
         (D, "Record Date", "AAA"), (D, "Bonus", "BBB"), (D, "Stock split", "BBB"),
         (D, "Outcome of Board Meeting", "CCC"),                       # not a corporate-action subject
         (D, "Rights Issue", None),                                    # unresolved: no symbol
-        (D - timedelta(days=1), "Demerger", "DDD"),                   # another day
+        (D - timedelta(days=2), "Demerger", "DDD"),                   # another day, in no chunk of this run
         (D, "Record Date", "NEWCO"),                                  # no corporate-actions file yet: left to the weekly full scan
     ])
     assert world.run() == 0

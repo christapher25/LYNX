@@ -102,12 +102,11 @@ def test_a_failed_manifest_record_fails_even_with_a_file_present(world):
     assert world.run() == 1
 
 
-def test_known_gap_a_range_chunk_that_already_covers_the_day_stops_the_child_run(world):
-    """INFO: announcements stored as a range chunk that includes D (an earlier run) are accepted as 'present' and the ingester is not run again, so
-    announcements published after that earlier run wait for the weekly scan (the report says the same for a second daily run)."""
+def test_a_range_chunk_that_already_covers_the_day_does_not_stop_the_evening_fetch(world):
+    """ANN-1 (replaces R26's known gap): a stored chunk ending today is not trusted; D is fetched again, provisionally."""
     pd.DataFrame(columns=["PUBLISHED_DATE", "CATEGORY", "TICKER"]).to_parquet(world.dirs["announcements"] / f"announcements_{D - timedelta(days=3)}_{D}.parquet")
     world.run()
-    assert not any(c[1] == "data.ingest_announcements" for c in world.calls)
+    assert any(c[1] == "data.ingest_announcements" and "--provisional" in c for c in world.calls)
 
 
 # ------------------------------------------------------------------------------------------------------------------ atomic writes
@@ -530,6 +529,9 @@ def test_the_ingester_command_lines_use_the_day_only_and_never_the_weekend_pass(
             assert c[2:] == []
         elif c[1] == "data.ingest_nsdl_fpi":
             assert c[2:4] == ["--start", f"{D:%Y-%m}-01"]
+        elif c[1] == "data.ingest_announcements":
+            assert c[2:] in (["--start", str(D - timedelta(days=1)), "--end", str(D - timedelta(days=1))],
+                             ["--start", str(D), "--end", str(D), "--provisional"])
         else:
             assert c[2:] == ["--start", str(D), "--end", str(D)]
 

@@ -6,11 +6,13 @@ are reused, not copied).
 The day D defaults to today in IST. Per run:
   1. D a weekend or a holiday of the committed list (config.nse_holidays_path, through the forward log's extend_calendar): log "holiday,
      nothing to do", record it in the state file, exit 0. D's year without a usable committed list is REFUSED (never guessed).
-  2. The ten ingesters (rdr.STEPS, announcements included) for D only: `--start D --end D`, no --weekends pass; nsdl_fpi keeps its monthly
+  2. The ten ingesters (rdr.STEPS) for D only: `--start D --end D`, no --weekends pass (announcements: see 3); nsdl_fpi keeps its monthly
      fetch and its lag rule (a warning); fii_dii captures the day. A missing file for D is a FAILURE ("not yet published"), also when the
      ingester records `empty` or `holiday`; only a source in HOLIDAY_RECORD_OK may legitimately record `holiday` on a session.
-  3. Corporate actions only for the symbols named in D's corporate-action announcements (CA_TERMS): the announcements of D itself are
-     read (`--start D --end D`; announcements that NSE publishes after the run are left to the weekly full scan, which stays on Sunday).
+  3. Announcements (ANN-1): a final chunk never holds an unfinished day, so the final fetch ends YESTERDAY (IST) and starts after the
+     newest chunk on disk. When D is today, D is also fetched into the provisional folder, read by the corporate-actions step only.
+     Corporate actions run only for the symbols named (CA_TERMS) in D's announcements and in the final chunks not yet acted on (state
+     ann_unacted_from), so an announcement published after the evening run is acted on by the next run.
   4. The rest of the weekly chain, as it is (rebuilds, then the history guard); the first weekly step, the all-symbol
      corporate-actions refresh, is replaced by step 3. A step that cannot run incrementally runs in full.
   5. A checkpoint keyed by D lets a rerun skip completed steps; the guard always runs again.
@@ -40,7 +42,7 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import CORPORATE_ACTIONS_DIR, OWNER_FILE, nse_holidays_path  # noqa: E402
+from config import ANNOUNCEMENTS_PROVISIONAL_DIR, CORPORATE_ACTIONS_DIR, OWNER_FILE, nse_holidays_path  # noqa: E402
 from scripts import run_data_refresh as rdr  # noqa: E402
 from vanta import forward_log as fl  # noqa: E402
 
@@ -344,18 +346,30 @@ def is_ca_subject(category, text) -> bool:
     return any(term in c or term in x for term in CA_TERMS)
 
 
-def ca_symbols(day: date) -> tuple[list[str], list[str]]:
-    """(symbols to refresh, symbols named but without a corporate-actions file yet) from D's corporate-action announcements."""
+def _read_announcements(path: Path) -> pd.DataFrame:
+    have_cols = set(pq.read_schema(path).names)
+    if "CATEGORY" not in have_cols:                       # per file: merged with others a missing column would become silent blanks
+        raise KeyError(f"{path.name}: no CATEGORY column")
+    return pd.read_parquet(path, columns=[c for c in ("PUBLISHED_DATE", "CATEGORY", "TEXT", "TICKER") if c in have_cols])
+
+
+def ca_symbols(day: date, since: date | None = None) -> tuple[list[str], list[str]]:
+    """(symbols to refresh, symbols named but without a corporate-actions file yet) from the corporate-action announcements of D (final
+    chunks and D's provisional file) and, from `since`, of every final chunk not yet acted on."""
     frames = []
     for a, b, name in rdr.chunk_files("announcements"):
-        if a <= day <= b:
-            path = Path(rdr.DATA_DIRS["announcements"]) / name
-            have_cols = set(pq.read_schema(path).names)
-            frames.append(pd.read_parquet(path, columns=[c for c in ("PUBLISHED_DATE", "CATEGORY", "TEXT", "TICKER") if c in have_cols]))
+        unacted = since is not None and b >= since
+        if unacted or a <= day <= b:
+            frame = _read_announcements(Path(rdr.DATA_DIRS["announcements"]) / name)
+            when = pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date
+            frames.append(frame[(when == day) | ((when >= since) if unacted else False)])
+    provisional = Path(ANNOUNCEMENTS_PROVISIONAL_DIR) / f"announcements_{day}_{day}.parquet"
+    if provisional.exists():
+        frame = _read_announcements(provisional)
+        frames.append(frame[pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day])
     if not frames:
         return [], []
-    frame = pd.concat(frames)
-    frame = frame[pd.to_datetime(frame["PUBLISHED_DATE"]).dt.date == day]
+    frame = pd.concat(frames, ignore_index=True)
     cats = frame["CATEGORY"]                                           # a chunk without CATEGORY is an error (a notice), never a silent skip
     texts = frame["TEXT"] if "TEXT" in frame else pd.Series([None] * len(frame), index=frame.index)
     hit = frame[pd.Series([is_ca_subject(c, x) for c, x in zip(cats, texts)], index=frame.index, dtype=bool)]
@@ -363,6 +377,47 @@ def ca_symbols(day: date) -> tuple[list[str], list[str]]:
     have = {p.stem.lower(): p.stem for p in Path(CORPORATE_ACTIONS_DIR).glob("*.parquet")}     # case-insensitive; the file's own spelling goes on
     found = sorted({have[s.lower()] for s in named if s.lower() in have})
     return found, [s for s in named if s.lower() not in have]
+
+
+# ------------------------------------------------------------------------------------------ announcements (ANN-1)
+def _announcements(step: rdr.Step, day: date, timeout: int) -> tuple[int, str | None]:
+    """(exit code, problem). Final chunks up to yesterday (IST); D itself, when it is today, only into the provisional folder."""
+    import subprocess
+    today = _now().date()
+    end = today - timedelta(days=1)
+    _, newest = rdr.effective_start(step, end, today)
+    start = newest + timedelta(days=1) if newest else end
+
+    def child(a: date, b: date, *flags: str) -> int:
+        cmd = [sys.executable, "-m", step.module, "--start", a.isoformat(), "--end", b.isoformat(), *flags]
+        logger.info("step {}: {}", step.name, " ".join(cmd[1:]))
+        try:
+            return subprocess.run(cmd, cwd=str(rdr.REPO_ROOT), timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            logger.error("step {} timed out after {}s", step.name, timeout)
+            return 124
+
+    if start <= end:
+        pending = rdr.read_state().get("ann_unacted_from")
+        rdr.update_state(ann_unacted_from=min(pending or start.isoformat(), start.isoformat()))      # before the fetch: a crash loses nothing
+        rc = child(start, end)
+        if rc != 0:
+            return rc, None
+        missing = [d for d in (start + timedelta(days=i) for i in range((end - start).days + 1)) if not _has_file(step, d)]
+        if missing:
+            return 0, f"not yet published: no file for {missing[0]}..{missing[-1]}"
+    else:
+        logger.info("step {}: chunks on disk end {}; nothing new to fetch", step.name, newest)
+    if day != today:
+        return 0, None
+    rc = child(day, day, "--provisional")
+    if rc != 0:
+        return rc, None
+    folder = Path(ANNOUNCEMENTS_PROVISIONAL_DIR)
+    status, error = rdr.last_records(folder / "_manifest.jsonl").get(f"{day}_{day}", (None, ""))
+    if status != "ok" or not (folder / f"announcements_{day}_{day}.parquet").exists():
+        return 0, f"not yet published: no provisional file for {day} (manifest status {status or 'none'}) {error[:200]}"
+    return 0, None
 
 
 # ------------------------------------------------------------------------------------------ run
@@ -438,8 +493,11 @@ def _run_daily(args, day: date, tail) -> int:
         rdr._heartbeat()
         rdr.update_state(in_progress={"day": str(day), "step": name})
         began = time.monotonic()
-        if step.range_chunks and _has_file(step, day):
-            logger.info("step {}: a chunk covering {} is already on disk; no child run", step.name, day)
+        if step.range_chunks:
+            rc, problem = _announcements(step, day, timeout)
+            if rc != 0:
+                logger.error("step {} FAILED with exit code {}", step.name, rc)
+                return _fail(day, step.name, rc, tail, final)
         else:
             cmd = [sys.executable, "-m", step.module] + _ingest_args(step, day)
             logger.info("step {}: {}", step.name, " ".join(cmd[1:]))
@@ -451,7 +509,8 @@ def _run_daily(args, day: date, tail) -> int:
             if rc != 0:
                 logger.error("step {} FAILED with exit code {}: {}", step.name, rc, " ".join(cmd[1:]))
                 return _fail(day, step.name, rc, tail, final)
-        problem = ingest_problem(step, day)
+        if not step.range_chunks:
+            problem = ingest_problem(step, day)
         if problem:
             logger.error("step {} FAILED: {}", step.name, problem)
             return _fail(day, step.name, 1, tail, final)
@@ -463,7 +522,8 @@ def _run_daily(args, day: date, tail) -> int:
 
     if "corporate_actions" not in completed:
         rdr.update_state(in_progress={"day": str(day), "step": "corporate_actions"})
-        symbols, unfiled = ca_symbols(day)
+        pending = rdr.read_state().get("ann_unacted_from")
+        symbols, unfiled = ca_symbols(day, date.fromisoformat(pending) if pending else None)
         if unfiled:
             logger.info("corporate actions: {} named symbol(s) have no corporate-actions file yet and are left to the weekly full scan: {}",
                         len(unfiled), unfiled)
@@ -480,6 +540,7 @@ def _run_daily(args, day: date, tail) -> int:
                 logger.error("corporate actions FAILED with exit code {}", rc)
                 return _fail(day, "corporate_actions", rc, tail, final)
         step_done("corporate_actions")
+        rdr.update_state(ann_unacted_from=None)
 
     chain = [(n, c) for n, c in rdr.downstream_commands(day) if n != "corporate_actions"]
     ns = SimpleNamespace(restart_downstream=False)
