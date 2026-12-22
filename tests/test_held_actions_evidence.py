@@ -88,31 +88,63 @@ def test_the_script_writes_only_into_its_output_folder():
         H.check_out_dir(Path(H.ROOT) / "data" / "x")
 
 
-def test_the_table_separates_what_is_not_applied_from_what_is_applied_and_still_jumps():
-    def bars(first_open, adj_first=None, adj_before=100.0):
-        f = _px([("2024-01-05", 100.0, 100.0, adj_before), ("2024-01-15", first_open, 100.0, first_open if adj_first is None else adj_first)])
-        return f.assign(OPEN=f["CLOSE"], ISIN=["INE000A01018", "INE000A01026"], SERIES="EQ")
-    prices = {"HELD": bars(10.5), "BARE": bars(10.0), "DEMG": bars(10.0), "TWICE": bars(10.0, adj_before=1.0)}
-    windows = {s: [(f"INE00{i}A01018", "2020-01-01", "2024-01-05"), (f"INE00{i}A01026", "2024-01-15", "2026-01-01")]
-               for i, s in enumerate(("HELD", "BARE", "DEMG", "TWICE"))}
+def _bars(rows):
+    return pd.DataFrame(rows, columns=["DATE", "SERIES", "OPEN", "CLOSE", "PREV_CLOSE", "ISIN"]).assign(DATE=lambda d: pd.to_datetime(d["DATE"]))
+
+
+def _one(symbol, bars, adjusted, subject, ex_date, held_factor=None, universe=()):
+    windows = {symbol: [("INE000A01018", "2020-01-01", "2024-01-08"), ("INE000A01026", "2024-01-09", "2026-01-01")]}
     empty = pd.DataFrame(columns=["ex_date", "raw_subject", "face_value"])
-    feed = {"DEMG": pd.DataFrame([("2024-01-12", "Scheme Of Arrangement - Demerger", "10")], columns=empty.columns),
-            "TWICE": pd.DataFrame([("2024-01-15", "Face Value Split Rs.10/- To Re.1/-", "10")], columns=empty.columns)}
+    feed = pd.DataFrame([(ex_date, subject, "10")], columns=empty.columns) if subject else empty
     ann = pd.DataFrame(columns=["PUBLISHED_DATE", "TICKER", "COMPANY_NAME", "CATEGORY", "TEXT", "ATTACHMENT_URL"])
-    held = [{"symbol": "HELD", "ex_date": "2024-01-10", "combined_factor": 0.1, "new_factor": 0.1, "action_type": "split",
-             "raw_subject": "Split", "ex_session_date": None}]
-    sessions = [pd.Timestamp("2024-01-05"), pd.Timestamp("2024-01-15")]
-    table, counts = H.build(held, windows, prices.__getitem__, prices.__getitem__, lambda s: feed.get(s, empty), ann, {2024: {"BARE"}}, sessions)
-    got = table.set_index("symbol")
-    assert got["verdict"].to_dict() == {"HELD": "SUPPORTED", "BARE": "NO EVIDENCE", "DEMG": "NOT A SPLIT", "TWICE": "SUPPORTED"}
-    assert got.loc["HELD", "fit"] == pytest.approx(1.05) and got.loc["HELD", "isin_changed"] == "yes" and got.loc["HELD", "gap_sessions"] == 1
-    assert got.loc["TWICE", "applied_factor"] == pytest.approx(0.01) and got.loc["HELD", "applied_factor"] == pytest.approx(1.0)
-    assert pd.isna(got.loc["BARE", "proposed_factor"]) and pd.isna(got.loc["DEMG", "proposed_factor"])
-    assert table["symbol"].iloc[0] == "BARE" and counts["ordinary_isin_changes"] == 4
+    held = [] if held_factor is None else [{"symbol": symbol, "ex_date": ex_date, "combined_factor": held_factor, "new_factor": held_factor,
+                                            "action_type": "split", "raw_subject": "held", "ex_session_date": None}]
+    sessions = list(bars.drop_duplicates("DATE")["DATE"])
+    return H.build(held, windows, lambda s: H.equity_bars(bars), lambda s: adjusted, lambda s: feed, ann, {2024: set(universe)}, sessions)
+
+
+def test_an_isin_change_one_session_after_the_ex_date_is_measured_on_the_ex_date():
+    bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-08", "EQ", 10.2, 10.4, 100.0, "INE000A01018"),
+                  ("2024-01-09", "EQ", 10.4, 10.5, 10.4, "INE000A01026")])
+    bars.loc[1, "SERIES"] = "BE"                                    # the adjusted EQ file skips the ex date, so it jumps on the ISIN-change day
+    adjusted = bars[bars["SERIES"] == "EQ"].assign(ADJ_CLOSE=[100.0, 10.5])
+    table, _ = _one("LATE", bars, adjusted, None, "2024-01-08", held_factor=0.1)
+    row = table.iloc[0]
+    assert row["old_isin"] == "INE000A01018"                        # the ISIN change (01-09) was matched to the held action
+    assert len(table) == 1 and row["measured_on"] == "2024-01-08" and row["move"] == pytest.approx(0.102) and row["verdict"] == "SUPPORTED"
+    assert row["remaining_factor"] == pytest.approx(0.1) and row["gap_sessions"] == 1
+
+
+def test_a_bonus_applied_and_a_split_held_leaves_only_the_split():
+    bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-09", "EQ", 5.0, 5.1, 100.0, "INE000A01026")])
+    adjusted = bars.assign(ADJ_CLOSE=bars["CLOSE"] * [0.5, 1.0])                        # the 1:1 bonus is already applied
+    table, counts = _one("BOTH", bars, adjusted, "Bonus 1:1 And Face Value Split Rs.10/- To Re.1/-", "2024-01-09", held_factor=0.05, universe=("BOTH",))
+    row = table.iloc[0]
+    assert row["applied_factor"] == pytest.approx(0.5) and row["remaining_factor"] == pytest.approx(0.1) and row["section"] == "A"
     text = H.markdown(table, counts)
-    a_part, b_part = text.split("## B. Already applied")
-    assert "| TWICE |" in b_part and "| TWICE |" not in a_part and "| HELD |" in a_part and "555 against 498" not in text
-    assert "## Demergers, dividends and schemes (no factor) (1)" in text and "never apply the stated factor on top of it" in text
+    assert "1. BOTH" in text and "remains 0.1" in text and "applied today 0.5" in text and "in the universe" in text
+
+
+def test_a_row_already_right_says_why_it_still_jumps():
+    bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-09", "BE", 10.0, 12.0, 100.0, "INE000A01026"),
+                  ("2024-01-10", "BE", 14.0, 17.0, 12.0, "INE000A01026"), ("2024-01-11", "BE", 19.0, 24.0, 17.0, "INE000A01026"),
+                  ("2024-01-12", "EQ", 25.0, 30.0, 24.0, "INE000A01026")])
+    adjusted = bars[bars["SERIES"] == "EQ"].assign(ADJ_CLOSE=[10.0, 30.0])              # EQ rows only, factor 0.1 applied
+    table, _ = _one("SKIP", bars, adjusted, "Face Value Split Rs.10/- To Re.1/-", "2024-01-09")
+    row = table.iloc[0]
+    assert row["section"] == "B" and row["remaining_factor"] == pytest.approx(1.0) and row["cause"].startswith("3 session(s) traded in BE")
+    jumped = bars.assign(CLOSE=[100.0, 12.0, 40.0, 41.0, 42.0])                          # one session inside the gap really jumps
+    table, _ = _one("SKIP", jumped, jumped[jumped["SERIES"] == "EQ"].assign(ADJ_CLOSE=[10.0, 42.0]), "Face Value Split Rs.10/- To Re.1/-", "2024-01-09")
+    assert table.iloc[0]["cause"].startswith("NOT EXPLAINED")
+
+
+def test_no_stated_ratio_stays_held_and_the_demerger_is_listed_apart():
+    bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-09", "EQ", 10.0, 10.0, 100.0, "INE000A01026")])
+    adjusted = bars.assign(ADJ_CLOSE=bars["CLOSE"])
+    bare, counts = _one("BARE", bars, adjusted, None, "2024-01-09")
+    assert bare.iloc[0]["section"] == "C" and pd.isna(bare.iloc[0]["remaining_factor"]) and counts["ordinary_isin_changes"] == 1
+    demg, counts = _one("DEMG", bars, adjusted, "Scheme Of Arrangement - Demerger", "2024-01-09")
+    assert demg.iloc[0]["verdict"] == "NOT A SPLIT" and "## Demergers, dividends and schemes (no factor) (1)" in H.markdown(demg, counts)
 
 
 def test_nse_figures_come_from_every_equity_series_and_the_jump_from_the_adjusted_file_itself():

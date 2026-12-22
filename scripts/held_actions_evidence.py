@@ -150,6 +150,28 @@ def check_out_dir(out_dir: Path) -> Path:
     return out_dir
 
 
+def jump_cause(bars: pd.DataFrame, adjusted: pd.DataFrame, day, ex_date, applied: float) -> str:
+    """Why a row whose factor is already right still jumps in the adjusted file: the file holds EQ rows only. Walk every session of the share
+    between the two adjusted rows around `day`, with the applied factor taken out on the ex date."""
+    a = adjusted.sort_values("DATE", kind="stable")
+    before, after = a[a["DATE"] < pd.Timestamp(day)], a[a["DATE"] >= pd.Timestamp(day)]
+    if not len(before) or not len(after):
+        return "NOT EXPLAINED: no adjusted rows on both sides"
+    span = bars[(bars["DATE"] >= before["DATE"].iloc[-1]) & (bars["DATE"] <= after["DATE"].iloc[0])].sort_values("DATE", kind="stable")
+    other = span[span["SERIES"] != "EQ"]
+    steps = (span["CLOSE"] / span["CLOSE"].shift(1)).iloc[1:]
+    dates = span["DATE"].iloc[1:]
+    ex_rows = dates[dates >= pd.Timestamp(ex_date)].index
+    if len(ex_rows) and span["DATE"].iloc[0] < pd.Timestamp(ex_date):
+        steps.loc[ex_rows[0]] = steps.loc[ex_rows[0]] / applied
+    big = steps[(steps > JUMP_HIGH) | (steps < JUMP_LOW)]
+    if len(big):
+        return f"NOT EXPLAINED: one session moves {big.iloc[0]:.3g}x on {span.loc[big.index[0], 'DATE'].date()}"
+    if not len(other):
+        return "NOT EXPLAINED: no trading in another series between the two adjusted rows"
+    return f"{len(other)} session(s) traded in {'/'.join(sorted(set(other['SERIES'])))} that the adjusted EQ file skips; no single session jumps"
+
+
 def _feed_ratio(actions: pd.DataFrame, day) -> tuple:
     """(factor, ex date, subjects, other subjects) from the corporate-actions feed, ex date from 200 days before `day` to 10 after."""
     ex = pd.to_datetime(actions["ex_date"])
@@ -191,15 +213,14 @@ def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.D
     cases += [(c[0], c[3], None, c) for c in jumps if c not in used]
     rows = []
     for symbol, day, h, change in cases:
-        ev = price_evidence(bars_of(symbol), adjusted_of(symbol), day)
         said = ann[ann["TICKER"] == symbol]
         factor, kind, source, ex_date, other = None, None, "", None, []
-        feed_factor, feed_ex, subjects, other = _feed_ratio(actions_of(symbol), day)
+        feed_factor_, feed_ex, subjects, other = _feed_ratio(actions_of(symbol), day)
         if h is not None:
             factor, kind, ex_date = float(h.get("combined_factor") or h["new_factor"]), h["action_type"], h["ex_date"]
             source = f"held list (row21 proposed_changes.json) {symbol} {h['ex_date']}: \"{h['raw_subject']}\""
-        elif feed_factor is not None:
-            factor, kind, ex_date = feed_factor, "split/bonus", feed_ex
+        elif feed_factor_ is not None:
+            factor, kind, ex_date = feed_factor_, "split/bonus", feed_ex
             source = f"data/raw/corporate_actions/{symbol}.parquet {feed_ex}: " + "; ".join(f'"{s}"' for s in subjects)
         else:
             factor, quote, url = _announced_ratio(said, day)
@@ -207,22 +228,39 @@ def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.D
                 kind, source = "consolidation" if factor > 1 else "split", f"announcements on disk, {url} \"{quote}\""
         if factor is None and other:
             kind, source = "demerger/dividend/scheme", " | ".join(other)
+        # the price is measured on the EX date; only without one, on the resume or ISIN-change day
+        bars, adjusted = bars_of(symbol), adjusted_of(symbol)
+        measured = ex_date or day
+        ev = price_evidence(bars, adjusted, measured)
+        jump = price_evidence(bars, adjusted, day)["adj_ratio"]
+        gap = None if ev["last_date"] is None or ev["resume_date"] is None else gap_sessions(sessions, ev["last_date"], ev["resume_date"])
+        span = sorted(pd.Timestamp(d) for d in (day, measured))
+        applied = applied_factor(adjusted, span[0], span[1])
+        remaining = None if factor is None or not applied else factor / applied
+        result = "NOT A SPLIT" if kind == "demerger/dividend/scheme" else verdict(factor, ev["implied_factor"], ev["move"], gap)
+        if result == "NOT A SPLIT":
+            section, cause = "D", ""
+        elif remaining is not None and abs(remaining - 1) <= TOLERANCE:
+            section, cause = "B", jump_cause(bars, adjusted, day, measured, applied)
+        elif remaining is not None and result in ("CONFIRMED BY NSE", "SUPPORTED"):
+            section, cause = "A", ""
+        else:
+            section, cause = "C", "no stated ratio" if factor is None else "applied factor unknown (no adjusted rows)" if remaining is None else \
+                f"{result.lower()}: fit {'n/a' if ev['move'] is None else format(ev['move'] / factor, '.3g')}, gap {gap} session(s)"
         names = said["COMPANY_NAME"].dropna()
         years = sorted(y for y, syms in universe.items() if symbol in syms)
-        gap = None if ev["last_date"] is None or ev["resume_date"] is None else gap_sessions(sessions, ev["last_date"], ev["resume_date"])
-        span = sorted(pd.Timestamp(d) for d in (day, ex_date or day))
-        applied = applied_factor(adjusted_of(symbol), span[0], span[1])
         rows.append({
-            "symbol": symbol, "company": names.iloc[-1] if len(names) else "", "type": kind or "unknown", "ex_date": ex_date or "",
-            "resume_date": ev["resume_date"], "stated_factor": factor, "proposed_factor": factor if kind != "demerger/dividend/scheme" else None,
-            "last_close": ev["last_close"], "nse_prev_close": ev["prev_close"], "implied_factor": ev["implied_factor"],
-            "move": ev["move"], "fit": None if factor is None or ev["move"] is None else ev["move"] / factor, "isin_changed": ev["isin_changed"],
-            "gap_sessions": gap, "applied_factor": applied, "adjusted_move": ev["adj_ratio"], "old_isin": change[1] if change else "", "new_isin": change[2] if change else "",
+            "symbol": symbol, "company": names.iloc[-1] if len(names) else "", "section": section, "type": kind or "unknown",
+            "ex_date": ex_date or "", "measured_on": ev["resume_date"] or "", "stated_factor": factor, "applied_factor": applied,
+            "remaining_factor": remaining if result != "NOT A SPLIT" else None, "verdict": result, "cause": cause,
+            "proposed_factor": remaining if section == "A" else None,
+            "last_close": ev["last_close"], "nse_prev_close": ev["prev_close"], "implied_factor": ev["implied_factor"], "move": ev["move"],
+            "fit": None if factor is None or ev["move"] is None else ev["move"] / factor, "isin_changed": "yes" if change else ev["isin_changed"],
+            "gap_sessions": gap, "adjusted_move": jump, "old_isin": change[1] if change else "", "new_isin": change[2] if change else "",
             "universe_years": " ".join(map(str, years)), "held_on_16_nov": h is not None, "source": source,
-            "verdict": "NOT A SPLIT" if kind == "demerger/dividend/scheme" else verdict(factor, ev["implied_factor"], ev["move"], gap),
         })
     table = pd.DataFrame(rows)
-    table = table.assign(_u=table["universe_years"] == "").sort_values(["_u", "symbol", "resume_date"], kind="stable").drop(columns="_u")
+    table = table.assign(_u=table["universe_years"] == "").sort_values(["_u", "symbol", "measured_on"], kind="stable").drop(columns="_u")
     jumped = {c[0] for c in jumps}
     counts = {"held": len(held), "ordinary_isin_changes": len(changes), "with_jump": len(jumps),
               "jump_symbols_in_universe": sum(any(s in v for v in universe.values()) for s in jumped), "rows": len(table)}
@@ -237,28 +275,29 @@ def markdown(table: pd.DataFrame, counts: dict) -> str:
 
     def block(title: str, part: pd.DataFrame) -> list:
         head = list(table.columns)
-        return [f"\n### {title} ({len(part)})\n", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
+        return [f"\n## {title} ({len(part)})\n", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
                ["| " + " | ".join(cell(v) for v in r) + " |" for r in part.itertuples(index=False)]
 
-    split = table["verdict"] != "NOT A SPLIT"
-    inside = table["universe_years"] != ""
-    applied = table["applied_factor"].notna() & ((table["applied_factor"].astype(float) - 1).abs() > TOLERANCE)
+    parts = {s: table[table["section"] == s] for s in "ABCD"}
     lines = ["# HELD-ACTIONS: evidence list. Nothing is applied; approve or refuse line by line.", "",
              f"Held on 16 November: {counts['held']}. Ordinary-share ISIN changes (same symbol): {counts['ordinary_isin_changes']}; with an adjusted move "
              f"above {JUMP_HIGH}x or below {JUMP_LOW}x: {counts['with_jump']} ({counts['jump_symbols_in_universe']} symbols in the universe). Rows: {counts['rows']}.",
              "Verdicts: " + ", ".join(f"{k} {v}" for k, v in table["verdict"].value_counts().items()) + ".",
              "", "- CONFIRMED BY NSE: NSE restated PREV_CLOSE and it matches the stated factor within 0.5%.",
-             f"- SUPPORTED: not restated; first-day open / last close agrees with the stated factor (fit {FIT_LOW}-{FIT_HIGH}), at most {MAX_GAP} sessions apart.",
-             f"- CONTRADICTED: restated to another ratio, or (at most {MAX_GAP} sessions apart) the fit is outside the band.",
+             f"- SUPPORTED: not restated; open on the ex date / last close before it agrees with the stated factor (fit {FIT_LOW}-{FIT_HIGH}), at most {MAX_GAP} sessions.",
+             f"- CONTRADICTED: restated to another ratio, or (at most {MAX_GAP} sessions) the fit is outside the band.",
              "- NO EVIDENCE: no stated factor, no price, a longer gap, or a factor too close to 1 to see. No ratio is ever taken from the price.",
-             "- applied_factor is what our adjusted file applies to earlier dates today (1 = nothing).",
-             "- stated_factor is the TOTAL the documents give for that date. Where applied_factor is not 1, part of it may already be in our data: "
-             "never apply the stated factor on top of it."]
-    for title, part in (("A. Held or missing: nothing applied today", table[split & ~applied]),
-                        ("B. Already applied, and the adjusted price still jumps (check for a double count or a wrong factor; no change is proposed)",
-                         table[split & applied])):
-        lines += [f"\n## {title} ({len(part)})"] + block("In the universe", part[inside]) + block("Outside the universe", part[~inside])
-    lines += block("Demergers, dividends and schemes (no factor)", table[~split])
+             "- stated = the TOTAL the documents give; applied = what our data applies today; **remaining = stated / applied. Only the remaining factor is "
+             "ever applied, never the stated total on top.**"]
+    lines += [f"\n## A. The owner decides ({len(parts['A'])})", ""]
+    for n, r in enumerate(parts["A"].itertuples(index=False), 1):
+        where = f"in the universe ({r.universe_years})" if r.universe_years else "not in the universe"
+        lines.append(f"{n}. {r.symbol}{f' ({r.company})' if r.company else ''}, {r.ex_date or r.measured_on}: applied today {r.applied_factor:.4g}, "
+                     f"remains {r.remaining_factor:.4g} (stated {r.stated_factor:.4g}); {r.verdict}; {where}.")
+    lines += ["", "Evidence for section A:"] + block("A", parts["A"])[1:]
+    lines += block("B. Already right: nothing to do (the cause column says why the adjusted price still jumps)", parts["B"])
+    lines += block("C. Stays held: no evidence or contradicted (reason in the cause column)", parts["C"])
+    lines += block("Demergers, dividends and schemes (no factor)", parts["D"])
     return "\n".join(lines) + "\n"
 
 
