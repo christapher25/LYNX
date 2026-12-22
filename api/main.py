@@ -140,6 +140,11 @@ class RegisterBody(BaseModel):
     device_label: str = Field(min_length=1, max_length=200)
 
 
+class EnrolBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=128)
+
+
 class RefreshBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     refresh_token: str = Field(min_length=1, max_length=512)
@@ -343,6 +348,21 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         p = principal_of(request)
         try:
             return {"credential_id": need_auth().finish_registration(p.user_id, body.credential, body.device_label)}
+        except AuthRefused as exc:
+            refused(exc)
+
+    # ---- P-ENROL: the first passkey, without a session. Under /v1/auth/, so sign-in class for the limiter.
+    @app.post("/v1/auth/enrol/begin")
+    def enrol_begin(body: EnrolBody):
+        try:
+            return JSONResponse(content=json.loads(need_auth().begin_enrolment(body.code)))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/enrol/finish")
+    def enrol_finish(body: RegisterBody):
+        try:
+            return pair_out(need_auth().finish_enrolment(body.credential, body.device_label))
         except AuthRefused as exc:
             refused(exc)
 
