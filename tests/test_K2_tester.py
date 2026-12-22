@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import pytest
+from loguru import logger
 
 from kg import edges as E
 
@@ -173,7 +174,9 @@ def test_a_big_sector_expands_in_reasonable_time_and_each_pair_is_stored_once_so
 # ---- promoter reader ---------------------------------------------------------------------------------------------------------------------
 def _csv(tmp_path, rows):
     p = tmp_path / "pg.csv"
-    pd.DataFrame(rows, columns=["group", "symbol", "valid_from", "valid_to", "verified", "verified_on", "source"]).to_csv(p, index=False)
+    df = pd.DataFrame(rows, columns=["group", "symbol", "valid_from", "valid_to", "verified", "verified_on", "source"])
+    df = df.assign(isin=["INE000" + s[0] + "01001" for s in df["symbol"]], filled_by="filler", verified_by="checker", source_url="u", evidence_quote="q")     # K1's reader needs these
+    df.to_csv(p, index=False)
     return p
 
 
@@ -189,8 +192,13 @@ def test_promoter_group_of_three_gives_three_edges_from_the_latest_start_and_a_b
     assert len(ed) == 3 and set(zip(ed.src, ed.dst)) == {("A", "B"), ("A", "C"), ("B", "C")}
     assert pd.Timestamp(ed[(ed.src == "A") & (ed.dst == "B")].valid_from.iloc[0]).date() == date(2025, 4, 1)      # not backdated before B was verified
     bad = _csv(tmp_path, [("G", "A", "", "", "true", "not-a-date", "d"), ("G", "B", "", "", "true", "2025-04-01", "d")])
-    with pytest.raises(Exception):
-        E.load_promoter_edges(bad)
+    said = []
+    sink = logger.add(said.append, format="{message}")
+    try:
+        assert len(E.load_promoter_edges(bad)) == 0                                  # no edge comes from the bad row
+    finally:
+        logger.remove(sink)
+    assert [m.strip() for m in said] == ["promoter row 2 (G/A) skipped: verified without a valid verified_on date"]      # never silently
 
 
 def test_promoter_interval_that_ends_before_the_other_member_joins_gives_no_edge(tmp_path):

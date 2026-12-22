@@ -55,15 +55,6 @@ def test_the_sector_map_is_frozen():
     assert hashlib.sha256(raw).hexdigest() == SECTOR_MAP_SHA256, "the sector map is frozen: a change needs LEAD's sign-off and a new edge version"
 
 
-def test_as_of_caps_a_delisted_company_at_its_last_session():
-    e = _edge("A", "D")
-    ent = _entities()
-    assert len(E.as_of(e, date(2024, 3, 28), ent)) == 1
-    assert len(E.as_of(e, date(2024, 3, 29), ent)) == 0
-    assert len(E.as_of(_edge("A", "B"), date(2024, 6, 28), ent)) == 1
-    assert len(E.as_of(_edge("A", "ZZZ"), date(2024, 3, 29), ent)) == 1              # no spans at all is unknown, not delisted
-
-
 def test_an_empty_promoter_result_has_the_shared_columns_once(tmp_path):
     f = tmp_path / "p.csv"
     f.write_text("group,symbol,isin,verified,verified_on,verified_by,filled_by,source_url,evidence_quote,valid_from,valid_to\n", encoding="utf-8")
@@ -71,25 +62,29 @@ def test_an_empty_promoter_result_has_the_shared_columns_once(tmp_path):
     assert len(edges) == 0 and list(edges.columns) == E.EDGE_COLUMNS
 
 
-# ---- the delisted cap may not depend on the future -------------------------------------------------------------
-def test_the_cap_reads_nothing_after_the_day():
-    gap = [("INE000A01001", "A", "2023-01-02", "2024-06-28"), ("INE000G01007", "G", "2023-01-02", "2023-06-30")]
-    later = gap + [("INE000G01007", "G", "2024-01-02", "2024-06-28")]
-    e = _edge("A", "G")
-    for day in (date(2023, 6, 30), date(2023, 9, 1)):
-        assert len(E.as_of(e, day, K.build_entities(gap, as_of_day=day))) == len(E.as_of(e, day, K.build_entities(later)))
-    assert len(E.as_of(e, date(2023, 9, 1), K.build_entities(later))) == 0 and len(E.as_of(e, date(2024, 1, 2), K.build_entities(later))) == 1
+# ---- the delisted cap: only what traded ON the day -------------------------------------------------------------
+def _bars():
+    """Close by session x symbol. S and N are identical through 2024-03-29 and have no bar from 2024-03-25; S resumes later, N never does."""
+    days = pd.bdate_range("2024-03-01", "2024-05-31")
+    close = pd.DataFrame(100.0, index=days, columns=["A", "B", "S", "N"])
+    close.loc["2024-03-25":, ["S", "N"]] = float("nan")
+    close.loc["2024-05-02":, "S"] = 100.0
+    return close
 
 
-def test_a_symbol_that_keeps_trading_under_a_new_isin_is_not_capped():
-    ent = K.build_entities([("INE000A01001", "A", "2023-01-02", "2024-06-28"), ("INE000S01009", "S", "2023-01-02", "2023-06-30"),
-                            ("INE000S01017", "S", "2023-07-03", "2024-06-28")])
-    assert len(E.as_of(_edge("A", "S"), date(2024, 1, 2), ent)) == 1
+def test_two_suspended_symbols_alike_through_the_day_get_the_same_answer_whatever_happens_later():
+    close, day = _bars(), date(2024, 3, 29)
+    e = pd.concat([_edge("A", "B"), _edge("A", "S"), _edge("A", "N"), _edge("N", "S")], ignore_index=True)
+    live = E.as_of(e, day, traded=E.traded_on(close, day))
+    assert list(zip(live.src, live.dst)) == [("A", "B")]                            # either endpoint without a bar drops the edge
+    assert E.traded_on(close.loc[:pd.Timestamp(day)], day) == E.traded_on(close, day) == {"A", "B"}       # truncating after the day changes nothing
+    assert len(E.as_of(e, date(2024, 5, 2), traded=E.traded_on(close, date(2024, 5, 2)))) == 2            # S is back, N is not
 
 
-def test_a_listing_that_starts_after_the_day_is_unknown_not_delisted():
-    ent = K.build_entities([("INE000A01001", "A", "2023-01-02", "2024-06-28"), ("INE000N01004", "N", "2024-01-02", "2024-06-28")])
-    assert len(E.as_of(_edge("A", "N"), date(2023, 6, 1), ent)) == 1
+def test_without_traded_nothing_is_capped_and_a_day_without_bars_trades_nothing():
+    e = _edge("A", "N")
+    assert len(E.as_of(e, date(2024, 3, 29))) == 1
+    assert E.traded_on(_bars(), date(2024, 3, 30)) == set() and len(E.as_of(e, date(2024, 3, 30), traded=set())) == 0
 
 
 # ---- K1 follow-up: only ordinary shares have an entity ----------------------------------------------------------

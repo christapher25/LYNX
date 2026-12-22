@@ -58,7 +58,6 @@ def test_a_limit_above_the_number_of_ordinary_isins_keeps_them_all(tmp_path):
     assert list(pd.read_parquet(out / "entities" / "entities__v1.parquet").symbol) == ["A"]
 
 
-@pytest.mark.xfail(strict=True, reason="K1 r2 TESTER F1: a verified promoter row may name a bond or IN9 ISIN, which has no entity")
 def test_a_promoter_row_with_an_isin_that_can_have_no_entity_makes_no_edge(tmp_path):
     cols = ["group", "symbol", "isin", "valid_from", "valid_to", "source_url", "evidence_quote", "filled_by", "verified", "verified_by", "verified_on"]
     row = lambda sym, isin: ["G", sym, isin, "2020-01-01", "", "https://x", "q", "a", "true", "b", "2021-01-01"]

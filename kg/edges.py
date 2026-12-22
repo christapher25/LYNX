@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 from data.publication import usable_from_series
 
@@ -39,23 +40,25 @@ def _d(x):
 
 
 # ---- as_of ------------------------------------------------------------------------------------------------
-def as_of(edges: pd.DataFrame, day, entities: pd.DataFrame | None = None) -> pd.DataFrame:
+def as_of(edges: pd.DataFrame, day, traded: set | None = None) -> pd.DataFrame:
     """Exactly the edges with valid_from <= day < valid_to (an open valid_to never ends).
 
-    With `entities` (K1's table), an edge is also dropped when an endpoint SYMBOL had stopped trading: it has a span that started on or before `day`
-    and none contains it (the delisted cap). Only spans starting on or before `day` are read, so a later resumption changes nothing on earlier days.
-    A symbol with no such span is unknown, not delisted. The test is by symbol, not ISIN: a face-value split changes the ISIN while trading goes on."""
+    The delisted and suspended cap: `traded` is the set of symbols with a price bar ON `day` (traded_on), and an edge with either endpoint outside it is
+    dropped. Nothing after `day` is read. K1's entity table must NOT be used for this: its spans end at a symbol's last session, so it already knows
+    whether a suspended share traded again. WITHOUT `traded` NOTHING IS CAPPED, and the caller must cap."""
     t = _d(day)
     vf = pd.to_datetime(edges["valid_from"])
     vt = pd.to_datetime(edges["valid_to"])
     live = edges[(vf <= t) & (vt.isna() | (t < vt))]
-    if entities is None:
+    if traded is None:
         return live
-    start, end = pd.to_datetime(entities["valid_from"]), pd.to_datetime(entities["valid_to"])
-    started = set(entities.loc[start <= t, "symbol"])
-    trading = set(entities.loc[(start <= t) & (end.isna() | (t < end)), "symbol"])
-    gone = started - trading
-    return live[~live["src"].isin(gone) & ~live["dst"].isin(gone)]
+    return live[live["src"].isin(traded) & live["dst"].isin(traded)]
+
+
+def traded_on(close: pd.DataFrame, day) -> set:
+    """The symbols with a price bar on `day`, from a close frame of sessions x symbols. Only that day's row is read; a day with no row trades nothing."""
+    row = close[pd.to_datetime(close.index) == _d(day)]
+    return set(row.columns[row.notna().any(axis=0)])
 
 
 def attach_isins(edges: pd.DataFrame, entities: pd.DataFrame) -> tuple[pd.DataFrame, int]:
@@ -237,9 +240,13 @@ def index_comembership_edges(*_args, **_kwargs):
 
 
 def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd.DataFrame:
-    """same_promoter_group edges through K1's loader (kg/promoter.py), the one reader of the CSV: its rules decide what is used."""
+    """same_promoter_group edges through K1's loader (kg/promoter.py), the one reader of the CSV: its rules decide what is used.
+    Every row it skips is logged with its reason."""
     from kg.promoter import load_promoter_groups                  # imported here: kg.promoter imports this module
-    return load_promoter_groups(path, built_at=built_at, code_commit=code_commit)[0]
+    edges, report = load_promoter_groups(path, built_at=built_at, code_commit=code_commit)
+    for line, group, symbol, reason in report["skipped"]:
+        logger.info(f"promoter row {line} ({group}/{symbol}) skipped: {reason}")
+    return edges
 
 
 # ---- storage ----------------------------------------------------------------------------------------------
