@@ -127,6 +127,12 @@ def build(lines: list, actions_dir: Path, rows_before, manual: dict = MANUAL, ad
     return {"approved_by": NOT_APPROVED, "history_cutoff": HISTORY_CUTOFF, "approved": sorted(approved, key=R._sort_key), "held": [], "added": added}
 
 
+def additions_expected(doc: dict) -> dict:
+    """The added rows as history_guard --expected-changes reads them. `kind` makes the older apply command refuse the file."""
+    return {"kind": "ca-combined", "history_cutoff": doc["history_cutoff"],
+            "actions": [{k: x[k] for k in ("symbol", "ex_date", "action_type", "adjustment_factor")} for x in doc["added"]]}
+
+
 def _add_row(path: Path, entry: dict, dry_run: bool) -> str:
     table = pq.read_table(path)
     df = table.to_pandas()
@@ -276,9 +282,7 @@ def main(argv=None) -> int:
         return 2
     out.mkdir(parents=True, exist_ok=True)
     (out / "ca_correction.json").write_text(json.dumps(doc, indent=1, allow_nan=False) + "\n", encoding="utf-8")
-    expected = {"history_cutoff": doc["history_cutoff"],
-                "actions": [{k: x[k] for k in ("symbol", "ex_date", "action_type", "adjustment_factor")} for x in doc["added"]]}
-    (out / "ca_additions_expected.json").write_text(json.dumps(expected, indent=1) + "\n", encoding="utf-8")
+    (out / "ca_additions_expected.json").write_text(json.dumps(additions_expected(doc), indent=1) + "\n", encoding="utf-8")
     silent = sorted({f"{e['symbol']} {e['ex_date']}" for e in doc["approved"] + doc["added"] if e["effect"] != "applies"})
     print(f"lines {len(lines) + len(additions)}, rows changed {len(doc['approved'])}, rows added {len(doc['added'])}, no effect: {silent}")
     return 0

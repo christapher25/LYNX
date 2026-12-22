@@ -1,4 +1,5 @@
 """CA-COMBINED item 5 TESTER: what must never write, or never lose the originals. Synthetic files only."""
+import json
 import shutil
 from pathlib import Path
 
@@ -93,3 +94,114 @@ def test_the_guard_still_sees_a_changed_history_row_beside_an_accepted_addition(
     rows[0]["adjustment_factor"] = 0.4
     pd.DataFrame(rows).to_parquet(path, index=False)
     assert _remove_expected(path, pd.Timestamp("2026-01-01"), entry, Report()) != before
+
+
+# ---- 7aa6303: the approval record, the backup, the skip ------------------------------------------------------------------------------
+RECORD = "OWNER APPROVED 2026-12-22 synthetic test"
+
+
+def _change(doc, what):
+    row = doc["approved"][0]
+    if what == "new factor":
+        row["new"]["adjustment_factor"] = 0.01
+    elif what == "old factor":
+        row["old"]["adjustment_factor"] = 0.25
+    elif what == "row removed":
+        doc["approved"].pop()
+    elif what == "row added":
+        doc["added"].append({"symbol": "AAA", "ex_date": "2027-01-01", "adjustment_factor": 0.1})
+    elif what == "cutoff":
+        doc["history_cutoff"] = "2000-01-01"
+    elif what == "no hash":
+        del doc["approved_rows_sha256"]
+    elif what == "no record":
+        del doc["approved_by"]
+
+
+@pytest.mark.parametrize("what", ["new factor", "old factor", "row removed", "row added", "cutoff", "no hash", "no record"])
+def test_a_file_changed_after_the_approval_writes_nothing(tmp_path, what):
+    act, doc = _doc(tmp_path, ("AAA", "BBB"))
+    K.approve(doc, RECORD)
+    _change(doc, what)
+    with pytest.raises(K.Refused):
+        K.apply(doc, act, tmp_path / "bk", False)
+    assert _factors(act, "AAA") == [0.5] and _factors(act, "BBB") == [0.5] and not (tmp_path / "bk").exists()
+
+
+@pytest.mark.parametrize("record", ["owner approved 2026-12-22 yes", "OWNER APPROVED", "OWNER APPROVED 2026-12-22", "OWNER APPROVED 2026-12-22   ",
+                                    "OWNER APPROVED 2026-13-01 yes", "OWNER APPROVED 22-12-2026 yes", "NOT OWNER APPROVED 2026-12-22 yes",
+                                    "OWNER APPROVED 2026-12-22\nyes", True, 1, ["OWNER APPROVED 2026-12-22 yes"]])
+def test_an_odd_approval_text_is_not_an_approval(tmp_path, record):
+    act, doc = _doc(tmp_path)
+    with pytest.raises(K.Refused):
+        K.approve(doc, record)
+    doc["approved_by"], doc["approved_rows_sha256"] = record, K.rows_sha256(doc)        # written by hand, past approve()
+    with pytest.raises(K.Refused):
+        K.apply(doc, act, tmp_path / "bk", False)
+    assert _factors(act, "AAA") == [0.5]
+
+
+def test_the_approval_survives_the_file_round_trip_the_commands_make(tmp_path):
+    act, doc = _doc(tmp_path)
+    again = json.loads(json.dumps(K.approve(json.loads(json.dumps(doc, indent=1)), RECORD), indent=1))
+    assert K.apply(again, act, tmp_path / "bk", False)["changed"] == 1
+
+
+@pytest.mark.parametrize("damage", [lambda b: b[:100], lambda b: b"", lambda b: b + b"x"])
+def test_a_damaged_backup_stops_that_symbol_and_is_not_replaced(tmp_path, damage):
+    act, doc = _doc(tmp_path, ("AAA", "BBB"))
+    _approve(doc)
+    K.apply(doc, act, tmp_path / "bk", False)
+    _store(act, "AAA", [("2016-09-08", COMBINED, 0.5)])
+    broken = damage((tmp_path / "bk" / "AAA.parquet").read_bytes())
+    (tmp_path / "bk" / "AAA.parquet").write_bytes(broken)
+    result = K.apply(doc, act, tmp_path / "bk", False)
+    assert result["failed"] == 1 and result["already"] == 1 and _factors(act, "AAA") == [0.5]
+    assert (tmp_path / "bk" / "AAA.parquet").read_bytes() == broken
+
+
+@pytest.mark.parametrize("where", ["before the rename", "after the rename"])
+def test_a_crash_inside_the_backup_step_loses_nothing(tmp_path, monkeypatch, where):
+    act, doc = _doc(tmp_path)
+    _approve(doc)
+    real = K.os.replace
+
+    def stop(src, dst):
+        if where == "after the rename":
+            real(src, dst)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(K.os, "replace", stop)
+    with pytest.raises(KeyboardInterrupt):
+        K.apply(doc, act, tmp_path / "bk", False)
+    assert _factors(act, "AAA") == [0.5]
+    monkeypatch.setattr(K.os, "replace", real)
+    assert K.apply(doc, act, tmp_path / "bk", False)["changed"] == 1
+    assert pd.read_parquet(tmp_path / "bk" / "AAA.parquet")["adjustment_factor"].tolist() == [0.5]
+    assert "AAA.parquet" in (tmp_path / "bk" / "originals.sha256").read_text()
+
+
+@pytest.mark.parametrize("skip", ["aaa:2020-01-01", "AAA:2020-01-02", "AAA", ""])
+def test_a_skip_that_matches_no_line_is_refused_and_a_matching_one_leaves_it_out(skip):
+    held = pd.DataFrame([{"section": "A", "symbol": "AAA", "stated_factor": 0.5, "ex_date": "2020-01-01", "measured_on": "2020-01-01"}])
+    none = pd.DataFrame(columns=["symbol", "group", "ex_date", "stated_factor"])
+    with pytest.raises(K.Refused):
+        K.select(held, none, [skip], [])
+    assert K.select(held, none, ["AAA:2020-01-01"], [])[0] == []
+
+
+def test_a_broken_backup_that_no_list_knows_is_not_trusted(tmp_path):
+    act, doc = _doc(tmp_path)
+    _approve(doc)
+    (tmp_path / "bk").mkdir()
+    (tmp_path / "bk" / "AAA.parquet").write_bytes((act / "AAA.parquet").read_bytes()[:100])
+    assert K.apply(doc, act, tmp_path / "bk", False)["failed"] == 1 and _factors(act, "AAA") == [0.5]
+
+
+def test_a_readable_backup_that_differs_from_its_listed_hash_is_not_trusted(tmp_path):
+    act, doc = _doc(tmp_path)
+    _approve(doc)
+    K.apply(doc, act, tmp_path / "bk", False)
+    _store(act, "AAA", [("2016-09-08", COMBINED, 0.5)])
+    _store(tmp_path / "bk", "AAA", [("2016-09-08", COMBINED, 0.3)])
+    assert K.apply(doc, act, tmp_path / "bk", False)["failed"] == 1 and _factors(act, "AAA") == [0.5]

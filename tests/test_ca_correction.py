@@ -193,3 +193,38 @@ def test_a_skip_that_matches_no_line_refuses_and_the_lines_left_out_are_returned
     for typo in (["aaa:2024-01-02"], ["AAA:2024-01-03"], ["AAA:2024-01-02", "ZZZ"]):
         with pytest.raises(K.Refused, match="matches no line"):
             K.select(held, combined, typo, add)
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_the_older_apply_commands_refuse_our_files_approved_or_not(tmp_path, approved):
+    from scripts import apply_corp_action_correction as C
+    from scripts import apply_corp_action_reparse as R
+    from scripts.history_guard import load_expected, load_reparse
+    act = tmp_path / "act"
+    act.mkdir()
+    _store(act, "HALF", [("2016-09-08", COMBINED, 0.5)])
+    before = (act / "HALF.parquet").read_bytes()
+    add = [{"symbol": "HALF", "ex_date": "2016-10-03", "action_type": "split", "adjustment_factor": 10.0, "raw_subject": "added"}]
+    doc = K.build([("D-11 #1", "HALF", "2016-09-08", 0.1)], act, rows_before=lambda s, d: 5, manual={}, additions=add)
+    if approved:
+        K.approve(doc, OK)
+    path, extra = tmp_path / "ca_correction.json", tmp_path / "ca_additions_expected.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    extra.write_text(json.dumps(K.additions_expected(doc)), encoding="utf-8")
+    for flags in ([], ["--dry-run"]):
+        assert R.main(["apply", "--approved", str(path), "--summary", str(tmp_path / "s.json"), *flags], actions_dir=act) == 2
+        for f in (path, extra):
+            assert C.main(["--approved", str(f), *flags]) == 2
+    assert (act / "HALF.parquet").read_bytes() == before and sorted(x.name for x in act.iterdir()) == ["HALF.parquet"]
+    assert not (tmp_path / "s.json").exists()
+    # the guard still reads both
+    assert len(load_reparse(path)["entries"]) == len(doc["approved"]) and len(load_expected(extra)["actions"]) == 1
+    # each refusal stands on its own: the row 21 loader also refuses our rows under its own approval words, and a file without them
+    for wrong in ({**doc, "approved_by": R.APPROVED_BY}, {**doc, "approved_by": "owner", "approved": [{**e, "kind": "x"} for e in doc["approved"]]}):
+        path.write_text(json.dumps(wrong), encoding="utf-8")
+        with pytest.raises(R.Refused, match="ca-combined|approved_by"):
+            R.load_approved(path)
+    late = {**K.additions_expected(doc), "history_cutoff": "2016-12-31"}
+    extra.write_text(json.dumps(late), encoding="utf-8")
+    with pytest.raises(C.ApprovedListError, match="ca-combined"):
+        C.load_approved(extra)
