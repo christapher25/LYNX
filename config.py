@@ -158,6 +158,22 @@ def _git_tracks_uncached(path: Path, root: Path) -> bool:
         return False
     return done.returncode == 0
 
+def _snapshot_path_setting(name: str, outside_repo: bool):
+    """P-EXPORT: a path from .env with NO default (unset or blank -> None). The signing key must lie outside the repository (the error names the
+    variable, never the value). The public trusted-key file may be anywhere."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if outside_repo:
+        try:
+            path.resolve().relative_to(PROJECT_ROOT.resolve())
+        except ValueError:
+            return path
+        raise RuntimeError(f"{name} points inside the repository; the signing key must live outside it")
+    return path
+
+
 def _api_allowed_origins() -> list[str]:
     origins = [o.strip() for o in os.getenv("API_ALLOWED_ORIGINS", "").split(",") if o.strip()]
     if "*" in origins:
@@ -214,6 +230,12 @@ def __getattr__(name: str):
         return _require_database_url()
     if name == "API_TOKEN_HASHES_PATH":
         return _api_token_hashes_path()
+    if name == "SNAPSHOT_SIGNING_KEY_FILE":
+        return _snapshot_path_setting("SNAPSHOT_SIGNING_KEY_FILE", outside_repo=True)
+    if name == "SNAPSHOT_TRUSTED_KEYS_PATH":
+        return _snapshot_path_setting("SNAPSHOT_TRUSTED_KEYS_PATH", outside_repo=False)
+    if name == "SNAPSHOT_KEY_ID":
+        return (os.environ.get("SNAPSHOT_KEY_ID") or "").strip() or None
     if name == "ACCOUNTING_RETENTION_YEARS":
         return _accounting_retention_years()
     if name == "LYNX_ENV":
