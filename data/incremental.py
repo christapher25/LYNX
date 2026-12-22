@@ -14,6 +14,7 @@ Writes are atomic through data.ingest_common.write_parquet_atomic; nothing is de
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
@@ -24,6 +25,7 @@ import pandas as pd
 from loguru import logger
 
 WATERMARK = "_built_through.json"
+INPUTS = "_inputs.json"
 
 
 def read_watermark(out_dir: Path) -> date | None:
@@ -51,6 +53,28 @@ def write_watermark(out_dir: Path, day) -> None:
         except OSError:
             pass
         raise
+
+
+def input_hashes(directory: Path, upto) -> dict[str, str]:
+    """{date stem: sha256} of every dated input file up to and including `upto`. For blocks whose older rows depend on older input files."""
+    last = pd.Timestamp(upto).date().isoformat()
+    return {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(Path(directory).glob("*.parquet")) if len(p.stem) == 10 and p.stem <= last}
+
+
+def read_inputs(out_dir: Path) -> dict | None:
+    try:
+        raw = json.loads((Path(out_dir) / INPUTS).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_inputs(out_dir: Path, record: dict) -> None:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = out_dir / (INPUTS + ".tmp")
+    tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, out_dir / INPUTS)
 
 
 def write_changed_file(path: Path, day, symbols) -> None:
