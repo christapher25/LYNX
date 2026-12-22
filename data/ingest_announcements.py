@@ -62,6 +62,7 @@ from data.entity_resolution import (
 )
 from data.ingest_common import DayRecord, Manifest, write_parquet_atomic
 from data.publication import IST
+from data.ist_clock import today_ist
 
 FIRST_AVAILABLE = date(2003, 1, 1)
 HOME_URL = "https://www.nseindia.com/"
@@ -411,7 +412,7 @@ def main() -> None:
     ap.add_argument("--out-dir", type=str, help="override the output directory (verification runs)")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today() - timedelta(days=1)
+    end = date.fromisoformat(args.end) if args.end else today_ist() - timedelta(days=1)
     start = end - timedelta(days=args.days - 1) if args.days else (
         date.fromisoformat(args.start) if args.start else FIRST_AVAILABLE)
     start = max(start, FIRST_AVAILABLE)

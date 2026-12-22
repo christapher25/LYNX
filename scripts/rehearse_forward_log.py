@@ -29,6 +29,7 @@ import pandas as pd
 from loguru import logger
 
 import config
+from data.ist_clock import now_ist
 from scripts import run_forward_log as rfl
 from vanta import forward_log as fl
 
@@ -453,7 +454,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=m4_scored_rows, probe_factory=None, model_loader=None) -> int:
     args = _parser().parse_args(argv)
-    now = now or datetime.now()
+    now = now or now_ist()
     base = Path(args.out_base) if args.out_base else config.FORWARD_LOG_REHEARSAL_DIR
     try:
         sub = prepare_folder(base, real_root=real_root, stamp=now.strftime("%Y%m%dT%H%M%S"))

@@ -28,10 +28,13 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from data.ist_clock import now_ist  # noqa: E402
+
 JOBS_FILE = REPO / "scripts" / "jobs.json"
 STATE_DIR = REPO / "logs" / "jobs"
 TERMINAL = {"succeeded", "failed", "timeout", "died"}
@@ -45,7 +48,11 @@ CREATE_NO_WINDOW = 0x08000000
 
 # ---------------------------------------------------------------- helpers
 def now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return now_ist().isoformat(timespec="seconds")          # IST with +05:30; older state files hold naive local stamps
+
+
+def new_run_id() -> str:
+    return now_ist().strftime("%Y%m%d_%H%M%S")
 
 
 def load_jobs() -> dict:
@@ -201,7 +208,7 @@ def cmd_start(args) -> int:
                 print(f"REFUSED: {other} is still running; one job at a time ({one_line(st)})")
                 return 4
 
-    run_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    run_id = new_run_id()
     log_dir = REPO / job.get("log_dir", "logs/jobs")
     log_dir.mkdir(parents=True, exist_ok=True)
     job_args = job.get("resume_args") if (args.resume and "resume_args" in job) else job.get("args", [])
@@ -272,7 +279,7 @@ def _exit_file(code):
         return
     try:
         import json, datetime
-        body = {"run_id": os.environ.get("LYNX_JOB_RUN_ID"), "exit_code": code, "ended_at": datetime.datetime.now().isoformat(timespec="seconds")}
+        body = {"run_id": os.environ.get("LYNX_JOB_RUN_ID"), "exit_code": code, "ended_at": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).isoformat(timespec="seconds")}
         with open(path + ".tmp", "w", encoding="utf-8") as fh:
             fh.write(json.dumps(body))
         os.replace(path + ".tmp", path)

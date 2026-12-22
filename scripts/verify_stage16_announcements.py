@@ -37,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config import ANNOUNCEMENTS_DIR, BHAVCOPY_DIR
 from data import ingest_announcements as ia
 from data import isin_bridge
+from data.ist_clock import today_ist
 from data.entity_resolution import build_symbol_master
 
 READ_COLUMNS = [c for c in ia.OUTPUT_COLUMNS if c not in ("TEXT", "ATTACHMENT_URL")]
@@ -172,7 +173,7 @@ def main() -> int:
         failures.append("injected wrong-date keying bug was NOT detected")
 
     if args.live_crosscheck:
-        end = date.today() - timedelta(days=10)
+        end = today_ist() - timedelta(days=10)
         whole, by_day = live_crosscheck(end - timedelta(days=2), end)
         logger.info(f"live cross-check {end - timedelta(days=2)}..{end}: range={whole:,} day-by-day={by_day:,}")
         if whole != by_day:
