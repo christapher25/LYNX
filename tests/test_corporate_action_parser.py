@@ -121,10 +121,10 @@ def test_t3_bond_and_pref_match_only_whole_words(subject):
     assert p.parse_confidence == "high" and f == 0.5
 
 
-# bonus branch still runs first ----------------------------------------------------------------------
+# bonus branch still runs first; since CA-COMBINED the split half is counted too (it used to give 0.5 and leave a false drop) ------
 def test_split_subject_that_also_says_bonus_keeps_the_bonus_branch():
     p, f = parsed("Bonus 1:1 And Face Value Split From Rs 10/- To Rs 5/-")
-    assert p.action_type == ActionType.BONUS and f == 0.5
+    assert p.action_type == ActionType.BONUS and f == 0.25
 
 
 # T4 regression: parses that were high before are unchanged ------------------------------------------------
@@ -212,3 +212,35 @@ def test_amounts_before_the_split_keyword_still_parse_as_before():
     # parsed by the original "from rs N ... to rs N" pattern; the wider pattern only looks after the keyword
     p, f = parsed("From Rs 10/- To Rs 2/- Face Value Split")
     assert p.action_type == ActionType.SPLIT and p.parse_confidence == "high" and f == 0.2
+
+
+# ---- CA-COMBINED: a bonus and a face-value change in one subject; bonuses that are not equity; NSE's short forms
+import pytest
+
+from data.corporate_action_parser import ActionType, adjustment_factor, parse_subject
+
+
+@pytest.mark.parametrize("subject, factor", [
+    ("Bonus 1:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", 0.1),
+    ("Bonus 1:1 / Face Value Split From Rs.10/- To Re.1/-", 0.05),
+    ("Spl-Rs10 To Rs2/Bonus-1:2", 2 / 15), ("Fv Spl-Rs10tore1/Bon-1:1", 0.05), ("Bon 1:1/Fv Spl Rs.5tore.1", 0.1),
+    ("Bonus 1:1 / Face Value Split From 10/- To Face Value 2/-", 0.1),
+    ("Fv Splt Frm Rs 10 To Re 1", 0.1), ("Fv Spl-Rs10to2/Div-Rs2.50", 0.2), ("Agm/Div-Rs.2/Fv Rs10tors5", 0.5),
+    ("Div-Rs.5.50 Pr Sh/Bon 5:1purpose Revised", 1 / 6),
+    # never half of one
+    ("Bonus 1:2/Face Value Split", None), ("Bonus/Face Value Split From Rs 10 To Rs 2", None), ("Agm/Spl/Bon-1:1/Div-20%", None),
+    # not equity shares
+    ("Scheme Of Arrangement - Bonus Ncrps 4:1", None), ("Sch Of Agmt- Bonus Deb1:1", None), ("Bonus Debentures 1:1", None),
+    # not a share-count change at all
+    ("Spl Div-Rs.5/- Per Share", None), ("Dividend Revised From Rs 2 To Rs 3 Per Share", None), ("Right-1 Bond:9eqsh@Rs.101", None),
+])
+def test_combined_non_equity_and_short_forms(subject, factor):
+    got = adjustment_factor(parse_subject(subject))
+    assert got is None if factor is None else got == pytest.approx(factor)
+
+
+def test_a_combined_subject_keeps_both_halves_and_its_type():
+    p = parse_subject("Bonus 4:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share")
+    assert p.action_type == ActionType.BONUS and (p.ratio_new, p.ratio_old, p.face_value_from, p.face_value_to) == (4, 1, 10, 5)
+    split = parse_subject("Agm/Div-Rs.2 Per Share/Fv Rs10tors5")
+    assert split.action_type == ActionType.SPLIT and split.dividend_amount == 2.0

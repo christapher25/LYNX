@@ -48,7 +48,21 @@ _SPLIT_KEYWORD = re.compile(r"split|sub-?\s*division", re.IGNORECASE)
 
 # A "bonus" that is not an equity bonus (debentures, preference shares, warrants, NCDs, bonds): the equity shares outstanding do
 # not change, so it must never carry a price factor. "bond" / "pref" match whole words only (not "Bondada", not "Prefecture").
-_NON_EQUITY_BONUS = re.compile(r"debenture|preference|warrant|\bpref\b|\bncds?\b|\bbonds?\b", re.IGNORECASE)
+_NON_EQUITY_BONUS = re.compile(r"debenture|preference|warrant|\bpref\b|\bncds?\b|\bbonds?\b|ncrps|\bdeb\d*\b", re.IGNORECASE)
+
+# CA-COMBINED. NSE's short forms: "Bon 5:1" for a bonus ("Bond" is not one); "Fv Splt", "Fv Spl-Rs10tore1", "Spl-Rs10 To Rs2" and
+# "Fv Rs10tors5" for a face-value split. A bare "Spl" is usually a special dividend, so it counts only with "Rs a to".
+_BON = re.compile(r"\bbon(?![a-z])", re.IGNORECASE)
+_BON_RATIO = re.compile(r"\bbon(?![a-z]).*?(\d+)\s*(?::|for|/)\s*(\d+)", re.IGNORECASE)
+_CHANGE_NAMED = re.compile(
+    r"split|splt|sub-?\s*division|\bfv\s*(?:spl|sp\b|r[se]\.?\s*\d+(?:\.\d+)?\s*to)|\bspl\b\W*r[se]\W*\d+(?:\.\d+)?\s*/?-?\s*to",
+    re.IGNORECASE,
+)
+# "Agm/Spl/Bon-1:1": beside a bonus this may be a split that states no ratio -> no factor rather than half of one
+_BARE_SPL = re.compile(r"\bspl\b(?!\W*(?:int\W*)?div)", re.IGNORECASE)
+_GLUED_TO = re.compile(r"(\d)\s*to\s*(?=r[se]|\.?\d)", re.IGNORECASE)
+_PLAIN_TO = re.compile(r"\br[se]\.?\s*(\d+(?:\.\d+)?)\s*/?-?\s*(?:per\s*share\s*)?\bto\b\s*(?:r[se]\.?)?\s*(\d*\.?\d+)", re.IGNORECASE)
+_NO_RUPEE_TO = re.compile(r"from\s+(\d+(?:\.\d+)?)\s*/-?\s*to\s+(?:face\s*value\s*)?(\d+(?:\.\d+)?)\s*/-", re.IGNORECASE)
 
 # Rs./Re., optional missing space, decimal optional, "Per Sh"/"Per Share"/"Pr Shr" all accepted
 _DIVIDEND_RUPEE = re.compile(
@@ -78,6 +92,24 @@ def _is_no_action(text: str) -> bool:
     return any(p.match(stripped) for p in _NO_ACTION_PATTERNS)
 
 
+def _face_values(text: str) -> tuple[float, float] | None:
+    """(from, to) of the face-value change in the subject. The older patterns are tried first, so what parsed before parses the same."""
+    m = _SPLIT_FROM_TO.search(text)
+    if m is None:
+        k = _SPLIT_KEYWORD.search(text)
+        m = _SPLIT_FACE_VALUE.search(text, k.end()) if k else None
+    if m is None:
+        spaced = _GLUED_TO.sub(r"\1 To ", text)
+        k = _CHANGE_NAMED.search(text)
+        start = k.start() if k else 0
+        m = _SPLIT_FACE_VALUE.search(spaced, start) or _PLAIN_TO.search(spaced, start) or _NO_RUPEE_TO.search(spaced, start)
+    return (float(m.group(1)), float(m.group(2))) if m else None
+
+
+def _usable(values: tuple[float, float] | None) -> bool:
+    return values is not None and values[0] > 0 and values[1] > 0 and values[0] != values[1]
+
+
 def parse_subject(subject: str, face_val_at_record: str | None = None) -> ParsedAction:
     text = subject.strip()
     lower = text.lower()
@@ -85,32 +117,36 @@ def parse_subject(subject: str, face_val_at_record: str | None = None) -> Parsed
     if _is_no_action(text):
         return ParsedAction(ActionType.NO_ACTION, subject, parse_confidence="high")
 
-    if "bonus" in lower:
-        m = _BONUS_RATIO.search(text)
-        if m:
-            non_equity = _NON_EQUITY_BONUS.search(text) is not None
-            return ParsedAction(
-                ActionType.BONUS, subject,
-                ratio_new=float(m.group(1)), ratio_old=float(m.group(2)),
-                parse_confidence="low" if non_equity else "high",
-            )
-        return ParsedAction(ActionType.BONUS, subject, parse_confidence="low")
+    change = _CHANGE_NAMED.search(text) is not None
 
-    if "split" in lower or "sub-division" in lower or "subdivision" in lower:
-        m = _SPLIT_FROM_TO.search(text)
+    if "bonus" in lower or _BON.search(text):
+        m = _BONUS_RATIO.search(text) or _BON_RATIO.search(text)
         if m is None:
-            k = _SPLIT_KEYWORD.search(text)
-            m = _SPLIT_FACE_VALUE.search(text, k.end()) if k else None
-        if m:
-            fv_from, fv_to = float(m.group(1)), float(m.group(2))
+            return ParsedAction(ActionType.BONUS, subject, parse_confidence="low")
+        usable = _NON_EQUITY_BONUS.search(text) is None
+        values = _face_values(text) if change else None
+        # a face-value change named beside the bonus must be readable too: a factor is both halves or nothing
+        if (change and not _usable(values)) or (not change and _BARE_SPL.search(text)):
+            usable = False
+        return ParsedAction(
+            ActionType.BONUS, subject,
+            ratio_new=float(m.group(1)), ratio_old=float(m.group(2)),
+            face_value_from=values[0] if values else None, face_value_to=values[1] if values else None,
+            parse_confidence="high" if usable else "low",
+        )
+
+    if change:
+        values = _face_values(text)
+        # "Sub-Division" contains "div": only the short forms, which used to parse as dividends, keep the amount
+        plain = "split" in lower or "sub-division" in lower or "subdivision" in lower
+        dividend = _DIVIDEND_RUPEE.search(text) if "div" in lower and not plain else None
+        return ParsedAction(
+            ActionType.SPLIT, subject,
+            face_value_from=values[0] if values else None, face_value_to=values[1] if values else None,
+            dividend_amount=float(dividend.group(1)) if dividend else None,
             # high only for two positive, different face values; anything else is never guessed into a factor
-            usable = fv_from > 0 and fv_to > 0 and fv_from != fv_to
-            return ParsedAction(
-                ActionType.SPLIT, subject,
-                face_value_from=fv_from, face_value_to=fv_to,
-                parse_confidence="high" if usable else "low",
-            )
-        return ParsedAction(ActionType.SPLIT, subject, parse_confidence="low")
+            parse_confidence="high" if _usable(values) else "low",
+        )
 
     if "rights" in lower:
         m = _RIGHTS_RATIO.search(text)
@@ -165,7 +201,8 @@ def adjustment_factor(action: ParsedAction) -> float | None:
         return None
     if action.action_type == ActionType.BONUS:
         if action.ratio_new is not None and action.ratio_old is not None:
-            return action.ratio_old / (action.ratio_old + action.ratio_new)
+            split = action.face_value_to / action.face_value_from if action.face_value_from and action.face_value_to else 1.0
+            return action.ratio_old / (action.ratio_old + action.ratio_new) * split
         return None
     if action.action_type == ActionType.SPLIT:
         if action.face_value_from and action.face_value_to:
