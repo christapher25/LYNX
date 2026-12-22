@@ -728,6 +728,16 @@ def _run(args) -> int:
     return 0
 
 
+def print_refusals() -> None:
+    """CA-FOLLOW-UP: the last lines of a refresh name every refused corporate action still open. Never changes an exit code."""
+    try:
+        from data.ingest_corporate_actions import outstanding_refusals, refusal_lines
+        for line in refusal_lines(outstanding_refusals()):
+            logger.warning(line)
+    except Exception as exc:                                       # noqa: BLE001
+        logger.warning("REFUSED corporate actions: unknown, the list could not be read ({})", type(exc).__name__)
+
+
 def main(argv=None) -> int:
     args = _parse(argv)
     Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
@@ -756,6 +766,7 @@ def main(argv=None) -> int:
             except OSError as e:
                 logger.warning("could not write the refresh state file: {}", e)
     finally:
+        print_refusals()
         lock.release()
         logger.remove(sink)
 

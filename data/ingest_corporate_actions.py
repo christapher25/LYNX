@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import socket
 import ssl
@@ -65,6 +66,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import config
 from config import BHAVCOPY_DIR, PROJECT_ROOT
 try:
     from corporate_action_parser import parse_subject, adjustment_factor   # run as a script: data/ is on sys.path
@@ -74,6 +76,8 @@ from loguru import logger as log
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.util import parse_url
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+from data.corporate_action_parser import _BON, _CHANGE_NAMED
+from data.corporate_action_section_c import SECTION_C
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
 from data.ist_clock import now_ist, today_ist
 
@@ -766,7 +770,10 @@ def process_symbol(symbol: str, sym_start: int, sym_end: int) -> dict:
 
 
 def main(start_year: int = 2000, end_year: int | None = None) -> int:
-    """Full (bootstrap) scan. Returns 0, or EXIT_NSE_UNREACHABLE when the circuit breaker stopped the run."""
+    """Full (bootstrap) scan. Returns 0, or EXIT_NSE_UNREACHABLE when the circuit breaker stopped the run.
+
+    A full ingest REWRITES each file from what NSE says today, so the refresh's refusal of a second factor does not apply
+    here (CA-FOLLOW-UP, question 2); the history guard would show a change."""
     if end_year is None:
         end_year = _today().year
 
@@ -884,6 +891,105 @@ def _semantic_key(ex_date, action_type, factor):
     return d, action_type, f
 
 
+def _names_both(subject) -> bool:
+    """The notice names a bonus AND a face-value change, readable or not."""
+    text = str(subject)
+    return bool(("bonus" in text.lower() or _BON.search(text)) and (_CHANGE_NAMED.search(text) or "consolidat" in text.lower()))
+
+
+def _second_factor(symbol: str, row, stored: list) -> str | None:
+    """Why this new factor-bearing row must not be appended beside `stored`, the factor rows [(type, factor, subject)] of its ex_date."""
+    day = str(row.ex_date)[:10]
+    if (symbol, day) in SECTION_C:
+        return "the line is on CA-COMBINED section C"
+    if any(t == row.action_type for t, _, _ in stored):
+        return "a stored row of this ex date and type carries another factor"
+    if any(_names_both(subject) for _, _, subject in stored):
+        return "a stored row of this ex date already holds a bonus and a face-value change"
+    if stored and _names_both(row.raw_subject):
+        return "the notice holds a bonus and a face-value change, and a factor of this ex date is stored"
+    return None
+
+
+def _refusal(symbol: str, row, stored: list, reason: str) -> dict:
+    return {"symbol": symbol, "ex_date": str(row.ex_date)[:10], "action_type": row.action_type, "factor": float(row.adjustment_factor),
+            "subject": str(row.raw_subject), "stored": [[t, f, str(subject)] for t, f, subject in stored], "reason": reason}
+
+
+def outstanding_refusals() -> list[dict]:
+    """Every entry not cleared, acknowledged ones included. A refused notice may be a REAL action: its price then stays unadjusted."""
+    path = Path(config.CORP_ACTIONS_REFUSED_PATH)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def _save_refusals(entries: list[dict]) -> None:
+    path = Path(config.CORP_ACTIONS_REFUSED_PATH)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries, indent=1), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _stored_gives(entry: dict) -> bool:
+    """The stored rows of that date now give the notice's factor: one row of its type, or all of them together."""
+    try:
+        t = pd.read_parquet(OUTPUT_DIR / f"{entry['symbol']}.parquet", columns=["ex_date", "action_type", "adjustment_factor"])
+    except (OSError, ValueError, KeyError):
+        return False
+    t = t[(t["ex_date"].astype(str).str[:10] == entry["ex_date"]) & t["adjustment_factor"].notna()]
+    if t.empty:
+        return False
+    given = [*t.loc[t["action_type"] == entry["action_type"], "adjustment_factor"], t["adjustment_factor"].prod()]
+    return any(math.isclose(float(f), entry["factor"], rel_tol=1e-9) for f in given)
+
+
+def _update_refusals(seen: dict, refresh_from: date, found: list[dict]) -> list[dict]:
+    """An entry is cleared only when a fetch that covers its date no longer holds the notice, or the stored rows now give its factor. A window
+    that has moved past the date, and a fetch that failed or came back empty (for the symbol, or for the entry's year), clear nothing.
+    `seen`: {symbol: {(ex_date, subject)}} of this run's fetches. An acknowledged entry is kept, with its reason."""
+    ident = lambda r: (r["symbol"], r["ex_date"], r["subject"])          # noqa: E731
+    entries = {ident(r): r for r in outstanding_refusals()}
+    for key, entry in list(entries.items()):
+        symbol, day, subject = key
+        if entry.get("acknowledged"):
+            continue
+        notices = seen.get(symbol, set())
+        covered = day >= refresh_from.isoformat() and any(d[:4] == day[:4] for d, _ in notices)
+        if _stored_gives(entry) or (covered and (day, subject) not in notices):
+            del entries[key]
+    for r in found:
+        old = entries.get(ident(r))
+        if old is None or old["factor"] != r["factor"]:              # another factor is a new question: an acknowledgement does not carry over
+            entries[ident(r)] = r
+    out = sorted(entries.values(), key=lambda r: (r["symbol"], r["ex_date"], r["subject"]))
+    if out or Path(config.CORP_ACTIONS_REFUSED_PATH).exists():
+        _save_refusals(out)
+    return out
+
+
+def acknowledge(symbol: str, ex_date: str, reason: str) -> int:
+    """LEAD's acknowledgement: the open entries of (symbol, ex_date) stop being counted; they stay in the file with the reason."""
+    if not reason.strip():
+        raise ValueError("an acknowledgement needs a reason")
+    entries = outstanding_refusals()
+    hit = [r for r in entries if r["symbol"] == symbol and r["ex_date"] == ex_date and not r.get("acknowledged")]
+    if not hit:
+        raise ValueError(f"no open refusal for {symbol} {ex_date}")
+    for r in hit:
+        r["acknowledged"] = {"reason": reason.strip(), "at": now_ist().isoformat()}
+    _save_refusals(entries)
+    return len(hit)
+
+
+def refusal_lines(refused: list[dict]) -> list[str]:
+    refused = [r for r in refused if not r.get("acknowledged")]
+    lines = [f"REFUSED corporate actions: {len(refused)}"]
+    for r in refused:
+        held = ", ".join(f"{t} {f:g}" for t, f, _ in r["stored"]) or "none"
+        lines.append(f"  {r['symbol']} {r['ex_date']}: stored {held} | notice {r['action_type']} {r['factor']:g} ({r['reason']})")
+    return lines
+
+
 class _ArrowTableWriter:
     """Lets write_parquet_atomic (temp file + os.replace) write an Arrow table: it only calls .to_parquet(path, ...)."""
 
@@ -915,7 +1021,8 @@ def refresh_symbol(symbol: str, refresh_from: date, end_year: int) -> dict:
     untouched and marks the symbol failed.
 
     Guards: (1) a fetched row with an adjustment factor is NOT appended if an existing row has the same ex_date, type and factor
-    (NSE reworded the subject; appending would double-adjust prices); (2) an existing row dated >= refresh_from that does not
+    (NSE reworded the subject; appending would double-adjust prices). With ANOTHER factor it is refused and reported ("refused" in the
+    result) when it would add a second factor: see _second_factor; two new factors of one date and type are both refused. (2) an existing row dated >= refresh_from that does not
     reappear in the fetch only logs a WARNING (an empty 200 or rate limit), it does not fail the symbol."""
     path = OUTPUT_DIR / f"{symbol}.parquet"
     if not path.exists():
@@ -940,8 +1047,9 @@ def refresh_symbol(symbol: str, refresh_from: date, end_year: int) -> dict:
         log.warning("{}: existing action missing from fetch: {} row(s) dated >= {} not returned (empty answer or rate limit?): {}",
                     symbol, len(missing), refresh_from, [(str(r.ex_date)[:10], r.action_type) for r in missing])
     if fetched.empty:
-        return {"symbol": symbol, "status": "ok", "added": []}
+        return {"symbol": symbol, "status": "ok", "added": []}                  # no "seen": an empty answer clears nothing
 
+    seen = {(str(r.ex_date)[:10], str(r.raw_subject)) for r in fetched.itertuples()}
     unseen = fetched[~pd.MultiIndex.from_frame(fetched[_KEY]).isin(pd.MultiIndex.from_frame(existing[_KEY]))]
     ex = pd.to_datetime(unseen["ex_date"])
     too_early = unseen[ex.isna() | (ex < cutoff)]
@@ -955,22 +1063,38 @@ def refresh_symbol(symbol: str, refresh_from: date, end_year: int) -> dict:
         log.warning("{}: {} new action(s) dated before {} (or with no ex_date) were NOT added: {}", symbol, len(skipped),
                     refresh_from, shown)
 
-    existing_by_sem = {}
+    existing_by_sem, stored_factors = {}, {}
     for r in existing.itertuples():
         existing_by_sem.setdefault(_semantic_key(r.ex_date, r.action_type, r.adjustment_factor), r.raw_subject)
-    keep = []
+        if not pd.isna(r.adjustment_factor):
+            stored_factors.setdefault(str(r.ex_date)[:10], []).append((r.action_type, float(r.adjustment_factor), r.raw_subject))
+    keep, candidates, refused = [], {}, []
     for r in in_range.itertuples():
         sem = _semantic_key(r.ex_date, r.action_type, r.adjustment_factor)
-        if sem[2] is not None and sem in existing_by_sem:
+        if sem[2] is None:
+            keep.append(r.Index)
+        elif sem in existing_by_sem:
             log.warning("{}: possible reworded duplicate NOT added (same ex_date/type/factor {}): existing {!r} vs fetched {!r}",
                         symbol, sem, existing_by_sem[sem], r.raw_subject)
         else:
-            keep.append(r.Index)
-            if sem[2] is not None:   # a kept factor-bearing row also shadows a later reworded copy inside the same fetch
-                existing_by_sem[sem] = r.raw_subject
-    added = in_range.loc[keep]
+            stored = stored_factors.get(sem[0], [])
+            reason = _second_factor(symbol, r, stored)
+            if reason:
+                refused.append(_refusal(symbol, r, stored, reason))
+            else:
+                existing_by_sem[sem] = r.raw_subject           # a later reworded copy inside the same fetch is shadowed
+                candidates.setdefault(sem[0], []).append(r)
+    for rows in candidates.values():                          # the new rows of one date among themselves: never guess which
+        types = [r.action_type for r in rows]
+        clash = len(rows) > 1 and any(_names_both(r.raw_subject) for r in rows)
+        for r in rows:
+            if clash or types.count(r.action_type) > 1:
+                refused.append(_refusal(symbol, r, [], "two new notices of this ex date would give two factors"))
+            else:
+                keep.append(r.Index)
+    added = in_range.loc[sorted(keep, key=list(in_range.index).index)]          # fetch order, as before
     if added.empty:
-        return {"symbol": symbol, "status": "ok", "added": [], "skipped": skipped}
+        return {"symbol": symbol, "status": "ok", "added": [], "skipped": skipped, "refused": refused, "seen": seen}
 
     try:
         merged = pd.concat([existing, added[list(existing.columns)]], ignore_index=True)
@@ -979,7 +1103,7 @@ def refresh_symbol(symbol: str, refresh_from: date, end_year: int) -> dict:
         write_parquet_atomic(_ArrowTableWriter(_table_with_stored_schema(merged, pq.read_schema(path), added)), path)
     except Exception as e:                                       # noqa: BLE001
         return {"symbol": symbol, "status": "failed", "error": f"write failed: {e}"[:300]}
-    return {"symbol": symbol, "status": "ok", "skipped": skipped,
+    return {"symbol": symbol, "status": "ok", "skipped": skipped, "refused": refused, "seen": seen,
             "added": [(str(row.ex_date)[:10], row.action_type) for row in added.itertuples()]}
 
 
@@ -1004,6 +1128,8 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
     gained: dict[str, list] = {}
     skipped_by_type: Counter = Counter()
     skipped_with_factor: list[tuple] = []
+    refused: list[dict] = []
+    seen: dict = {}                        # symbol -> the notices its fetch held
     retried = {"ok": [], "vanished": []}   # R21-6: outcome of the symbols retried; only `ok` counts as recovered
 
     def handle(result: dict, last: bool, round_failed: list[str], retry: bool = False) -> None:
@@ -1022,6 +1148,9 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
                 log.warning("{}: refresh failed, file untouched, will retry: {}", result["symbol"], result["error"])
         elif result["status"] == "ok":
             manifest.add(DayRecord(result["symbol"], "ok", rows=len(result["added"]), format_era="refresh"))
+            if "seen" in result:
+                seen[result["symbol"]] = result["seen"]
+                refused.extend(result["refused"])
             for ex_date, action_type, factor in result.get("skipped", []):
                 skipped_by_type[action_type] += 1
                 if factor is not None:
@@ -1135,6 +1264,9 @@ def run_refresh(refresh_from: date, workers: int = MAX_WORKERS, symbols: list[st
                    "first_pass_failed": first_pass_failed, "recovered": recovered, "vanished": vanished,
                    "skipped_by_type": dict(sorted(skipped_by_type.items())), "skipped_with_factor": skipped_with_factor,
                    "breaker_open": breaker.stopped}
+        summary["refused"] = [r for r in _update_refusals(seen, refresh_from, refused) if not r.get("acknowledged")]
+        for line in refusal_lines(summary["refused"]):
+            (log.warning if summary["refused"] else log.info)(line)
         if breaker.stopped:
             summary["breaker"] = _log_breaker_stop(breaker, ok=first_counts["ok"] + first_counts["skipped"],
                                                    failed=len(first_pass_failed), not_attempted=first_counts["not_attempted"],
@@ -1166,7 +1298,18 @@ def cli(argv=None) -> int:
                         help="refresh mode: append new actions dated on/after this date to every symbol that already has a file")
     parser.add_argument("--symbols", nargs="+", metavar="SYM",
                         help="with --refresh-from: only these symbols (each must already have a file, else exit 2)")
+    parser.add_argument("--acknowledge", nargs=2, metavar=("SYMBOL", "EX_DATE"), help="LEAD: stop counting a refused notice (needs --reason)")
+    parser.add_argument("--reason", help="with --acknowledge: why")
     args = parser.parse_args(argv)
+    if args.acknowledge or args.reason:
+        if not args.acknowledge or args.refresh_from is not None:
+            parser.error("--acknowledge SYMBOL EX_DATE --reason TEXT stands alone")
+        try:
+            n = acknowledge(*args.acknowledge, args.reason or "")
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(f"acknowledged {n} refused notice(s)")
+        return 0
     if args.symbols and args.refresh_from is None:
         parser.error("--symbols is only valid together with --refresh-from")
     if args.refresh_from is None:
@@ -1182,6 +1325,7 @@ def cli(argv=None) -> int:
         summary = run_refresh(args.refresh_from, symbols=args.symbols)
     finally:
         log.remove(sink)
+    print("\n".join(refusal_lines(summary["refused"])), flush=True)             # the last lines of the step
     if summary.get("breaker_open"):
         return EXIT_NSE_UNREACHABLE
     return 1 if summary["failed"] else 0
