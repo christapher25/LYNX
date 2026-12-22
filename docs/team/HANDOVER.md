@@ -1,5 +1,298 @@
 # LYNX tab-team handover
 
+## STOP OF 2026-12-16 (written by LEAD on the owner's PAUSE ALL AGENT WORK, 12:40; newest first, older sections follow unchanged)
+
+Team: LEAD, DEV-A, DEV-B and TESTER were stopped; VERIFIER's session had already ended. Nothing was pushed, and no branch or data was deleted. The decision trail is in `logs/agent_team_decisions.md`. Each role's handover is in `LYNX-team\board\handover\<role>.md`.
+
+### 1. main
+- **main = ae3113a** (the owner's jobs.json commit). It is **0 commits ahead of origin/main** and 0 behind: the owner pushed at 12:40.
+- **Merged into main on 16 Dec:**
+
+| Row | Merge commit | CI-equivalent |
+|---|---|---|
+| R24-6 + K2 | 2f2124b | 929 passed |
+| L1 | d10551f | |
+| L2 | 13f153b | |
+| L3 | 1a0be4c | |
+| R23-2b | 537cd2f | 937 passed |
+| R27-P2 | 4e793aa | |
+| R23-2c | 77fe21b | 947 passed, 34 skipped (named), 981 collected |
+
+- **Nothing was merged at the stop.** No unmerged head had every review it needs: TESTER for the exact head, LEAD security, VERIFIER where it applies, and CI.
+
+### 2. Pretraining (fold 2015): STOPPED AT A CHECKPOINT
+- **Run:** `prism_pretrain_fold2015`, run_job run id **20261216_123541**.
+  - Run folder: **`data/processed/prism/fold2015/20261216_123546/`**.
+  - It started 12:35:41 on main ae3113a, launched by LEAD under the owner's 12:40 decisions, which arrived before the pause.
+- **The stop:** LEAD stopped it deliberately at **12:46:22**, after the epoch-1 checkpoint.
+  - The checkpoint is `checkpoint.pt`, 57,317,867 bytes, written 12:45:51; the archive is intact (328 members).
+  - That is about step 1,660 of about 16,600 (10 epochs), with loss 0.943.
+  - `run_job status` shows **"died"** because the process was killed; this was a deliberate stop, not a crash. No manifest is written, because the fold is unfinished.
+- **Measured before the stop:**
+  - **throughput:** 1,371 windows/s at step 50, rising to 1,568-1,573 at steps 1,600-1,650 (smoke 1,413);
+  - **VRAM:** 1,860 MiB allocated, **2,052 MiB reserved (peak)**.
+  - There was **no 15- or 60-minute reading**: the run lasted 10 minutes.
+- **Resume:** the newest fold2015 folder is picked automatically. It continues from the epoch-1 checkpoint; R27-P2's tests prove that a resume gives weights identical to a straight run.
+```
+PATH="/c/Windows/System32:$PATH" .venv/Scripts/python.exe -m scripts.run_job start prism_pretrain_fold2015 --resume
+```
+- **Time to finish:** about 1.5 h more at about 1,500 windows/s.
+
+### 3. Open branches (head SHA and state)
+
+**Product track**
+
+| Branch | Head | Row | State |
+|---|---|---|---|
+| app/snapshot-v2 | 1ceaad2 | P-EXPORT | DEV-A READY, main merged in. TESTER review PARKED: tests are committed on tester/P-EXPORT 7ba6cae (pre-commit passed). LEAD's five checks are covered by tests. Two LOW defects are pinned as strict xfail: the published TEST public key is trusted if it is copied into the production trusted file under another id, and a string-valued `published` column is cast to True. Mutants have not been run, and the -test and -sec reports are not written. Needs TESTER -test and -sec, LEAD security, then CI. |
+| row26c/incremental-rebuild | 53f0696 | R26c | In progress. adjust_prices and delivery are done; pledging, circuits, fno, flows, breadth, the daily-job wiring and timing remain. |
+
+**Knowledge graph (K)**
+
+| Branch | Head | Row | State |
+|---|---|---|---|
+| kg/k1-tables | 72330e3 | K1 | TESTER APPROVED (tester/K1-r1 bf1918b). VERIFIER APPROVED per DEV-A (LEAD has not read the report). Needs LEAD's real-data check, security review and CI. |
+| kg/k2-edge-type | 7827afc | K2 follow-up + K2b | 65c7b30 (edge type) is TESTER and VERIFIER APPROVED. K2b is at 7827afc: TESTER APPROVED per DEV-B (tester/K2b c782465); LEAD has not read the report, and VERIFIER has not seen it. Needs LEAD security review and CI. |
+| kg/k3-features | 67b17ac | K3 | DEV-A READY, not reviewed. |
+| K2c | none | K2c | Not started; needs K1 merged. |
+
+**N1 (constituents)**
+
+| Branch | Head | Row | State |
+|---|---|---|---|
+| n1/constituents | 072d632 | N1 round 2 | Head 072d632. Holds TESTER's F4-F6 (superseding rules) fixes at 141ac0c, plus the www.niftyindices.com certificate entry, which DEV-B added from the owner's 12:40 decision. **No niftyindices document was fetched.** Not done: mutation proofs for F4-F6 and the round 2 report. TESTER's tester/N1-r1 file pins niftyindices as refused and has xfails that now pass, so TESTER must update it. |
+
+**PRISM head (P3)**
+
+| Branch | Head | Row | State |
+|---|---|---|---|
+| r27/prism-p3 | 72bcff8 | P3 (head + R-GAT) | Code complete on synthetic data only, NOT READY. Still to do: A1.7 C2/C3 standardisation with 2 tests, CI-equivalent (DEV-B's run was killed for low memory while pretraining ran), and the READY report. |
+
+**LEAD**
+
+| Branch | Head | Row | State |
+|---|---|---|---|
+| lead/prism-prereg-a17 | 6564906 | PRISM_PREREG A1.7 | Clarifications C1-C3, approved by the owner at 12:40. Committed on this branch, not main; merge it (ff or --no-ff) in the first hour after restart, before any fold report or P3 real fold. |
+| lead/merge-P2 | ec47e31 | — | Scratch merge ref from before round 4. Superseded: P2 is on main via 4e793aa. Keep it; never delete without the owner. |
+
+**Other branches**
+- Older tester/* and llm/* branches hold tester files and dev commits whose content reached main through later merges: the tester files are kept off main by design, and the dev work merged under new merge commits.
+- app/api-snapshot (APP-1) is superseded by later API rows.
+- Section 7 lists every commit, so nothing can be lost.
+
+### 4. First task for each role on restart
+
+**LEAD**, in this order:
+1. Merge `lead/prism-prereg-a17`.
+2. Resume pretraining: the section 2 checklist, outside 20:30-23:00.
+3. Read the daily-refresh results since 16 Dec (top of OWNER.md, `logs/jobs/`).
+4. Morning 2027 holiday check on www.nseindia.in.
+5. Route P-EXPORT to TESTER.
+6. K1's real-data check, then merge it.
+
+**DEV-A**
+1. R26c, the remaining blocks.
+2. Then SEC-NAMES (`tasks\SEC-NAMES.md`, owner-approved 12:40).
+3. Then P-ENROL, then P-CHARTS.
+- Fix any P-EXPORT review findings first if they arrive.
+
+**DEV-B**
+1. N1 round 2: finish the mutation proofs F4-F6 and the report, then READY.
+2. P3: add the A1.7 C2/C3 standardisation and its 2 tests, CI-equivalent (only when no pretraining runs), then READY.
+3. K2c after K1 merges.
+
+**TESTER**, queue order:
+1. K2b (if not finished).
+2. Finish P-EXPORT on tester/P-EXPORT 7ba6cae: mutants, then the -test and -sec reports.
+3. N1 round 2, including updating the niftyindices pins in tester/N1-r1.
+4. K3.
+5. The L2/L3 re-checks.
+
+**VERIFIER** (restart only if the owner starts the tab): K1 at 72330e3 (if not done), K2b, K3, N1, P3.
+
+### 5. Pretraining launch checklist (doable in the first hour after restart)
+
+**Conditions**
+- **(a)** P2 round 4 on main: DONE (4e793aa). A real fold fails on OOM; only the smoke halves its batch.
+- **(b)** `SIGNALFORGE_OHLCV_DIR` is in `.env` (owner, DONE), and the corpus matches PRISM_PREREG. Logged at launch: 3,972 series = NSE 3,132 / US 803 / indices 37; fold 2015 has 849,522 eligible windows (NSE 549,015 / US 300,347 / indices 160).
+- **(c)** The `prism_pretrain_fold2015` entry is committed by the owner (ae3113a). It runs detached through run_job, with:
+  - a checkpoint every <= 30 min (also each epoch);
+  - throughput logged every <= 15 min;
+  - the watchdog exits 75 if the 60-min mean is under 848 windows/s.
+
+**Steps**
+1. Check that no data job is running (`run_job status data_refresh_daily`, `data_refresh`) and that the time is outside 20:30-23:00. RAM >= 3 GB free, and GPU other usage < 512 MB.
+2. Resume:
+```
+PATH="/c/Windows/System32:$PATH" .venv/Scripts/python.exe -m scripts.run_job start prism_pretrain_fold2015 --resume
+```
+   - `resume_args` = `--fold 2015 --i-am-lead --resume`, which continues the newest fold2015 run folder.
+   - nvidia-smi lives in System32, which the Git Bash PATH lacks.
+3. Report throughput at 15 and 60 min, and peak VRAM. If the 60-min mean stays under 848 windows/s, the run pauses with exit 75: report it, and the owner decides about renting a GPU.
+4. When fold 2015 finishes, add `prism_pretrain_fold2016` for the owner's commit:
+   - args `--fold 2016 --parent-dir <fold2015 run folder> --i-am-lead`;
+   - resume_args add `--resume`;
+   - later folds run after 23:00.
+
+### 6. Calendar
+
+| Date | What | Status |
+|---|---|---|
+| **Mon 28 Dec** | 2027 NSE holiday list (AF.6): without it, the 2027 fit is blocked | Not published as of 16 Dec morning; www.nseindia.in shows the CM list for 2026 only |
+| **Fri 18 Dec** | Owner labels 500 items; LEAD commits the 300/100/100 split before any model sees a label | |
+| **4 Jan** | Forward go-live (FORWARD_GOLIVE) | |
+| **5 Jan** | Product track: work started at the latest | Started (P-EXPORT ready, R23-2b and R23-2c merged) |
+| **10 Jan** | N1 cut-off (AG) | |
+
+**Windows tasks** keep running while paused (checked 12:45, not changed):
+- "LYNX daily refresh": 20:30, first run tonight;
+- "LYNX daily refresh retry": 22:30;
+- "LYNX data refresh": weekly, Sunday 22:00.
+
+A failure notice is written directly under line 1 of `LYNX-team\OWNER.md`.
+
+### 7. Commits that exist only on branches (not in main)
+
+Generated at the stop with `git log main..<branch>` for every local branch (worktree branches included):
+
+- `app/api-snapshot` (head 9c8b7e8, 2 commit(s) not in main):
+  - 9c8b7e8 APP-1: drop committed bytecode (no .gitignore in the repo)
+  - 78ffed7 APP-1: read-only FastAPI snapshot API (contract, validator CLI, tiers, disclaimer, 503s, stale flag), token helpers, import invariant, loc
+- `app/snapshot-v2` (head 1ceaad2, 3 commit(s) not in main):
+  - 1ceaad2 Merge main into app/snapshot-v2: create_app takes limiter, auth_service, trusted_keys_path, allow_test_keys; tests that serve the signed f
+  - 06e6f0d P-EXPORT: v2 tests (fixtures, tamper, key, disclaimer, writer, atomic write, CLI), existing API tests converted to signed fixtures
+  - 106467e WIP P-EXPORT: snapshot v2 verifier, signed writer (vanta/snapshot_export.py), CLI, config key paths; tests not written yet, old API tests 
+- `kg/k1-tables` (head 72330e3, 2 commit(s) not in main):
+  - 72330e3 K1 round 1: strict ISO dates, no self-edge for one ISIN, duplicate windows collapse, both files or neither, clean exit on bad --as-of/--na
+  - f70ec33 K1: KG entities (ISIN bridge spans, loud overlaps, no nearest-span) and same_promoter_group loader (verified rows only, O-2), build job, l
+- `kg/k2-edge-type` (head 7827afc, 3 commit(s) not in main):
+  - 7827afc R27-K2b: corr_knn excludes same-known-sector pairs before the top 8 (PRISM_PREREG A1.2); CLI passes the sector spans and reports exclusion
+  - 8912126 Merge main d10551f into kg/k2-edge-type
+  - 65c7b30 K2 follow-up: write_edges validates edge_type like version (plain name, nothing created on refusal); TESTER xfail F2 removed
+- `kg/k3-features` (head 67b17ac, 1 commit(s) not in main):
+  - 67b17ac K3: KG event features (decayed counts and signed magnitude, days since, group and supply spillover) with coverage NaN rules and leakage te
+- `lead/merge-P2` (head ec47e31, 3 commit(s) not in main):
+  - ec47e31 Merge R27-P2: PRISM encoder (6 pre-norm blocks, d256, 8 heads, 4.77 M params), masked-MSE training loop (AdamW, cosine with 5% warm-up, ba
+  - 3209d7a R27-P2 round 2 tester: nvidia-smi check and timeout test
+  - 344f871 R27-P2 round 2 tester: torch-free gate tests, importorskip in the r1 file
+- `lead/prism-prereg-a17` (head 6564906, 1 commit(s) not in main):
+  - 6564906 PRISM_PREREG A1.7: clarifications approved by the owner 2026-12-16 12:40 (no frozen value changed): C1 NSE window count, the frozen 30-day
+- `llm/l2-eval` (head 0c83502, 1 commit(s) not in main):
+  - 0c83502 Merge main into llm/l2-eval (L1 merged)
+- `llm/l3-qlora` (head d2816f9, 2 commit(s) not in main):
+  - d2816f9 Merge llm/l2-eval (main with L1, L2 round 1) into llm/l3-qlora
+  - 0c83502 Merge main into llm/l2-eval (L1 merged)
+- `n1/constituents` (head 072d632, 13 commit(s) not in main):
+  - 072d632 R27-N1: www.niftyindices.com added to the per-host certificate table (owner AL: exact string, this host only)
+  - 141ac0c R27-N1 round 2: reference cycles, out-of-order supersession and dependents of a conflicted change are withheld and listed (TESTER F4-F6)
+  - 06c4904 R27-N1 round 1: test for two later notices naming the same earlier one
+  - 5e504c9 R27-N1 round 1: owner's superseding rules (superseded_by, conflicts listed and not applied, chains, date amendments); refuse null ISIN, bl
+  - ea3288d Merge main 1a0be4c into n1/constituents
+  - f1ffb90 R27-N1: end-to-end build script (discover, fetch, parse, ISIN, base by reverse reconstruction, versioned tables and report); every depende
+  - b745ba3 R27-N1: base snapshot by reverse reconstruction (undo newest first, every undo and conflict reported, round-trip test)
+  - 3e9528d R27-N1: symbol to ISIN on the effective date from the bhavcopy; every unresolved or ambiguous row listed, nothing guessed
+  - 7923023 R27-N1: circular parser (verbatim quotes, refuses anything unreadable or ambiguous), fixtures from two real 2020 notices, pypdf text wrapp
+  - 39f3ba9 R27-N1: per-host exact certificate organisation table (owner decision), no case folding
+  - aaf3409 merge main d10551f into kg/k2-edge-type
+  - 709919d R27-N1: N1 host guard (own allowlist, cert org check per host, R26d helpers imported), circular-feed discovery, short-range script
+  - 14c4a89 R27-N1: constituents schema, point-in-time reconstruction, member-count verifier (synthetic tests; no network)
+- `r27/prism-p3` (head 72bcff8, 8 commit(s) not in main):
+  - 72bcff8 Merge main (P2 merged, 77fe21b) into r27/prism-p3
+  - 9c6611c R27-P3: N14 matured_dates and the A1.6 invariants (truncation end to end, no LLM/KG/regime imports, absent candidate)
+  - 72dd9fc R27-P3 slice D: scripts/prism_head.py synthetic smoke (edge types exactly as named, MLflow, seconds per fit, peak VRAM; real fold refused)
+  - b79736d R27-P3 slice C: head training loop (30 epochs, AdamW, clip 1.0, dates shuffled by seed, 5x5 seeds) and the head manifest chained to the en
+  - e6970a8 R27-P3 slice B2: R-GAT in plain PyTorch (relation-specific attention, 2 layers, hidden 64, 4 heads, residual, layer norm, identity-like st
+  - ecb0d4c R27-P3 slice B1: ridge warm start (alpha 10) and ListNet loss; P3 test files collect without torch and skip by name (listed)
+  - 1f775e6 Merge r27/prism-p2 (round 4) into r27/prism-p3
+  - 0c5683b R27-P3 slice A: head node features (z from the frozen encoder, training-fold-only imputation and winsorisation, gain); tests first
+- `row26c/incremental-rebuild` (head 53f0696, 3 commit(s) not in main):
+  - 53f0696 R26c: delivery block daily path (21-row window, stale-file and gap fallbacks) equal to the full rebuild
+  - 2a209bf Merge main into row26c/incremental-rebuild
+  - 0ad33d5 R26c: shared incremental contract (watermark, changed-symbols file) and adjust_prices daily path equal to a full rebuild
+- `tester/K1` (head 1eb6a34, 2 commit(s) not in main):
+  - 1eb6a34 K1 tester edge cases (xfails pin open defects)
+  - f70ec33 K1: KG entities (ISIN bridge spans, loud overlaps, no nearest-span) and same_promoter_group loader (verified rows only, O-2), build job, l
+- `tester/K1-r1` (head bf1918b, 3 commit(s) not in main):
+  - bf1918b K1 tester round 1: defect marks removed, strict-date, same-ISIN, both-files tests
+  - 72330e3 K1 round 1: strict ISO dates, no self-edge for one ISIN, duplicate windows collapse, both files or neither, clean exit on bad --as-of/--na
+  - f70ec33 K1: KG entities (ISIN bridge spans, loud overlaps, no nearest-span) and same_promoter_group loader (verified rows only, O-2), build job, l
+- `tester/K2` (head e7da453, 2 commit(s) not in main):
+  - e7da453 K2 tester: tie-break and 100-valid-returns boundary tests
+  - 97793ff K2 tester edge cases (1 strict xfail pins a look-ahead on a misaligned returns index)
+- `tester/K2-edge-type` (head b9b7437, 2 commit(s) not in main):
+  - b9b7437 K2-edge-type tester: any-shape bad names, accepted types, no overwrite
+  - 65c7b30 K2 follow-up: write_edges validates edge_type like version (plain name, nothing created on refusal); TESTER xfail F2 removed
+- `tester/K2b` (head c782465, 4 commit(s) not in main):
+  - c782465 K2b tester: same-sector exclusion edge cases
+  - 7827afc R27-K2b: corr_knn excludes same-known-sector pairs before the top 8 (PRISM_PREREG A1.2); CLI passes the sector spans and reports exclusion
+  - 8912126 Merge main d10551f into kg/k2-edge-type
+  - 65c7b30 K2 follow-up: write_edges validates edge_type like version (plain name, nothing created on refusal); TESTER xfail F2 removed
+- `tester/L1` (head c5da403, 1 commit(s) not in main):
+  - c5da403 L1 tester edge cases (8 strict xfail pin open defects)
+- `tester/L1-r1` (head 69a3edc, 1 commit(s) not in main):
+  - 69a3edc L1 tester round 1: fixed defects now plain tests, resume on the real-backend path still unchecked
+- `tester/L2` (head 39d7102, 2 commit(s) not in main):
+  - 39d7102 L2 tester: tests for the three surviving mutants
+  - ad8f415 L2 tester edge cases (5 strict xfail pin open defects)
+- `tester/L3` (head feca7c0, 2 commit(s) not in main):
+  - feca7c0 L3 tester: tests for the surviving mutants (short last group, epoch order, grad clip)
+  - 84309af L3 tester edge cases (4 strict xfail pin open defects)
+- `tester/N1` (head 609ae33, 10 commit(s) not in main):
+  - 609ae33 N1 tester: quote context test
+  - daa747e N1 tester: reconstruction, round-trip property, URL/cert guard, parser edge cases
+  - f1ffb90 R27-N1: end-to-end build script (discover, fetch, parse, ISIN, base by reverse reconstruction, versioned tables and report); every depende
+  - b745ba3 R27-N1: base snapshot by reverse reconstruction (undo newest first, every undo and conflict reported, round-trip test)
+  - 3e9528d R27-N1: symbol to ISIN on the effective date from the bhavcopy; every unresolved or ambiguous row listed, nothing guessed
+  - 7923023 R27-N1: circular parser (verbatim quotes, refuses anything unreadable or ambiguous), fixtures from two real 2020 notices, pypdf text wrapp
+  - 39f3ba9 R27-N1: per-host exact certificate organisation table (owner decision), no case folding
+  - aaf3409 merge main d10551f into kg/k2-edge-type
+  - 709919d R27-N1: N1 host guard (own allowlist, cert org check per host, R26d helpers imported), circular-feed discovery, short-range script
+  - 14c4a89 R27-N1: constituents schema, point-in-time reconstruction, member-count verifier (synthetic tests; no network)
+- `tester/N1-r1` (head 4e28193, 12 commit(s) not in main):
+  - 4e28193 N1 tester round 1: defect marks removed, superseding edge cases (3 xfail pins)
+  - 06c4904 R27-N1 round 1: test for two later notices naming the same earlier one
+  - 5e504c9 R27-N1 round 1: owner's superseding rules (superseded_by, conflicts listed and not applied, chains, date amendments); refuse null ISIN, bl
+  - ea3288d Merge main 1a0be4c into n1/constituents
+  - f1ffb90 R27-N1: end-to-end build script (discover, fetch, parse, ISIN, base by reverse reconstruction, versioned tables and report); every depende
+  - b745ba3 R27-N1: base snapshot by reverse reconstruction (undo newest first, every undo and conflict reported, round-trip test)
+  - 3e9528d R27-N1: symbol to ISIN on the effective date from the bhavcopy; every unresolved or ambiguous row listed, nothing guessed
+  - 7923023 R27-N1: circular parser (verbatim quotes, refuses anything unreadable or ambiguous), fixtures from two real 2020 notices, pypdf text wrapp
+  - 39f3ba9 R27-N1: per-host exact certificate organisation table (owner decision), no case folding
+  - aaf3409 merge main d10551f into kg/k2-edge-type
+  - 709919d R27-N1: N1 host guard (own allowlist, cert org check per host, R26d helpers imported), circular-feed discovery, short-range script
+  - 14c4a89 R27-N1: constituents schema, point-in-time reconstruction, member-count verifier (synthetic tests; no network)
+- `tester/P-EXPORT` (head 7ba6cae, 4 commit(s) not in main):
+  - 7ba6cae P-EXPORT tester: log untouched, TEST key policy, verify-first, atomic write, writer content (parked, review unfinished)
+  - 1ceaad2 Merge main into app/snapshot-v2: create_app takes limiter, auth_service, trusted_keys_path, allow_test_keys; tests that serve the signed f
+  - 06e6f0d P-EXPORT: v2 tests (fixtures, tamper, key, disclaimer, writer, atomic write, CLI), existing API tests converted to signed fixtures
+  - 106467e WIP P-EXPORT: snapshot v2 verifier, signed writer (vanta/snapshot_export.py), CLI, config key paths; tests not written yet, old API tests 
+- `tester/R20-1` (head c2ee1b1, 1 commit(s) not in main):
+  - c2ee1b1 R20-1 tester edge cases
+- `tester/R20-5` (head 847e3a3, 1 commit(s) not in main):
+  - 847e3a3 R20-5 tester edge cases
+- `tester/R20-6` (head bd5a998, 1 commit(s) not in main):
+  - bd5a998 R20-6 tester edge cases
+- `tester/R21-2` (head b4c9f03, 1 commit(s) not in main):
+  - b4c9f03 R21-2 tester edge cases
+- `tester/R21-5` (head ea34fc4, 2 commit(s) not in main):
+  - ea34fc4 R21-5 tester: part B edge cases (entry on ex-date, 252-session look-back boundary, two ex-dates, both lists, cutoff boundary, M2 variant m
+  - 33f7966 R21-5 tester: edge cases for the tagged M3 re-run (cap boundaries, delisted symbol, argument rules, report comparison)
+- `tester/R26d` (head 9c0d92e, 1 commit(s) not in main):
+  - 9c0d92e R26d tester edge cases and security checks (3 strict xfail pin open defects)
+- `tester/R26d-r1` (head 4a3dfe0, 1 commit(s) not in main):
+  - 4a3dfe0 R26d tester round 1: defect marks removed, redirect fuzz, port/userinfo refused
+- `tester/R26d-r2` (head 4c684ce, 1 commit(s) not in main):
+  - 4c684ce R26d tester round 2: ALLOWED_HOSTS checks
+- `tester/R27-P2` (head 1056d6a, 1 commit(s) not in main):
+  - 1056d6a R27-P2 tester edge cases (4 strict xfail pin open defects)
+- `tester/R27-P2-r1` (head 082ba3f, 1 commit(s) not in main):
+  - 082ba3f R27-P2 round 1 tester: resume, run-dir, later-fold training set, checkpoint load
+- `tester/R27-P2-r2` (head 3209d7a, 2 commit(s) not in main):
+  - 3209d7a R27-P2 round 2 tester: nvidia-smi check and timeout test
+  - 344f871 R27-P2 round 2 tester: torch-free gate tests, importorskip in the r1 file
+
+---
+
 ## STOP OF 2026-12-10 (written by LEAD on the owner's STOP FOR THE WEEK; newest first, older sections follow unchanged)
 
 Team: LEAD, DEV-A, DEV-B (restarted 2026-12-10 for PRISM), TESTER. All roles stopped with nothing uncommitted. NO job is running. Nothing was pushed, and no branch or data was deleted. The full trail of decisions is `logs/agent_team_decisions.md`. The live board is `LYNX-team\` (copied to `docs/team/board/` in this commit).

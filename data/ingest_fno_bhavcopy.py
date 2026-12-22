@@ -61,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import FNO_BHAVCOPY_DIR, LOG_DIR, MANIFEST_DIR
 from data.ingest_common import run_ingestion
+from data.ist_clock import today_ist
 
 # ─────────────────────────────────────────────────────────────────
 # Constants — measured, see data/raw/DATA_NOTES.md §8
@@ -419,7 +420,7 @@ def main() -> None:
                          "default is weekdays only")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today()
+    end = date.fromisoformat(args.end) if args.end else today_ist()
     if args.days:
         start = end - timedelta(days=args.days)
     elif args.start:

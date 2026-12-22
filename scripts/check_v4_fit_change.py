@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import sys
-from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -19,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 import config
+from data.ist_clock import now_ist
 from vanta import m1
 
 _ORIGINAL_FIT = m1.ols_fsum                                  # kept: recompute_log patches m1.ols_fsum while it runs
@@ -104,7 +104,7 @@ def compare(m1_dir, *, sessions=None, old_fit=old_fit) -> dict:
 
 
 def render(rep: dict, m1_dir) -> str:
-    L = [f"v4 fit change check, {datetime.now().isoformat(timespec='seconds')}", f"folder: {m1_dir}",
+    L = [f"v4 fit change check, {now_ist().isoformat(timespec='seconds')}", f"folder: {m1_dir}",
          f"stored inputs available: {rep['stored_inputs']}", f"decisions: {rep['n_decisions']}  rows: {rep['n_rows']}",
          f"max |bound difference| old vs new: {rep['max_abs_bound_diff']:.3e}", f"flipped published flags: {len(rep['flipped'])}"]
     L += [f"  {f['file']} {f['decision_date']} {f['symbol']}: published {f['old_published']} -> {f['new_published']} "
@@ -124,7 +124,7 @@ def main(argv=None, *, sessions=None, log_dir=None) -> int:
     text = render(rep, args.m1_dir)
     out = Path(log_dir) if log_dir else config.LOG_DIR
     out.mkdir(parents=True, exist_ok=True)
-    path = out / f"v4_fit_change_{datetime.now().strftime('%Y%m%dT%H%M%S')}.txt"
+    path = out / f"v4_fit_change_{now_ist().strftime('%Y%m%dT%H%M%S')}.txt"
     path.write_text(text, encoding="utf-8")
     print(text)
     print(f"report: {path}")

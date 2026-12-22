@@ -34,6 +34,7 @@ import pandas as pd
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from data.ist_clock import IST, now_ist
 
 # ─────────────────────────────────────────────────────────────────
 # Logging
@@ -50,6 +51,7 @@ def get_logger(name: str, log_dir: Path | None = None) -> logging.Logger:
         "%(asctime)s | %(levelname)-7s | %(message)s",
         datefmt="%H:%M:%S",
     )
+    fmt.converter = lambda seconds: datetime.fromtimestamp(seconds, IST).timetuple()          # line times in IST, not the laptop's
 
     console = logging.StreamHandler()
     console.setFormatter(fmt)
@@ -57,7 +59,7 @@ def get_logger(name: str, log_dir: Path | None = None) -> logging.Logger:
 
     if log_dir is not None:
         log_dir.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stamp = now_ist().strftime("%Y%m%d_%H%M%S")
         fh = logging.FileHandler(log_dir / f"{name}_{stamp}.log", encoding="utf-8")
         fh.setFormatter(fmt)
         logger.addHandler(fh)

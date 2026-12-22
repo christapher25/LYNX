@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import BHAVCOPY_DIR, PROJECT_ROOT
 from data.ingest_common import run_ingestion
+from data.ist_clock import today_ist
 
 # ─────────────────────────────────────────────────────────────────
 # Constants — measured in Stage 3, see data/raw/DATA_NOTES.md
@@ -252,7 +253,7 @@ def main() -> None:
     ap.add_argument("--weekends", action="store_true", help="request Saturdays and Sundays only (special sessions)")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today()
+    end = date.fromisoformat(args.end) if args.end else today_ist()
 
     if args.days:
         start = end - timedelta(days=args.days)
