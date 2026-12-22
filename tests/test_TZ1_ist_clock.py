@@ -12,6 +12,8 @@ from data import ist_clock
 MORNING = datetime(2026, 12, 22, 5, 43, tzinfo=timezone.utc)
 NEW_YEAR = datetime(2026, 12, 31, 20, 0, tzinfo=timezone.utc)      # 01:30 IST on 1 Jan 2027
 TODAY = date(2026, 12, 22)
+# the brief's instant, and one no real clock will show: a local-date read passes the first by luck on 22 Dec itself
+INSTANTS = [(MORNING, TODAY), (datetime(2031, 3, 4, 20, 0, tzinfo=timezone.utc), date(2031, 3, 5))]
 RUN_INGESTION = ["ingest_bhavcopy", "ingest_bhavdata", "ingest_fno_ban", "ingest_fno_bhavcopy", "ingest_indices", "ingest_price_band_hits", "ingest_sec_list"]
 
 
@@ -41,22 +43,24 @@ def test_the_real_clock_source_is_aware_utc():
     assert ist_clock._utcnow().utcoffset() == timedelta(0)
 
 
+@pytest.mark.parametrize("instant, today", INSTANTS)
 @pytest.mark.parametrize("name", RUN_INGESTION)
-def test_the_default_end_of_an_ingester_is_the_ist_date(monkeypatch, name):
+def test_the_default_end_of_an_ingester_is_the_ist_date(monkeypatch, name, instant, today):
     module = importlib.import_module(f"data.{name}")
     seen = {}
-    at(monkeypatch, MORNING)
+    at(monkeypatch, instant)
     monkeypatch.setattr(sys, "argv", [name])
     monkeypatch.setattr(module, "run_ingestion", stop_with(seen))
     with pytest.raises(Stop):
         module.main()
-    assert seen["end"] == TODAY
+    assert seen["end"] == today
 
 
-def test_the_announcements_default_end_is_the_day_before_the_ist_date(monkeypatch, tmp_path):
+@pytest.mark.parametrize("instant, today", INSTANTS)
+def test_the_announcements_default_end_is_the_day_before_the_ist_date(monkeypatch, tmp_path, instant, today):
     from data import ingest_announcements as module
     seen = {}
-    at(monkeypatch, MORNING)
+    at(monkeypatch, instant)
     monkeypatch.setattr(sys, "argv", ["ingest_announcements"])
     monkeypatch.setattr(module, "LOG_DIR", tmp_path)
     monkeypatch.setattr(module.logger, "add", lambda *a, **k: 0)
@@ -64,7 +68,7 @@ def test_the_announcements_default_end_is_the_day_before_the_ist_date(monkeypatc
     monkeypatch.setattr(module, "run", stop_with(seen))
     with pytest.raises(Stop):
         module.main()
-    assert seen["args"][1] == date(2026, 12, 21)
+    assert seen["args"][1] == today - timedelta(days=1)
 
 
 def test_the_nsdl_default_end_is_the_ist_date(monkeypatch, tmp_path):
@@ -80,28 +84,30 @@ def test_the_nsdl_default_end_is_the_ist_date(monkeypatch, tmp_path):
     assert seen["args"][1] == date(2027, 1, 1)
 
 
-def test_the_nsdl_audit_uses_the_ist_date(monkeypatch):
+@pytest.mark.parametrize("instant, today", INSTANTS)
+def test_the_nsdl_audit_uses_the_ist_date(monkeypatch, instant, today):
     from data import audit_nsdl_absent_sessions as module
     from features.blocks import flows
     seen = {}
-    at(monkeypatch, MORNING)
+    at(monkeypatch, instant)
     monkeypatch.setattr(module, "trading_sessions", lambda: [module.FIRST_DAILY, module.FIRST_DAILY + timedelta(days=1)])
     monkeypatch.setattr(flows, "load_fpi_daily", lambda: pd.DataFrame({"date": [module.FIRST_DAILY + timedelta(days=1)], "net_cr": [1.0]}))
     monkeypatch.setattr(module, "_page_for", stop_with(seen))
     with pytest.raises(Stop):
         module.run(delay=0)
-    assert seen["args"][2] == TODAY
+    assert seen["args"][2] == today
 
 
-def test_the_repo_rate_series_ends_on_the_ist_date(monkeypatch, tmp_path):
+@pytest.mark.parametrize("instant, today", INSTANTS)
+def test_the_repo_rate_series_ends_on_the_ist_date(monkeypatch, tmp_path, instant, today):
     from data import build_repo_rate as module
     seen = {}
-    at(monkeypatch, MORNING)
+    at(monkeypatch, instant)
     monkeypatch.setattr(module, "OUTPUT_PATH", tmp_path / "repo.parquet")
     monkeypatch.setattr(module, "build_daily_series", stop_with(seen))
     with pytest.raises(Stop):
         module.main()
-    assert seen["args"][1] == TODAY
+    assert seen["args"][1] == today
 
 
 def test_corporate_actions_take_the_year_from_the_ist_date(monkeypatch, tmp_path):
