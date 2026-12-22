@@ -4,11 +4,15 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from datetime import time
 from pathlib import Path
+
+from data.ist_clock import IST, now_ist
 
 MIN_FREE_RAM_GB = 3.0
 GPU_OTHER_MAX_MB = 512
 DATA_JOBS = ("data_refresh", "data_refresh_daily")
+NO_GPU_FROM, NO_GPU_UNTIL = time(20, 30), time(23, 0)      # IST: kept free for the daily refresh and the forward log
 
 
 class GateRefusal(RuntimeError):
@@ -51,7 +55,10 @@ def _free_ram_gb() -> float:
     return psutil.virtual_memory().available / 2**30
 
 
-def check_gates(*, job_state=_job_state, gpu_other_mb=_gpu_other_mb, free_ram_gb=_free_ram_gb, need_gpu: bool = True) -> None:
+def check_gates(*, job_state=_job_state, gpu_other_mb=_gpu_other_mb, free_ram_gb=_free_ram_gb, need_gpu: bool = True, real_fold: bool = False, now=now_ist) -> None:
+    """A real fold is not STARTED inside the no-GPU window; a run already going is not stopped here."""
+    if real_fold and NO_GPU_FROM <= now().astimezone(IST).time() < NO_GPU_UNTIL:
+        raise GateRefusal(f"refusing: no real fold starts between {NO_GPU_FROM:%H:%M} and {NO_GPU_UNTIL:%H:%M} IST")
     for name in DATA_JOBS:
         if job_state(name) in {"starting", "running"}:
             raise GateRefusal(f"refusing: data job {name} is running")

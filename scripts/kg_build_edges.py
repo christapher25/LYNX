@@ -8,8 +8,6 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
-import time
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,6 +16,7 @@ import pandas as pd                                        # noqa: E402
 import pyarrow.parquet as pq                               # noqa: E402
 
 import config                                              # noqa: E402
+from data.ist_clock import now_ist, today_ist                # noqa: E402
 from kg import edges as E                                  # noqa: E402
 
 
@@ -39,10 +38,10 @@ def main(argv=None) -> int:
     from data.trading_calendar import trading_sessions
     sessions = trading_sessions((config.BHAVCOPY_DIR,))
     out_dir = Path(args.out_dir or config.KG_DIR)
-    version = time.strftime("%Y%m%d_%H%M%S")
+    version = now_ist().strftime("%Y%m%d_%H%M%S")
     commit = _commit()
     uni = {}
-    for y in range(2010, date.today().year + 1):
+    for y in range(2010, today_ist().year + 1):
         f = Path(config.UNIVERSE_DIR) / f"{y}.parquet"
         if f.exists():
             uni[y] = set(pq.read_table(f, columns=["SYMBOL"]).column(0).to_pylist())

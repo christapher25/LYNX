@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
 import config
+from data.ist_clock import now_ist
 
 NEEDED = ["effective_n", "n_calibration", "age_only_fallback", "abstained"]
 
@@ -51,7 +51,7 @@ def run(paths, *, log_dir=None, floor: int = 200) -> Path:
     rep = check_logs(paths, floor)
     log_dir = Path(log_dir) if log_dir else Path(config.LOG_DIR) if hasattr(config, "LOG_DIR") else Path("logs")
     log_dir.mkdir(parents=True, exist_ok=True)
-    out = log_dir / f"ess_change_{datetime.now():%Y%m%dT%H%M%S}.txt"
+    out = log_dir / f"ess_change_{now_ist():%Y%m%dT%H%M%S}.txt"
     lines = [f"floor {floor}", f"files read {rep['files']}, missing or unusable {rep['missing']}", f"calls {rep['calls']}",
              f"calls with n_calibration == floor: {rep['n_at_floor']}", f"calls within 1e-6 of the floor: {rep['near_floor']}",
              f"stored flags that differ from the exact rule: {rep['differences']}", *rep["details"]]

@@ -161,3 +161,64 @@ def test_the_fold_config_hash_is_unchanged_so_the_fold_2015_checkpoint_stays_res
     from prism import train
     cfg = train.FoldConfig(fold=2015, cutoff=date(2014, 12, 31), first_fold=True)
     assert cfg.config_hash() == "e221c280906564e4011cb8d58f07f30f06744df1d407f5dc98262dafe12e0347"
+
+
+# ---- log stamps and the no-GPU window -----------------------------------------------------------------------------------------------------------------
+def test_the_ingestion_log_file_name_and_line_times_are_ist(monkeypatch, tmp_path):
+    import logging
+    from data import ingest_common
+    at(monkeypatch, datetime(2031, 3, 4, 20, 0, tzinfo=timezone.utc))        # 01:30 IST on 5 Mar
+    log = ingest_common.get_logger("tz1_probe", tmp_path)
+    try:
+        assert [p.name for p in tmp_path.glob("*.log")] == ["tz1_probe_20310305_013000.log"]
+        record = logging.LogRecord("tz1_probe", logging.INFO, "", 0, "x", None, None)
+        record.created = datetime(2031, 3, 4, 20, 0, tzinfo=timezone.utc).timestamp()
+        assert log.handlers[0].format(record).startswith("01:30:00")
+    finally:
+        for handler in list(log.handlers):
+            handler.close()
+            log.removeHandler(handler)
+
+
+def ist_at(hour, minute, second=0):
+    return lambda: datetime(2027, 1, 8, hour, minute, second, tzinfo=ist_clock.IST)
+
+
+def open_gates(**kw):
+    pytest.importorskip("psutil")
+    from prism import gates
+    gates.check_gates(job_state=lambda n: None, gpu_other_mb=lambda: 0.0, free_ram_gb=lambda: 16.0, **kw)
+
+
+@pytest.mark.parametrize("hour, minute, second", [(20, 30, 0), (21, 45, 0), (22, 59, 59)])
+def test_a_real_fold_is_refused_inside_the_no_gpu_window(hour, minute, second):
+    from prism import gates
+    with pytest.raises(gates.GateRefusal, match="20:30"):
+        open_gates(real_fold=True, now=ist_at(hour, minute, second))
+
+
+@pytest.mark.parametrize("hour, minute, second", [(20, 29, 59), (23, 0, 0), (9, 0, 0)])
+def test_a_real_fold_starts_outside_the_window(hour, minute, second):
+    open_gates(real_fold=True, now=ist_at(hour, minute, second))
+
+
+def test_the_window_reads_ist_even_from_a_clock_in_another_zone():
+    from prism import gates
+    with pytest.raises(gates.GateRefusal):
+        open_gates(real_fold=True, now=lambda: datetime(2027, 1, 8, 15, 30, tzinfo=timezone.utc))      # 21:00 IST
+
+
+def test_the_window_does_not_apply_to_a_smoke_or_an_unmarked_call():
+    open_gates(now=ist_at(21, 0))
+
+
+@pytest.mark.parametrize("argv, real", [(["--fold", "2015", "--i-am-lead"], True), (["--smoke"], False)])
+def test_the_pretraining_script_marks_a_real_fold_for_the_gate(monkeypatch, argv, real):
+    pytest.importorskip("torch")
+    from scripts import prism_pretrain as pp
+    seen = {}
+    monkeypatch.setattr(pp.tracking, "require_mlflow", lambda: None)
+    monkeypatch.setattr(pp.gates, "check_gates", stop_with(seen))
+    with pytest.raises(Stop):
+        pp.main([*argv, "--device", "cpu"])
+    assert seen["real_fold"] is real

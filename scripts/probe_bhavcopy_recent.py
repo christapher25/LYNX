@@ -1,12 +1,18 @@
+import sys
+from datetime import timedelta
+from pathlib import Path
+
 import requests
-from datetime import date, timedelta
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from data.ist_clock import today_ist  # noqa: E402
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 NEW_URL = ("https://nsearchives.nseindia.com/content/cm/"
            "BhavCopy_NSE_CM_0_0_0_{}_F_0000.csv.zip")
 
 # Walk back from today until we find the most recent available file
-today = date.today()
+today = today_ist()
 print(f"Today: {today}\n")
 
 for days_back in range(0, 15):

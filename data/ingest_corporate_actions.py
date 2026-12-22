@@ -75,7 +75,7 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.util import parse_url
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
-from data.ist_clock import today_ist
+from data.ist_clock import now_ist, today_ist
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "corporate_actions"
 MANIFEST_PATH = PROJECT_ROOT / "data" / "raw" / "_manifests" / "corporate_actions.jsonl"
@@ -1176,7 +1176,7 @@ def cli(argv=None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stamp = now_ist().strftime("%Y%m%d_%H%M%S")
     sink = log.add(LOG_DIR / f"corporate_actions_refresh_{stamp}.log", level="INFO", encoding="utf-8")      # the scan's own log
     try:
         summary = run_refresh(args.refresh_from, symbols=args.symbols)

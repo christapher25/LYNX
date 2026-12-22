@@ -87,7 +87,7 @@ def main(argv=None) -> int:
     tracking.require_mlflow()                             # refuses with a clear message when mlflow is missing
     on_gpu = args.device.startswith("cuda")
     if not args.skip_gates:
-        gates.check_gates(need_gpu=on_gpu)
+        gates.check_gates(need_gpu=on_gpu, real_fold=not args.smoke)
     if on_gpu:
         torch.cuda.set_per_process_memory_fraction(min(1.0, VRAM_CAP_GB * 2**30 / torch.cuda.get_device_properties(0).total_memory))
     from config import BHAVCOPY_DIR
