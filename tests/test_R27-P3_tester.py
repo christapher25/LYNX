@@ -152,3 +152,66 @@ def test_attention_is_shared_among_the_edges_into_a_node_not_the_edges_out_of_it
     layer = G.RGATLayer(4, ("same_sector",)).eval()
     alpha, _ = layer.attention(torch.randn(3, 4), torch.tensor([[0, 1], [2, 2]]), "same_sector")      # 0 -> 2 and 1 -> 2
     torch.testing.assert_close(alpha.sum(0), torch.ones(G.HEADS))
+
+
+# ---- round 1: purge on the real label end date -----------------------------------------------------------------
+CAL = SESS[:200]
+START = CAL[100]                                                   # embargo 60: the limit is session 40
+
+
+def _labels(rows, as_timestamp=False):
+    conv = pd.Timestamp if as_timestamp else (lambda d: d)
+    return pd.DataFrame([(conv(CAL[d]), s, h, pd.NaT if e is None else pd.Timestamp(CAL[e]), g) for d, s, h, e, g in rows],
+                        columns=["decision_date", "symbol", "horizon", "label_end_date", "gain"])
+
+
+def _lists(lab, x=None, rels=("same_sector",)):
+    if x is None:
+        x = {(d, s): np.full(3, ord(s[0]), np.float32) for d, s in zip(lab["decision_date"], lab["symbol"])}
+    edges = {d: {r: [] for r in rels} for d in lab["decision_date"]}
+    return T.training_lists(lab, horizon=20, test_start=START, sessions=CAL, x=x, edges=edges, relations=rels)
+
+
+ROWS = [(10, "A", 20, 30, 1.0), (10, "B", 20, 39, np.inf), (10, "C", 20, 40, 3.0), (10, "D", 20, None, 4.0), (10, "E", 20, 39, 5.0),
+        (120, "A", 20, 140, 6.0), (10, "A", 5, 150, 7.0)]
+
+
+def test_only_matured_finite_rows_are_labelled_and_a_date_after_the_test_start_never_appears():
+    d, = _lists(_labels(ROWS))
+    assert d.x[:, 0].tolist() == [ord(c) for c in "ABCDE"] and d.mask.tolist() == [True, False, False, False, True]
+
+
+@pytest.mark.parametrize("as_timestamp", [False, True])
+def test_the_row_order_of_the_label_table_does_not_matter_and_both_date_types_work(as_timestamp):
+    lab = _labels(ROWS, as_timestamp)
+    a, = _lists(lab)
+    b, = _lists(lab.iloc[::-1].reset_index(drop=True))
+    assert torch.equal(a.x, b.x) and torch.equal(a.mask, b.mask) and torch.equal(a.gain[a.mask], b.gain[b.mask])
+
+
+def test_two_rows_for_one_symbol_and_date_are_refused():
+    with pytest.raises(ValueError, match="duplicate"):
+        _lists(_labels([(10, "A", 20, 30, 1.0), (10, "A", 20, 90, 1.0)]))
+
+
+def test_a_test_start_that_is_not_a_session_is_refused():
+    with pytest.raises(ValueError, match="not in the session calendar"):
+        T.training_rows(_labels(ROWS), 20, date(2018, 1, 6), CAL)
+
+
+def test_a_date_with_one_labelled_candidate_still_trains_and_stays_finite():
+    d, = _lists(_labels([(10, "A", 20, 30, 1.0), (10, "B", 20, 90, 2.0)]))
+    model = T.train_model([d], ("same_sector",), 0, epochs=2)
+    assert all(torch.isfinite(v).all() for v in model.state_dict().values())
+
+
+@pytest.mark.xfail(strict=True, reason="R27-P3 TESTER r1 F1: x keyed with another date type drops every candidate without an error")
+def test_features_keyed_with_another_date_type_are_refused_not_silently_dropped():
+    lab = _labels([(10, "A", 20, 30, 1.0)], as_timestamp=True)
+    with pytest.raises(ValueError):
+        _lists(lab, x={(CAL[10], "A"): np.zeros(3, np.float32)})
+
+
+def test_a_matured_label_of_another_horizon_never_admits_the_same_candidate():
+    d, = _lists(_labels([(10, "A", 20, 90, 1.0), (10, "A", 5, 15, 2.0), (10, "B", 20, 30, 3.0)]))
+    assert d.mask.tolist() == [False, True]
