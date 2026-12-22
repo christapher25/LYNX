@@ -46,3 +46,14 @@ def test_the_edge_types_named_are_exactly_the_edge_types_used_the_fourth_is_adde
     assert _run(tmp_path, "--edge-types", "same_sector,index_comembership") == 0
     run = next((tmp_path / "head_smoke").iterdir())
     assert json.loads((run / "head_run0.pt.manifest.json").read_text())["edge_types"] == ["index_comembership", "same_sector"]
+
+
+def test_the_script_sets_the_workspace_variable_records_both_settings_and_puts_the_environment_back(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", "x")
+    monkeypatch.delenv("CUBLAS_WORKSPACE_CONFIG")
+    assert _run(tmp_path) == 0
+    assert "CUBLAS_WORKSPACE_CONFIG" not in os.environ
+    run = next((tmp_path / "head_smoke").iterdir())
+    rec = json.loads((run / "head_run0.pt.manifest.json").read_text())
+    assert rec["deterministic_algorithms"] is True and rec["cublas_workspace_config"] == ":4096:8"

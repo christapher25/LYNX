@@ -10,6 +10,7 @@ Exit codes: 0 done, 2 refused.
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 import time
@@ -47,6 +48,18 @@ def synthetic_lists(n_dates: int, n_stocks: int, dim: int, relations, seed: int 
 
 
 def main(argv=None) -> int:
+    """Sets CUBLAS_WORKSPACE_CONFIG when the caller has not (before anything here starts CUDA; a different value is left and refused on CUDA) and
+    puts the caller's environment back."""
+    before = os.environ.get(T.CUBLAS_VAR)
+    os.environ.setdefault(T.CUBLAS_VAR, T.CUBLAS_VALUE)
+    try:
+        return _main(argv)
+    finally:
+        if before is None:
+            os.environ.pop(T.CUBLAS_VAR, None)
+
+
+def _main(argv) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
     ap.add_argument("--dates", type=int, default=40)
@@ -70,6 +83,9 @@ def main(argv=None) -> int:
     if args.device.startswith("cuda") and not torch.cuda.is_available():
         print("refusing: cuda requested but not available", file=sys.stderr)
         return 2
+    if args.device.startswith("cuda") and os.environ[T.CUBLAS_VAR] != T.CUBLAS_VALUE:
+        print(f"refusing: {T.CUBLAS_VAR} is {os.environ[T.CUBLAS_VAR]!r}, CUDA needs {T.CUBLAS_VALUE}", file=sys.stderr)
+        return 2
     tracking.require_mlflow()
     run_id = time.strftime("%Y%m%d_%H%M%S")
     out = Path(args.out_root or config.PRISM_DIR) / "head_smoke" / run_id
@@ -85,7 +101,8 @@ def main(argv=None) -> int:
         torch.cuda.reset_peak_memory_stats()
         dates = [T.DateList(d.x.to(dev), d.gain.to(dev), {k: v.to(dev) for k, v in d.edges.items()}, None if d.mask is None else d.mask.to(dev)) for d in dates]
     tr = tracking.Tracker(args.mlflow_uri or config.PRISM_MLFLOW_URI, "prism-head", f"smoke-{run_id}",
-                          {"edge_types": ",".join(rels), "dates": args.dates, "stocks": args.stocks, "epochs": args.epochs, "device": args.device, "commit": _commit()})
+                          {"edge_types": ",".join(rels), "dates": args.dates, "stocks": args.stocks, "epochs": args.epochs, "device": args.device, "commit": _commit(),
+                           "deterministic_algorithms": True, "cublas_workspace_config": os.environ[T.CUBLAS_VAR]})
     secs = []
     models = []
     for k in range(T.MODELS_PER_RUN):

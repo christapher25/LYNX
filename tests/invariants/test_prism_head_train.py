@@ -252,7 +252,8 @@ def test_dates_on_different_devices_are_refused_with_a_clear_message(field):
 
 
 @pytest.mark.skipif(torch is None or not torch.cuda.is_available(), reason="no CUDA device")
-def test_training_and_prediction_work_with_the_data_on_cuda_and_a_date_on_the_cpu():
+def test_training_and_prediction_work_with_the_data_on_cuda_and_a_date_on_the_cpu(monkeypatch):
+    monkeypatch.setenv(T.CUBLAS_VAR, T.CUBLAS_VALUE)
     ds, _ = _lists(n_dates=2)
     on_gpu = [T.DateList(d.x.cuda(), d.gain.cuda(), {r: e.cuda() for r, e in d.edges.items()}, torch.ones(10, dtype=torch.bool).cuda()) for d in ds]
     m = T.train_model(on_gpu, ("same_sector", "corr_knn"), 0, epochs=1)
@@ -260,3 +261,69 @@ def test_training_and_prediction_work_with_the_data_on_cuda_and_a_date_on_the_cp
     here, there = T.predict([m], ds[0]), T.predict([m], on_gpu[0])
     assert here.device.type == "cpu" and there.device.type == "cuda"
     torch.testing.assert_close(here, there.cpu())
+
+
+# ---- round 3: the same seed gives the same scores on CUDA (TESTER) -------------------------------------------------
+def _flags():
+    return torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
+
+
+@pytest.mark.parametrize("before", [(False, False), (True, True)])
+def test_training_and_prediction_are_strictly_deterministic_and_the_callers_setting_comes_back(monkeypatch, before):
+    ds, _ = _lists(n_dates=1)
+    was = _flags()
+    seen = []
+    orig = T.listnet_loss
+    monkeypatch.setattr(T, "listnet_loss", lambda *a, **k: (seen.append(_flags()), orig(*a, **k))[1])
+    try:
+        torch.use_deterministic_algorithms(before[0], warn_only=before[1])
+        m = T.train_model(ds, ("same_sector", "corr_knn"), 0, epochs=1)
+        assert seen == [(True, False)] and _flags() == before
+        hook = m.register_forward_pre_hook(lambda *a: seen.append(_flags()))
+        T.predict([m], ds[0])
+        hook.remove()
+        assert seen[-1] == (True, False) and _flags() == before
+        monkeypatch.setattr(T, "listnet_loss", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError, match="boom"):
+            T.train_model(ds, ("same_sector", "corr_knn"), 0, epochs=1)
+        assert _flags() == before                                                  # restored after an error too
+    finally:
+        torch.use_deterministic_algorithms(was[0], warn_only=was[1])
+
+
+@pytest.mark.parametrize("value", [None, ":16:8"])
+def test_cuda_is_refused_without_the_workspace_setting(monkeypatch, value):
+    monkeypatch.delenv(T.CUBLAS_VAR, raising=False) if value is None else monkeypatch.setenv(T.CUBLAS_VAR, value)
+    before = _flags()
+    with pytest.raises(ValueError, match="CUBLAS_WORKSPACE_CONFIG"):
+        with T.deterministic(torch.device("cuda")):
+            pass
+    assert _flags() == before and T.CUBLAS_VALUE == ":4096:8"
+    with T.deterministic(torch.device("cpu")):                                     # the CPU needs no variable
+        assert _flags() == (True, False)
+
+
+@pytest.mark.skipif(torch is None or not torch.cuda.is_available(), reason="no CUDA device")
+def test_on_cuda_one_seed_gives_bit_identical_weights_and_scores_and_another_seed_differs():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    code = """
+import torch
+from prism import head_train as T
+g = torch.Generator().manual_seed(0)
+ds = []
+for _ in range(8):
+    x = torch.randn(200, 40, generator=g)
+    e = {r: torch.randint(0, 200, (2, 800), generator=g) for r in ("same_sector", "corr_knn")}
+    ds.append(T.DateList(x.cuda(), torch.randn(200, generator=g).cuda(), {k: v.cuda() for k, v in e.items()}))
+a, b, c = (T.train_model(ds, ("same_sector", "corr_knn"), s, epochs=3) for s in (1, 1, 2))
+assert all(torch.equal(v, b.state_dict()[k]) for k, v in a.state_dict().items()), "weights differ"
+assert torch.equal(T.predict([a], ds[0]), T.predict([b], ds[0])), "scores differ"
+assert not torch.equal(T.predict([a], ds[0]), T.predict([c], ds[0])), "seeds do not differ"
+print("identical")
+"""
+    env = dict(os.environ, CUBLAS_WORKSPACE_CONFIG=":4096:8")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).resolve().parents[2], env=env, timeout=240)
+    assert out.stdout.strip() == "identical", out.stderr[-1500:]

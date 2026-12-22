@@ -64,7 +64,9 @@ def listnet_loss(scores: torch.Tensor, gain: torch.Tensor, temperature: float = 
 
 # ---- training loop (A1.1 step 6) --------------------------------------------------------------------------------
 import json  # noqa: E402
+import os  # noqa: E402
 import random  # noqa: E402
+from contextlib import contextmanager  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from prism import lineage  # noqa: E402
@@ -87,6 +89,23 @@ class DateList:
         return t if self.mask is None else t[self.mask]
 
 
+CUBLAS_VAR, CUBLAS_VALUE = "CUBLAS_WORKSPACE_CONFIG", ":4096:8"
+
+
+@contextmanager
+def deterministic(device: "torch.device"):
+    """Strict deterministic algorithms (an operation without one raises), then the caller's setting back, also after an error. On CUDA the workspace
+    variable must already be set, by the entry point, before CUDA starts: without it two runs of one seed give different scores."""
+    if device.type == "cuda" and os.environ.get(CUBLAS_VAR) != CUBLAS_VALUE:
+        raise ValueError(f"set {CUBLAS_VAR}={CUBLAS_VALUE} before CUDA starts: without it the head is not reproducible on CUDA")
+    was, warn_only = torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
+    torch.use_deterministic_algorithms(True)
+    try:
+        yield
+    finally:
+        torch.use_deterministic_algorithms(was, warn_only=warn_only)
+
+
 def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None = None, epochs: int = EPOCHS) -> HeadModel:
     """One model: AdamW (lr 1e-3, wd 1e-4), `epochs` passes, dates shuffled by `seed` each epoch, one step per date, clip 1.0, NO early stopping."""
     if not dates:
@@ -94,6 +113,11 @@ def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None
     devices = {str(t.device) for d in dates for t in (d.x, d.gain, d.mask) if t is not None}
     if len(devices) > 1:
         raise ValueError(f"the training dates must sit on one device, got {sorted(devices)}")
+    with deterministic(dates[0].x.device):
+        return _fit(dates, relations, seed, warm, epochs)
+
+
+def _fit(dates: list, relations: tuple, seed: int, warm, epochs: int) -> HeadModel:
     torch.manual_seed(seed)
     rng = random.Random(seed)
     start = {} if warm is None else {"ridge_coef": warm.coef, "ridge_intercept": warm.intercept, "x_mean": warm.mean, "x_std": warm.std}
@@ -124,8 +148,9 @@ def train_run(dates: list, relations: tuple, run: int, **kw) -> list:
 @torch.no_grad()
 def predict(models: list, d: DateList) -> "torch.Tensor":
     """A run's score for a date: the mean of its models' scores. The date is taken to the models' device and the scores come back on the date's."""
-    x = d.x.to(next(models[0].parameters()).device)
-    return torch.stack([m.eval()(x, d.edges) for m in models]).mean(0).to(d.x.device)
+    device = next(models[0].parameters()).device
+    with deterministic(device):
+        return torch.stack([m.eval()(d.x.to(device), d.edges) for m in models]).mean(0).to(d.x.device)
 
 
 def write_head_manifest(*, weights_path, models: list, relations: tuple, run: int, fold, cutoff, parent_manifest, input_files,
@@ -137,6 +162,7 @@ def write_head_manifest(*, weights_path, models: list, relations: tuple, run: in
                                  eligible_count=eligible_count, max_window_end=max_window_end, code_commit=code_commit, config_hash=config_hash,
                                  seed=MODELS_PER_RUN * run)
     rec = json.loads(out.read_text(encoding="utf-8"))
+    rec.update({"deterministic_algorithms": True, "cublas_workspace_config": os.environ.get(CUBLAS_VAR)})
     rec.update({"kind": "prism_head", "edge_types": sorted(relations), "run": run, "seeds": [MODELS_PER_RUN * run + k for k in range(MODELS_PER_RUN)]})
     out.write_text(json.dumps(rec, sort_keys=True, indent=2), encoding="utf-8")
     return out
