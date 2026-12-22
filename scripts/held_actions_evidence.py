@@ -23,11 +23,15 @@ import config                                              # noqa: E402
 from kg.entities import is_ordinary, windows_of            # noqa: E402
 
 TOLERANCE = 0.005
+# LEAD round 2: fixed before any fit was computed
+FIT_LOW, FIT_HIGH, MAX_GAP = 0.80, 1.25, 10
 JUMP_HIGH, JUMP_LOW = 1.5, 0.67
 RATIO_ACTIONS = {"split", "bonus", "consolidation"}
 SERIES = ["EQ", "BE", "BZ", "SM", "ST"]          # the share's own series, in order of preference
 _FV = r"(?:face\s+value\s+(?:of\s+)?)?(?:rs|re|inr)\.?\s*(\d+(?:\.\d+)?)\s*(?:/-)?"
 _CHANGE = re.compile(rf"\bfrom\s+{_FV}(?:\s*(?:each|per\s+(?:equity\s+)?share))?\s+(?:in)?to\s+{_FV}(?:\s*(?:each|per\s+(?:equity\s+)?share))?", re.I)
+# corporate-action feed subjects also write a split without "from": "Fv Split Rs.10/- To Rs.2/-"
+_FEED_CHANGE = re.compile(r"(?:split|sub-?\s?division|consolidation)\D{0,40}?(?:rs|re)\.?\s*(\d+(?:\.\d+)?)\D{0,30}?\bto\b\s*(?:rs|re)\.?\s*(\d+(?:\.\d+)?)", re.I)
 _SHARES = re.compile(r"split|sub-?\s?division|consolidat", re.I)
 
 
@@ -52,13 +56,19 @@ def price_evidence(bars: pd.DataFrame, adjusted: pd.DataFrame, day) -> dict:
     t = pd.Timestamp(day)
     p = bars.sort_values("DATE", kind="stable")
     before, after = p[p["DATE"] < t], p[p["DATE"] >= t]
-    out = {"resume_date": None, "last_close": None, "prev_close": None, "implied_factor": None, "adj_ratio": None}
+    out = {"resume_date": None, "last_date": None, "last_close": None, "prev_close": None, "implied_factor": None, "adj_ratio": None, "move": None,
+           "isin_changed": "not known"}
     if len(after):
         out["resume_date"] = str(after["DATE"].iloc[0].date())
     if not len(before) or not len(after):
         return out
     last, first = before.iloc[-1], after.iloc[0]
+    out["last_date"] = str(last["DATE"].date())
     out["last_close"], out["prev_close"] = float(last["CLOSE"]), float(first["PREV_CLOSE"])
+    if out["last_close"] > 0 and first.get("OPEN", 0) > 0:
+        out["move"] = float(first["OPEN"]) / out["last_close"]
+    if isinstance(last.get("ISIN"), str) and isinstance(first.get("ISIN"), str):
+        out["isin_changed"] = "yes" if last["ISIN"] != first["ISIN"] else "no"
     if out["last_close"] > 0 and out["prev_close"] > 0:
         out["implied_factor"] = out["prev_close"] / out["last_close"]
     a = adjusted.sort_values("DATE", kind="stable")
@@ -68,14 +78,55 @@ def price_evidence(bars: pd.DataFrame, adjusted: pd.DataFrame, day) -> dict:
     return out
 
 
-def price_note(implied: float | None) -> str:
-    return "NSE did not restate PREV_CLOSE" if implied is not None and abs(implied - 1) <= TOLERANCE else ""
-
-
-def verdict(stated: float | None, implied: float | None) -> str:
+def verdict(stated: float | None, implied: float | None, move: float | None, gap: int | None) -> str:
+    """LEAD's rule. An unchanged PREV_CLOSE says nothing; a restated one decides. Otherwise the price may only support or oppose a STATED factor."""
     if stated is None or implied is None:
         return "NO EVIDENCE"
-    return "CONFIRMED" if abs(implied / stated - 1) <= TOLERANCE else "CONTRADICTED"
+    if abs(implied - 1) > TOLERANCE:
+        return "CONFIRMED BY NSE" if abs(implied / stated - 1) <= TOLERANCE else "CONTRADICTED"
+    if move is None or gap is None or gap > MAX_GAP or FIT_LOW <= stated <= FIT_HIGH:      # such a factor cannot be told from an ordinary day
+        return "NO EVIDENCE"
+    return "SUPPORTED" if FIT_LOW - 1e-9 <= move / stated <= FIT_HIGH + 1e-9 else "CONTRADICTED"      # the limits are inclusive
+
+
+def gap_sessions(sessions: list, last_date, first_date) -> int:
+    """Market sessions from the last trade to the first day back (the next session is 1)."""
+    return sum(pd.Timestamp(last_date) < s <= pd.Timestamp(first_date) for s in sessions)
+
+
+def applied_factor(adjusted: pd.DataFrame, start, end) -> float | None:
+    """The price factor our adjusted file applies to dates before `start` relative to dates from `end`: 1 = nothing applied."""
+    a = adjusted[(adjusted["CLOSE"] > 0) & (adjusted["ADJ_CLOSE"] > 0)].sort_values("DATE", kind="stable")
+    before, after = a[a["DATE"] < pd.Timestamp(start)], a[a["DATE"] >= pd.Timestamp(end)]
+    if not len(before) or not len(after):
+        return None
+    return float((before["ADJ_CLOSE"].iloc[-1] / before["CLOSE"].iloc[-1]) / (after["ADJ_CLOSE"].iloc[0] / after["CLOSE"].iloc[0]))
+
+
+def feed_factor(actions: list) -> float | None:
+    """The factor of the (raw_subject, face_value) actions of ONE ex date. A bonus and a split in one line are both counted; the same factor of the
+    same kind listed twice is one event."""
+    from data.corporate_action_parser import adjustment_factor, parse_subject
+    found = set()
+    for subject, face in actions:
+        parsed = parse_subject(subject, face)
+        kind, factor = parsed.action_type.value, adjustment_factor(parsed)
+        bonus, change = re.search(r"bonus\D{0,10}?(\d+)\s*:\s*(\d+)", subject, re.I), face_value_factor(subject)
+        short = _FEED_CHANGE.search(subject)
+        if change is None and short and float(short[1]) > 0 and float(short[1]) != float(short[2]):
+            change = float(short[2]) / float(short[1])
+        if change is not None:
+            found.add(("split", round(change, 6)))
+        if bonus:
+            found.add(("bonus", round(int(bonus[2]) / (int(bonus[1]) + int(bonus[2])), 6)))
+        if factor and change is None and not bonus and kind in RATIO_ACTIONS:
+            found.add((kind, round(float(factor), 6)))
+    if not found:
+        return None
+    out = 1.0
+    for _, f in sorted(found):
+        out *= f
+    return out
 
 
 def is_jump(adj_ratio: float | None) -> bool:
@@ -101,24 +152,18 @@ def check_out_dir(out_dir: Path) -> Path:
 
 def _feed_ratio(actions: pd.DataFrame, day) -> tuple:
     """(factor, ex date, subjects, other subjects) from the corporate-actions feed, ex date from 200 days before `day` to 10 after."""
-    from data.corporate_action_parser import adjustment_factor, parse_subject
     ex = pd.to_datetime(actions["ex_date"])
     near = actions[(ex >= pd.Timestamp(day) - pd.Timedelta(days=200)) & (ex <= pd.Timestamp(day) + pd.Timedelta(days=10))]
     stated, others = {}, []
     for r in near.itertuples(index=False):
-        parsed = parse_subject(r.raw_subject, r.face_value)
-        factor = adjustment_factor(parsed)
-        if parsed.action_type.value in RATIO_ACTIONS and factor:
-            stated.setdefault(str(pd.Timestamp(r.ex_date).date()), {})[r.raw_subject] = float(factor)
+        if feed_factor([(r.raw_subject, r.face_value)]) is not None:
+            stated.setdefault(str(pd.Timestamp(r.ex_date).date()), []).append((r.raw_subject, r.face_value))
         elif re.search(r"demerger|scheme|dividend|arrangement", r.raw_subject, re.I):
             others.append(f"{pd.Timestamp(r.ex_date).date()}: {r.raw_subject}")
     if not stated:
         return None, None, [], others
     ex_date = max(stated)
-    factor = 1.0
-    for f in stated[ex_date].values():
-        factor *= f
-    return factor, ex_date, list(stated[ex_date]), others
+    return feed_factor(stated[ex_date]), ex_date, [s for s, _ in stated[ex_date]], others
 
 
 def _announced_ratio(ann: pd.DataFrame, day) -> tuple:
@@ -133,7 +178,7 @@ def _announced_ratio(ann: pd.DataFrame, day) -> tuple:
     return f, f"{str(r.PUBLISHED_DATE)[:10]} {r.CATEGORY}: {r.TEXT}", r.ATTACHMENT_URL
 
 
-def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.DataFrame, universe: dict) -> tuple[pd.DataFrame, dict]:
+def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.DataFrame, universe: dict, sessions: list) -> tuple[pd.DataFrame, dict]:
     changes = isin_changes(windows)
     jumps = [c for c in changes if is_jump(price_evidence(bars_of(c[0]), adjusted_of(c[0]), c[3])["adj_ratio"])] if changes else []
     cases, used = [], set()
@@ -164,15 +209,17 @@ def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.D
             kind, source = "demerger/dividend/scheme", " | ".join(other)
         names = said["COMPANY_NAME"].dropna()
         years = sorted(y for y, syms in universe.items() if symbol in syms)
+        gap = None if ev["last_date"] is None or ev["resume_date"] is None else gap_sessions(sessions, ev["last_date"], ev["resume_date"])
+        span = sorted(pd.Timestamp(d) for d in (day, ex_date or day))
+        applied = applied_factor(adjusted_of(symbol), span[0], span[1])
         rows.append({
             "symbol": symbol, "company": names.iloc[-1] if len(names) else "", "type": kind or "unknown", "ex_date": ex_date or "",
             "resume_date": ev["resume_date"], "stated_factor": factor, "proposed_factor": factor if kind != "demerger/dividend/scheme" else None,
             "last_close": ev["last_close"], "nse_prev_close": ev["prev_close"], "implied_factor": ev["implied_factor"],
-            "difference_pct": None if factor is None or ev["implied_factor"] is None else 100 * (ev["implied_factor"] / factor - 1),
-            "adjusted_move": ev["adj_ratio"], "old_isin": change[1] if change else "", "new_isin": change[2] if change else "",
+            "move": ev["move"], "fit": None if factor is None or ev["move"] is None else ev["move"] / factor, "isin_changed": ev["isin_changed"],
+            "gap_sessions": gap, "applied_factor": applied, "adjusted_move": ev["adj_ratio"], "old_isin": change[1] if change else "", "new_isin": change[2] if change else "",
             "universe_years": " ".join(map(str, years)), "held_on_16_nov": h is not None, "source": source,
-            "verdict": "NOT A SPLIT" if kind == "demerger/dividend/scheme" else verdict(factor, ev["implied_factor"]),
-            "note": price_note(ev["implied_factor"]),
+            "verdict": "NOT A SPLIT" if kind == "demerger/dividend/scheme" else verdict(factor, ev["implied_factor"], ev["move"], gap),
         })
     table = pd.DataFrame(rows)
     table = table.assign(_u=table["universe_years"] == "").sort_values(["_u", "symbol", "resume_date"], kind="stable").drop(columns="_u")
@@ -190,20 +237,27 @@ def markdown(table: pd.DataFrame, counts: dict) -> str:
 
     def block(title: str, part: pd.DataFrame) -> list:
         head = list(table.columns)
-        return [f"\n## {title} ({len(part)})\n", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
+        return [f"\n### {title} ({len(part)})\n", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
                ["| " + " | ".join(cell(v) for v in r) + " |" for r in part.itertuples(index=False)]
 
     split = table["verdict"] != "NOT A SPLIT"
     inside = table["universe_years"] != ""
+    applied = table["applied_factor"].notna() & ((table["applied_factor"].astype(float) - 1).abs() > TOLERANCE)
     lines = ["# HELD-ACTIONS: evidence list. Nothing is applied; approve or refuse line by line.", "",
              f"Held on 16 November: {counts['held']}. Ordinary-share ISIN changes (same symbol): {counts['ordinary_isin_changes']}; with an adjusted move "
              f"above {JUMP_HIGH}x or below {JUMP_LOW}x: {counts['with_jump']} ({counts['jump_symbols_in_universe']} symbols in the universe). Rows: {counts['rows']}.",
              "Verdicts: " + ", ".join(f"{k} {v}" for k, v in table["verdict"].value_counts().items()) + ".",
-             f"CONFIRMED = implied factor within {TOLERANCE:.1%} of the stated one. No ratio is ever taken from the price move."]
-    flat = int(((table["verdict"] == "CONTRADICTED") & (table["note"] != "")).sum())
-    lines += ["", f"**Read before approving:** {flat} of the CONTRADICTED rows have an implied factor of 1: NSE did not restate PREV_CLOSE on that day "
-              "(it restates after a suspension, not on an ordinary ex day). Those rows do NOT contradict the stated ratio; this test cannot confirm them."]
-    lines += block("In the universe", table[split & inside]) + block("Outside the universe", table[split & ~inside])
+             "", "- CONFIRMED BY NSE: NSE restated PREV_CLOSE and it matches the stated factor within 0.5%.",
+             f"- SUPPORTED: not restated; first-day open / last close agrees with the stated factor (fit {FIT_LOW}-{FIT_HIGH}), at most {MAX_GAP} sessions apart.",
+             f"- CONTRADICTED: restated to another ratio, or (at most {MAX_GAP} sessions apart) the fit is outside the band.",
+             "- NO EVIDENCE: no stated factor, no price, a longer gap, or a factor too close to 1 to see. No ratio is ever taken from the price.",
+             "- applied_factor is what our adjusted file applies to earlier dates today (1 = nothing).",
+             "- stated_factor is the TOTAL the documents give for that date. Where applied_factor is not 1, part of it may already be in our data: "
+             "never apply the stated factor on top of it."]
+    for title, part in (("A. Held or missing: nothing applied today", table[split & ~applied]),
+                        ("B. Already applied, and the adjusted price still jumps (check for a double count or a wrong factor; no change is proposed)",
+                         table[split & applied])):
+        lines += [f"\n## {title} ({len(part)})"] + block("In the universe", part[inside]) + block("Outside the universe", part[~inside])
     lines += block("Demergers, dividends and schemes (no factor)", table[~split])
     return "\n".join(lines) + "\n"
 
@@ -220,10 +274,10 @@ def main(argv=None) -> int:
     for isin, symbol, first, last in windows_of(build_symbol_master(Path(config.BHAVCOPY_DIR))):
         windows.setdefault(symbol, []).append((isin, first, last))
     wanted = sorted({c[0] for c in isin_changes(windows)} | {h["symbol"] for h in held})
-    parts = [pq.read_table(f, columns=["SYMBOL", "SERIES", "CLOSE", "PREV_CLOSE"], filters=[("SYMBOL", "in", wanted), ("SERIES", "in", SERIES)])
+    parts = [pq.read_table(f, columns=["SYMBOL", "SERIES", "OPEN", "CLOSE", "PREV_CLOSE", "ISIN"], filters=[("SYMBOL", "in", wanted), ("SERIES", "in", SERIES)])
              .to_pandas().assign(DATE=pd.Timestamp(f.stem)) for f in sorted(Path(config.BHAVCOPY_DIR).glob("*.parquet"))]
     raw = {s: equity_bars(g) for s, g in pd.concat(parts, ignore_index=True).groupby("SYMBOL")}
-    empty = pd.DataFrame({"DATE": pd.to_datetime([]), "SERIES": [], "CLOSE": [], "PREV_CLOSE": []})
+    empty = pd.DataFrame({"DATE": pd.to_datetime([]), "SERIES": [], "OPEN": [], "CLOSE": [], "PREV_CLOSE": [], "ISIN": []})
     cache: dict = {}
 
     def bars_of(symbol):
@@ -243,7 +297,8 @@ def main(argv=None) -> int:
     ann = pd.concat([pq.read_table(f, columns=["PUBLISHED_DATE", "TICKER", "COMPANY_NAME", "CATEGORY", "TEXT", "ATTACHMENT_URL"],
                                    filters=[("TICKER", "in", wanted)]).to_pandas() for f in sorted(Path(config.ANNOUNCEMENTS_DIR).glob("*.parquet"))], ignore_index=True)
     universe = {int(f.stem): set(pq.read_table(f, columns=["SYMBOL"]).column(0).to_pylist()) for f in Path(config.UNIVERSE_DIR).glob("*.parquet")}
-    table, counts = build(held, windows, bars_of, adjusted_of, actions_of, ann, universe)
+    sessions = [pd.Timestamp(f.stem) for f in sorted(Path(config.BHAVCOPY_DIR).glob("*.parquet"))]
+    table, counts = build(held, windows, bars_of, adjusted_of, actions_of, ann, universe, sessions)
     out.mkdir(parents=True, exist_ok=True)
     table.to_csv(out / "HELD-ACTIONS-evidence.csv", index=False)
     (out / "HELD-ACTIONS-evidence.md").write_text(markdown(table, counts), encoding="utf-8")
