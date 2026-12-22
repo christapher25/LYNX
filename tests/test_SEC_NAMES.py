@@ -304,3 +304,12 @@ def test_five_replies_that_are_not_a_security_list_stop_the_run(world, body):
 def test_five_lists_with_a_blank_name_do_not_stop_the_run(world):
     rc, session, _ = run(world, lambda url: Resp(text=csv_text("ZOMATO,EQ,,5,-", *ROWS[1:])), days=tuple(D + timedelta(days=i) for i in range(9)))
     assert rc == 1 and len(session.urls) == 9
+
+
+def test_a_ticker_change_after_an_isin_split_inside_the_name_span_is_still_linked():
+    days = [date(2024, 1, d) for d in (1, 2, 3, 4)]
+    rows = pd.DataFrame([{"SYMBOL": s, "SERIES": "EQ", "SECURITY_NAME": n, "TRADE_DATE": d}
+                         for d, s, n in zip(days, ["X", "X", "Y", "Y"], ["A Ltd", "A Ltd", "B Ltd", "B Ltd"])])
+    entities = pd.DataFrame({"entity_id": ["NSE:INE1", "NSE:INE2", "NSE:INE2"], "symbol": ["X", "X", "Y"],
+                             "valid_from": pd.to_datetime([days[0], days[1], days[2]]), "valid_to": pd.to_datetime([days[1], days[2], None])})
+    assert [r[:3] for r in sn.renames(sn.build_names_pit(rows, days), entities)] == [("X -> Y", "A Ltd", "B Ltd")]
