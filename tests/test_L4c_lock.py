@@ -91,8 +91,10 @@ class Repo:
 
     def extract(self, *extra, only=("--only", "test"), backend=None):
         w = self.w
+        if not w.dev_log.exists():
+            w.pick_template()
         rc = job.main(["--input", str(w.items), "--symbol-master", str(w.master), "--out-root", str(w.dir / "runs"), *only, *extra],
-                      backend=backend or bk.FakeBackend(), sessions=SESSIONS, gate_fn=ok_gate, split=w.split, ledger_dir=w.dir, repo_root=self.root)
+                      backend=backend or bk.FakeBackend(), sessions=SESSIONS, gate_fn=ok_gate, split=w.split, ledger_dir=w.dir, repo_root=self.root, dev_log=w.dev_log)
         return rc
 
     def records(self):

@@ -22,7 +22,7 @@ import pandas as pd
 import config
 from llm import backend as backend_mod
 from llm import evaluate as ev
-from llm import gates
+from llm import gates, testlock
 from llm import prompt as prompt_mod
 from llm.extract import Extractor, Item, SymbolMaster
 
@@ -125,6 +125,8 @@ def main(argv=None, *, backend=None, sessions=None, split=None, log_path=None, o
             return EXIT_OK
         if openings_path is None:
             ev.refuse_old_openings()
+        if log_path is None and not args.dry_run:                        # the real ledger: main checkout only
+            testlock.refuse_linked_worktree()
         opened = Path(openings_path or ev.test_openings_path())
         if opened.exists() and opened.read_text(encoding="utf-8").strip():
             raise ev.EvalRefused("the locked test was already opened: the prompt is fixed")

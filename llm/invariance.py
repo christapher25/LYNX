@@ -44,7 +44,14 @@ def run(backend, sessions, template_id: str) -> dict:
     companies = [_OWN, *SUBSTITUTES]
     master = SymbolMaster(pd.DataFrame(companies, columns=["symbol", "isin", "name"]))
     extractor = Extractor(backend, master, sessions, template_id=template_id)
-    changes = ev.check_invariance(extractor.extract, FIXTURES, SUBSTITUTES)
+    statuses: dict = {}
+
+    def extract(item):
+        result = extractor.extract(item)
+        statuses[result.status] = statuses.get(result.status, 0) + 1
+        return result
+
+    changes = ev.check_invariance(extract, FIXTURES, SUBSTITUTES)
     return {"model_id": backend.model_id, "model_revision": backend.model_revision, "template_sha256": template_sha(template_id),
-            "settings_sha256": settings_sha(backend.adapter_sha256), "fixtures": len(FIXTURES), "changes": changes,
+            "settings_sha256": settings_sha(backend.adapter_sha256), "fixtures": len(FIXTURES), "statuses": statuses, "changes": changes,
             "at": datetime.now(timezone.utc).isoformat()}

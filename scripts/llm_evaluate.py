@@ -36,6 +36,8 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
         return 3
     reserved, earlier_logged = None, False
     try:
+        if args.role == "test" and log_path is None:                                   # the real ledger: main checkout only
+            testlock.refuse_linked_worktree()
         gold = ev.load_gold(args.gold, args.items)                                     # everything that can refuse runs BEFORE the opening is logged,
         pred = ev.load_predictions(args.pred, set(gold))                               # so a typo cannot use up the one allowed test opening
         split = split or ev.load_split()          # an argument of main() for tests only: there is no command-line option or variable for it
@@ -49,7 +51,7 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
                 raise ev.EvalRefused("a test run needs --invariance (scripts.llm_invariance)")
             if args.out is None:
                 raise ev.EvalRefused("a test run needs --out: the one result must be kept")
-            if run["input_sha256"].lower() != split["hashes"].get("items", run["input_sha256"]).lower():
+            if run["input_sha256"].lower() != str(split["hashes"].get("items", "")).lower():
                 raise ev.EvalRefused("the extraction run did not read the recorded item file")
             testlock.check_recorded(testlock.runs_path(Path(log_path).parent if log_path else None), Path(args.ledger).resolve().parent.name, run)
         check = ev.load_invariance(args.invariance, run) if args.invariance else None

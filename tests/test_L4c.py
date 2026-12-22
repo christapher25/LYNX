@@ -46,12 +46,21 @@ class World:
         self.repo = None
 
     def extract(self, *extra, backend=None, only=("--only", "test")):
+        if only == ("--only", "test") and not self.dev_log.exists():
+            self.pick_template(extra)
         rc = job.main(["--input", str(self.items), "--symbol-master", str(self.master), "--out-root", str(self.dir / "runs"), *only, *extra],
                       backend=backend or bk.FakeBackend(), sessions=SESSIONS, gate_fn=ok_gate, split=self.split, dev_log=self.dev_log,
                       ledger_dir=self.dir, repo_root=self.configured(backend or bk.FakeBackend(), extra))
         if rc == 0:
             self.run = max((self.dir / "runs").iterdir(), key=lambda p: p.stat().st_mtime_ns)
         return rc
+
+    def pick_template(self, extra=()):
+        """A development log in which the run's template is the picked one."""
+        arg = extra[extra.index("--template") + 1] if "--template" in extra else "A"
+        text = pm.TEMPLATES[arg] if arg in ("A", "C") else Path(arg).read_text(encoding="utf-8")
+        self.dev_log.write_text(json.dumps({"version": 1, "correct_types": 1, "exact_spans": 1, "template_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                                            "model_id": "fake-rules", "model_revision": "0"}) + "\n")
 
     def configured(self, backend, extra):
         """A throw-away repository with a committed test configuration equal to the run that is about to start."""
@@ -227,7 +236,7 @@ def test_the_picked_revised_template_runs_resumes_and_is_evaluated(w):
 def test_a_template_file_that_was_not_picked_is_refused(w, case):
     path, _ = revised(w, picked=False)
     if case == "no_log":
-        w.dev_log.unlink()
+        w.dev_log.write_text("")
     assert w.extract("--template", path) != 0 and w.invariance("--template", path) != 0
     assert not (w.dir / "runs").exists() and not w.inv.exists()
 
@@ -244,3 +253,98 @@ def test_item_file_times_are_ist(w):
     assert w.extract() == 0
     stamps = pd.read_parquet(w.run / "events.parquet")["published_at"]
     assert stamps.iloc[0] == pd.Timestamp("2026-03-02 10:00:00+05:30")
+
+
+# -------------------------------------------------------------------------------------------------------------- LEAD review of 233d94e
+class Silent(bk.FakeBackend):
+    def generate(self, prompt):
+        return "not json"
+
+
+def test_a_model_that_never_answers_fails_criterion_4(w):
+    assert w.extract() == 0 and w.invariance(backend=Silent()) == 0
+    d = json.loads(w.inv.read_text())
+    assert len(d["changes"]) >= len(inv.FIXTURES) and d["statuses"] == {"refused": len(inv.FIXTURES) * 4}
+    assert w.evaluate() == 1 and json.loads(w.out.read_text())["pass_bar"]["invariance"] == "FAIL"
+
+
+class OneSilent(bk.FakeBackend):
+    calls = 0
+
+    def generate(self, prompt):
+        self.calls += 1
+        return "not json" if self.calls <= 4 else super().generate(prompt)              # the first fixture: the same refusal four times
+
+
+def test_one_fixture_without_an_answer_counts_as_a_change(w):
+    assert w.invariance(backend=OneSilent()) == 0
+    changes = json.loads(w.inv.read_text())["changes"]
+    assert {c["id"] for c in changes} == {inv.FIXTURES[0]["id"]} and len(changes) == 3
+
+
+@pytest.mark.parametrize("only", ["test", "tune"])
+def test_only_with_limit_is_refused_before_anything_is_recorded(w, only):
+    assert w.extract("--limit", "3", only=("--only", only)) != 0
+    assert not (w.dir / "runs").exists() and not (w.dir / "test_runs.jsonl").exists()
+
+
+@pytest.mark.parametrize("log", ["absent", "another_version"])
+def test_the_test_run_needs_the_picked_version_also_for_a_built_in_template(w, log):
+    if log == "another_version":
+        w.pick_template(("--template", "C"))
+    else:
+        w.dev_log.write_text("")
+    assert w.extract() != 0
+    assert not (w.dir / "runs").exists() and not (w.dir / "test_runs.jsonl").exists()
+
+
+def test_a_split_without_an_item_hash_is_refused(ready, capsys):
+    del ready.split["hashes"]["items"]
+    assert ready.evaluate() == 3 and not ready.log.exists()
+
+
+# -------------------------------------------------------------------------------------------------------------- one checkout, one ledger
+@pytest.fixture
+def checkouts(tmp_path):
+    from tests.test_L4c_lock import git
+    main = tmp_path / "main"
+    main.mkdir()
+    (main / "f.txt").write_text("x")
+    git(main, "init", "-q")
+    git(main, "add", "f.txt")
+    git(main, "commit", "-q", "-m", "x")
+    git(main, "worktree", "add", "-q", str(tmp_path / "linked"))
+    return main, tmp_path / "linked"
+
+
+def test_a_linked_worktree_is_told_from_the_main_checkout_and_no_answer_refuses(checkouts, tmp_path):
+    from llm import testlock
+    main, linked = checkouts
+    testlock.refuse_linked_worktree(main)
+    for root in (linked, tmp_path):                                                    # tmp_path is no repository: git cannot answer
+        with pytest.raises(testlock.LockRefused):
+            testlock.refuse_linked_worktree(root)
+
+
+def test_a_real_test_run_evaluation_and_prompt_run_are_refused_in_a_linked_worktree(w, checkouts, monkeypatch, capsys):
+    import config
+    from scripts import llm_prompt_dev as dev
+    from tests.test_L4_part_b import World as DevWorld
+    assert w.extract() == 0 and w.invariance() == 0
+    monkeypatch.setattr(config, "PROJECT_ROOT", checkouts[1])
+    monkeypatch.setattr(config, "LLM_LEDGER_DIR", w.dir / "default_ledger")            # nothing real is touched
+    capsys.readouterr()
+
+    def refused(rc):
+        assert rc != 0 and "worktree" in capsys.readouterr().err and not (w.dir / "default_ledger").exists()
+
+    refused(job.main(["--input", str(w.items), "--symbol-master", str(w.master), "--out-root", str(w.dir / "r2"), "--only", "test"],
+                     backend=bk.FakeBackend(), sessions=SESSIONS, gate_fn=ok_gate, split=w.split, dev_log=w.dev_log))
+    assert not (w.dir / "r2").exists()
+    refused(cli.main(["--gold", str(w.labels), "--items", str(w.items), "--pred", str(w.run / "events.parquet"), "--ledger", str(w.run / "ledger.jsonl"),
+                      "--invariance", str(w.inv), "--role", "test", "--out", str(w.out)], split=w.split))
+    assert not w.out.exists()
+    (w.dir / "d").mkdir()
+    d = DevWorld(w.dir / "d")
+    refused(dev.main(["run", "--gold", str(d.gold), "--items", str(d.items), "--symbol-master", str(w.master), "--template", "A"], backend=bk.FakeBackend(),
+                     sessions=SESSIONS, split=d.split, gate_fn=ok_gate))

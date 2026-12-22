@@ -35,6 +35,18 @@ def _git(root, *args) -> int:
     return subprocess.run(["git", *args], cwd=str(root), capture_output=True, timeout=60).returncode
 
 
+def refuse_linked_worktree(root=None) -> None:
+    """Each checkout has its own docs/llm/ledger, so a linked worktree would have an empty one and could run or open the test again."""
+    root = Path(root or config.PROJECT_ROOT)
+    try:
+        dirs = [subprocess.run(["git", "rev-parse", flag], cwd=str(root), capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+                for flag in ("--git-dir", "--git-common-dir")]
+    except (OSError, subprocess.SubprocessError):
+        raise LockRefused(f"git cannot say whether {root} is a linked worktree: refused") from None
+    if (root / dirs[0]).resolve() != (root / dirs[1]).resolve():
+        raise LockRefused(f"{root} is a linked worktree: the test and the prompt development are run in the main checkout, which holds the ledger")
+
+
 def check_config(values: dict, root) -> None:
     root = Path(root)
     if not (root / CONFIG_FILE).is_file():

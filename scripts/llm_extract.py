@@ -26,7 +26,7 @@ from llm import backend as backend_mod
 from llm import evaluate as ev
 from llm import gates, invariance, prompt as prompt_mod, testlock
 from llm.extract import Extractor, Item, SymbolMaster
-from scripts.llm_prompt_dev import resolve_template
+from scripts.llm_prompt_dev import default_log_path, pick, read_log, resolve_template
 
 EXIT_OK, EXIT_REFUSED, EXIT_BAD_INPUT = 0, 2, 3
 COLUMNS = ["id", "symbol", "isin", "published_at", "text"]
@@ -169,6 +169,10 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, sp
         template_arg, limit, only = args.template, args.limit, args.only
         folder = None
     try:
+        if only and (limit or args.limit):                       # a limited run over the test items would use up the one run
+            raise ValueError("--only takes every item of the split: --limit is refused with it")
+        if only == "test" and ledger_dir is None:                # the real ledger: main checkout only
+            testlock.refuse_linked_worktree()
         template = resolve_template(template_arg, dev_log)
         if args.resume and meta.get("template_sha256") not in (None, invariance.template_sha(template)):
             raise ValueError("the template changed since the run started")
@@ -178,6 +182,9 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, sp
         if only is None and {i.id for i in items} & locked["test"]:
             raise ValueError("the input holds locked test items: they are read only with --only test")
         if only == "test":
+            best = pick(read_log(Path(dev_log or default_log_path())))          # A and C too: the test runs the version development picked
+            if invariance.template_sha(template) != best["template_sha256"]:
+                raise ValueError(f"the template is not the version picked in the development log (version {best['version']})")
             if args.dry_run:
                 raise ValueError("no dry run over the test items")
             runs = testlock.runs_path(ledger_dir)

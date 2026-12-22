@@ -398,13 +398,16 @@ def check_invariance(extract, items, substitutes) -> list:
 
     for it in items:
         base = key(it["name"], extract(Item(it["id"], it["symbol"], it["isin"], it["published_at"], it["text"])))
+        answered = ("event", "non_event")
         for sym, isin, name in substitutes:
             text, n = _swap(it["text"], (it["name"], it["symbol"], it["isin"]), (name, sym, isin))
             if n == 0:
                 changes.append({"id": it["id"], "substitute": name, "base": base, "got": "no company name, ticker or ISIN found in the text to substitute"})
                 continue
             got = key(name, extract(Item(it["id"], sym, isin, it["published_at"], text)))
-            if got != base:
+            if base[0] not in answered or got[0] not in answered:                 # the same refusal twice says nothing about invariance
+                changes.append({"id": it["id"], "substitute": name, "base": base, "got": got, "why": "no answer"})
+            elif got != base:
                 changes.append({"id": it["id"], "substitute": name, "base": base, "got": got})
     return changes
 

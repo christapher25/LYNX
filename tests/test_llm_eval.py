@@ -120,11 +120,20 @@ def test_the_pass_bar_is_per_criterion_and_a_missing_figure_fails():
 GOLD_COLS = ["item_id", "is_event", "event_type", "polarity", "magnitude", "horizon", "source_span", "text"]
 
 
+def synthetic_items(gold_path):
+    """The item file of a made-up gold file: its ids and texts."""
+    rows = [{"item_id": r["item_id"], "text": r.get("text", "")} for r in csv.DictReader(open(gold_path, newline="", encoding="utf-8-sig"))]
+    path = Path(gold_path).with_name("synthetic_items.csv")
+    write_csv(path, ["item_id", "text"], rows)
+    return path
+
+
 def synthetic_split(gold_path):
     """A locked split whose test ids are this gold file's, for scoring made-up items as role `test`."""
     import hashlib
     ids = {r["item_id"] for r in csv.DictReader(open(gold_path, newline="", encoding="utf-8-sig"))}
-    return {"test": ids, "tune": set(), "hashes": {"gold_test": hashlib.sha256(Path(gold_path).read_bytes()).hexdigest()}, "sha256": "synthetic"}
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()      # noqa: E731
+    return {"test": ids, "tune": set(), "hashes": {"gold_test": sha(gold_path), "items": sha(synthetic_items(gold_path))}, "sha256": "synthetic"}
 
 
 def synthetic_ledger(gold_path, pred_path=None, status=None, input_sha="synthetic"):
@@ -147,8 +156,10 @@ def synthetic_ledger(gold_path, pred_path=None, status=None, input_sha="syntheti
 
 def synthetic_run(gold_path, pred_path=None, out=True, **kw):
     """What a role-test run needs besides the labels: the ledger (with its run records beside it), the invariance file and a new report path."""
-    ledger = synthetic_ledger(gold_path, pred_path, **kw)
-    args = ["--ledger", ledger, "--invariance", str(Path(ledger).with_name("invariance.json"))]
+    import hashlib
+    items = synthetic_items(gold_path)
+    ledger = synthetic_ledger(gold_path, pred_path, input_sha=hashlib.sha256(items.read_bytes()).hexdigest(), **kw)
+    args = ["--items", str(items), "--ledger", ledger, "--invariance", str(Path(ledger).with_name("invariance.json"))]
     if out:
         k = 0
         while Path(gold_path).with_name(f"report{k}.json").exists():
