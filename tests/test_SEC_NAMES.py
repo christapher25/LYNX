@@ -230,3 +230,13 @@ def test_renames_and_coverage_report():
     names = sn.build_names_pit(day_rows((0, "Z", "EQ", "Old"), (1, "Z", "EQ", "New"), (0, "A", "EQ", "A"), (2, "A", "EQ", "A")), S)
     assert sn.renames(names) == [("Z", "Old", "New", S[1])]                    # a gap with the same name is not a rename
     assert sn.coverage(names, {2019: {"Z"}, 2024: {"Z"}, 2025: {"Z", "A", "MISSING", "Q"}}) == {2024: (0, 1), 2025: (2, 4)}
+
+
+def test_a_symbol_change_is_found_as_a_rename_when_the_entity_table_links_it():
+    rows = day_rows((0, "ZOMATO", "EQ", "Zomato Limited"), (1, "ZOMATO", "EQ", "Zomato Limited"), (2, "ETERNAL", "EQ", "Eternal Limited"))
+    names = sn.build_names_pit(rows, S)
+    entities = pd.DataFrame({"entity_id": ["NSE:INE1", "NSE:INE1"], "symbol": ["ZOMATO", "ETERNAL"],
+                             "valid_from": [S[0], S[2]], "valid_to": [S[2], pd.NaT]})
+    assert sn.renames(names) == []                                                # two symbols: nothing to link them without the table
+    assert sn.renames(names, entities) == [("ZOMATO -> ETERNAL", "Zomato Limited", "Eternal Limited", S[2])]
+    assert sn.name_at(names, "ETERNAL", S[1]) is None                             # the new ticker had no name before it existed

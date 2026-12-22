@@ -23,9 +23,10 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from config import SEC_LIST_DIR, UNIVERSE_DIR
+from config import KG_DIR, SEC_LIST_DIR, UNIVERSE_DIR
 from data.ingest_sec_list import FIRST_AVAILABLE
 from data.ingest_sec_names import SEC_NAMES_DIR, session_dates
+from kg.entities import entity_at
 
 COLUMNS = ["SYMBOL", "SECURITY_NAME", "valid_from", "valid_to"]
 
@@ -62,12 +63,17 @@ def name_at(names_pit: pd.DataFrame, symbol: str, day) -> str | None:
     return None if hit.empty else str(hit["SECURITY_NAME"].iloc[0])
 
 
-def renames(names_pit: pd.DataFrame) -> list[tuple[str, str, str, pd.Timestamp]]:
-    """(symbol, old name, new name, first session of the new name), oldest first. A gap with the same name on both sides is no rename."""
-    ordered = names_pit.sort_values(["SYMBOL", "valid_from"])
-    previous = ordered.groupby("SYMBOL")["SECURITY_NAME"].shift()
-    changed = ordered[previous.notna() & (previous != ordered["SECURITY_NAME"])]
-    found = [(r.SYMBOL, previous[r.Index], r.SECURITY_NAME, r.valid_from) for r in changed.itertuples()]
+def renames(names_pit: pd.DataFrame, entities: pd.DataFrame | None = None) -> list[tuple[str, str, str, pd.Timestamp]]:
+    """(symbol, old name, new name, first session of the new name), oldest first. A gap with the same name on both sides is no rename.
+    A company that changed its TICKER with its name (ZOMATO -> ETERNAL) is linked only through `entities`, K1's ISIN-keyed table; the
+    symbol is then shown as "OLD -> NEW". Without the table each symbol stands alone."""
+    ids = [(entity_at(entities, r.SYMBOL, r.valid_from) if entities is not None else None) or r.SYMBOL for r in names_pit.itertuples()]
+    ordered = names_pit.assign(_key=ids).sort_values(["_key", "valid_from"])
+    by_key = ordered.groupby("_key")
+    old_name, old_symbol = by_key["SECURITY_NAME"].shift(), by_key["SYMBOL"].shift()
+    changed = ordered[old_name.notna() & (old_name != ordered["SECURITY_NAME"])]
+    found = [(r.SYMBOL if old_symbol[r.Index] == r.SYMBOL else f"{old_symbol[r.Index]} -> {r.SYMBOL}", old_name[r.Index], r.SECURITY_NAME,
+              r.valid_from) for r in changed.itertuples()]
     return sorted(found, key=lambda x: (x[3], x[0]))
 
 
@@ -95,7 +101,10 @@ if __name__ == "__main__":
     universe = {int(p.stem): set(pd.read_parquet(p, columns=["SYMBOL"])["SYMBOL"]) for p in sorted(UNIVERSE_DIR.glob("*.parquet"))}
     for year, (have, total) in coverage(names, universe).items():
         logger.info(f"{year}: {have}/{total} universe symbols have a name")
-    found = renames(names)
+    tables = sorted((KG_DIR / "entities").glob("entities__*.parquet"), key=lambda p: p.stat().st_mtime)
+    if not tables:
+        logger.warning("no K1 entity table: renames that also changed the ticker (ZOMATO -> ETERNAL) are not linked")
+    found = renames(names, pd.read_parquet(tables[-1]) if tables else None)
     logger.info(f"{len(found)} renames")
-    for item in found[:10] + [r for r in found if r[0] in ("ZOMATO", "ETERNAL")]:
+    for item in found[:10] + [r for r in found if "ETERNAL" in r[0]]:
         logger.info(f"  {item[0]}: {item[1]!r} -> {item[2]!r} on {item[3].date()}")
