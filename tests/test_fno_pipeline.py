@@ -47,6 +47,8 @@ def world(tmp_path, monkeypatch):
     real_summaries, real_bans = fno.load_fno_summaries, fno.load_ban_lists
     monkeypatch.setattr(fno, "load_fno_summaries", lambda start=None, end=None: real_summaries(start, end, directory=bhav))
     monkeypatch.setattr(fno, "load_ban_lists", lambda start=None, end=None: real_bans(start, end, directory=ban))
+    monkeypatch.setattr(fno, "FNO_BHAVCOPY_DIR", bhav)          # a full run records its input files (R26c): never the real ones
+    monkeypatch.setattr(fno, "FNO_BAN_DIR", ban)
     monkeypatch.setattr(fno, "list_universe_symbols", lambda: list(UNIVERSE))
     monkeypatch.setattr(fno, "load_price_panel", lambda symbol: pd.DataFrame({"date": DAYS, "volume_adj_factor": 1.0}))
     monkeypatch.setattr(fno, "FNO_FEATURES_DIR", tmp_path / "out")

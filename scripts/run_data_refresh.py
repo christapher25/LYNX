@@ -180,6 +180,15 @@ def _per_symbol_block(module: str) -> list[str]:
     return [sys.executable, "-m", module, "--no-resume", "--list-orphans-only"]
 
 
+# R26c: the steps with a daily incremental path (the weekly run never uses it)
+INCREMENTAL_STEPS = ("adjust_prices", "delivery", "pledging", "circuits", "fno")
+
+
+def incremental_commands(chain: list[tuple[str, list[str]]], day: date, changed_file: Path) -> list[tuple[str, list[str]]]:
+    flags = ["--incremental", "--day", day.isoformat(), "--changed-file", str(changed_file)]
+    return [(name, cmd[:3] + flags) if name in INCREMENTAL_STEPS else (name, cmd) for name, cmd in chain]
+
+
 def downstream_commands(start: date) -> list[tuple[str, list[str]]]:
     """The rebuild chain, in order, as (step name, argument list). Never run through a shell."""
     py = [sys.executable, "-m"]

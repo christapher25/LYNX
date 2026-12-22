@@ -13,8 +13,9 @@ The day D defaults to today in IST. Per run:
      newest chunk on disk. When D is today, D is also fetched into the provisional folder, read by the corporate-actions step only.
      Corporate actions run only for the symbols named (CA_TERMS) in D's announcements and in the final chunks not yet acted on (state
      ann_unacted_from), so an announcement published after the evening run is acted on by the next run.
-  4. The rest of the weekly chain, as it is (rebuilds, then the history guard); the first weekly step, the all-symbol
-     corporate-actions refresh, is replaced by step 3. A step that cannot run incrementally runs in full.
+  4. The rest of the weekly chain (rebuilds, then the history guard); the first weekly step, the all-symbol corporate-actions refresh, is
+     replaced by step 3. The steps of rdr.INCREMENTAL_STEPS run their incremental path (R26c): D is appended, symbols in the changed file are
+     rebuilt, and a step that cannot prove its preconditions runs in full.
   5. A checkpoint keyed by D lets a rerun skip completed steps; the guard always runs again.
 Any failure stops the run, keeps the previous data (every file written here goes through a temp file and os.replace; the ingesters do the
 same), writes the state file (data/processed/data_refresh_state.json: last_complete_day, in_progress, last_failure) and puts a dated block
@@ -43,6 +44,7 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import ANNOUNCEMENTS_PROVISIONAL_DIR, CORPORATE_ACTIONS_DIR, OWNER_FILE, nse_holidays_path  # noqa: E402
+from data import incremental as inc  # noqa: E402
 from scripts import run_data_refresh as rdr  # noqa: E402
 from vanta import forward_log as fl  # noqa: E402
 
@@ -420,6 +422,27 @@ def _announcements(step: rdr.Step, day: date, timeout: int) -> tuple[int, str | 
     return 0, None
 
 
+# ------------------------------------------------------------------------------------------ downstream chain (R26c)
+def changed_file() -> Path:
+    return rdr.state_dir() / "data_refresh_daily_changed.json"
+
+
+def daily_chain(day: date, changed: Path) -> list[tuple[str, list[str]]]:
+    """The weekly chain without its corporate-actions step, with D's incremental path where a block has one. The full commands stay when
+    D's changed-symbols file cannot be read, or when a later day's bhavcopy is on disk (the incremental path stops at D)."""
+    chain = [(n, c) for n, c in rdr.downstream_commands(day) if n != "corporate_actions"]
+    newest = rdr.newest_on_disk(rdr.DATA_DIRS["bhavcopy"])
+    try:
+        inc.read_changed_file(changed, day)
+    except ValueError as exc:
+        inc.log_fallback("daily chain", None, str(exc))
+        return chain
+    if newest is not None and newest > day:
+        inc.log_fallback("daily chain", None, f"data through {newest} is on disk, later than {day}")
+        return chain
+    return rdr.incremental_commands(chain, day, changed)
+
+
 # ------------------------------------------------------------------------------------------ run
 class _Tail:
     """The log lines for the notice: those up to the first ERROR when there was one, else all lines so far."""
@@ -539,10 +562,11 @@ def _run_daily(args, day: date, tail) -> int:
             if rc != 0:
                 logger.error("corporate actions FAILED with exit code {}", rc)
                 return _fail(day, "corporate_actions", rc, tail, final)
+        inc.write_changed_file(changed_file(), day, symbols)          # before the step is marked done: a rerun still knows them
         step_done("corporate_actions")
         rdr.update_state(ann_unacted_from=None)
 
-    chain = [(n, c) for n, c in rdr.downstream_commands(day) if n != "corporate_actions"]
+    chain = daily_chain(day, changed_file())
     ns = SimpleNamespace(restart_downstream=False)
     rc = rdr._run_downstream(ns, day, day, timeout, rows, t0, commands=chain, key=key, checkpoint=cp,
                              on_step=lambda n: rdr.update_state(in_progress={"day": str(day), "step": n}))

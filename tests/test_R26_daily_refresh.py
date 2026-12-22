@@ -117,7 +117,7 @@ class World:
 
     def _child(self, cmd, timeout):
         args = [str(c) for c in cmd[1:]]
-        name = next(n for n, c in rdr.downstream_commands(self.day) if [str(x) for x in c[1:]] == args)
+        name = next(n for n, c in rdr.downstream_commands(self.day) if str(c[2]) == args[1])          # R26c: the daily flags differ
         self.child.append(name)
         from loguru import logger
         for hook in self.during:
