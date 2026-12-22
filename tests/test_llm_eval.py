@@ -127,6 +127,18 @@ def synthetic_split(gold_path):
     return {"test": ids, "tune": set(), "hashes": {"gold_test": hashlib.sha256(Path(gold_path).read_bytes()).hexdigest()}, "sha256": "synthetic"}
 
 
+def synthetic_ledger(gold_path, pred_path=None, status=None):
+    """The extraction run's ledger for these gold ids: `event` for a predicted id, else `non_event`, unless `status` says otherwise."""
+    import json
+    ids = [r["item_id"] for r in csv.DictReader(open(gold_path, newline="", encoding="utf-8-sig"))]
+    pred = set()
+    if pred_path is not None and Path(pred_path).exists():
+        pred = {r["seq_id"] for r in csv.DictReader(open(pred_path, newline="", encoding="utf-8-sig"))}
+    path = Path(gold_path).with_name("ledger.jsonl")
+    path.write_text("".join(json.dumps({"id": i, "status": (status or {}).get(i, "event" if i in pred else "non_event")}) + "\n" for i in ids), encoding="utf-8")
+    return str(path)
+
+
 def write_csv(path, cols, rows):
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
@@ -271,6 +283,7 @@ def test_the_cli_scores_exits_and_voids_a_second_test_opening(tmp_path, capsys):
     write_csv(gp, GOLD_COLS, gold_rows(gold))
     write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
     args = ["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "50", "--out", str(tmp_path / "r.json")]
+    args += ["--ledger", synthetic_ledger(gp, pp)]
     assert cli.main(args, invariance_changes=[], log_path=log, split=synthetic_split(gp)) in (0, 1)
     rep = json.loads((tmp_path / "r.json").read_text())
     assert rep["macro_f1"] == pytest.approx((5 / 6 + 0.8) / 2) and rep["second_opening"] is False
@@ -308,6 +321,7 @@ def test_a_refused_run_does_not_use_up_the_test_opening(tmp_path):
     args = ["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"]
     assert cli.main(args, log_path=log, split=synthetic_split(gp)) == 3 and not log.exists()                                 # no prediction file yet
     write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
+    args += ["--ledger", synthetic_ledger(gp, pp)]
     assert cli.main(args, invariance_changes=[], log_path=log, split=synthetic_split(gp)) in (0, 1)                          # the corrected run is the FIRST opening
     assert len(log.read_text().splitlines()) == 1
 

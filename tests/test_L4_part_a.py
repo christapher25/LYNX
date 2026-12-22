@@ -43,9 +43,13 @@ class World:
         self.split_csv, self.split_json = split_csv, split_json
         self.split, self.log, self.out = ev.load_split(split_csv, split_json), tmp_path / "log.jsonl", tmp_path / "report.json"
 
-    def run(self, *extra, role="test", gold=None, out=True):
+    def ledger(self, status=None):
+        return D.synthetic_ledger(self.labels, self.pred, status)
+
+    def run(self, *extra, role="test", gold=None, out=True, ledger=True):
         args = ["--gold", str(gold or self.labels), "--items", str(self.items), "--pred", str(self.pred), "--role", role, "--bootstrap", "20"]
         args += ["--out", str(self.out)] if out else []
+        args += ["--ledger", ledger if isinstance(ledger, str) else self.ledger()] if ledger and role == "test" else []
         return cli.main(args + [str(x) for x in extra], invariance_changes=[], log_path=self.log, split=self.split)
 
     def report(self):
@@ -193,3 +197,41 @@ def test_the_ids_are_compared_on_their_own_even_when_the_file_hash_matches(w, id
     D.write_csv(w.pred, ["seq_id", *ev.FIELDS, "source_span"], [])
     w.split["hashes"]["gold_test"] = sha(w.labels)
     assert w.run() == 3 and not w.log.exists()
+
+
+def test_a_test_run_needs_the_extraction_ledger(w, capsys):
+    assert w.run(ledger=False) == 3 and not w.log.exists() and not w.out.exists()
+    assert "--ledger" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["short", "extra", "twice", "status", "not_the_predictions"])
+def test_a_ledger_that_is_not_this_run_is_refused_before_the_opening(w, change):
+    path = Path(w.ledger())
+    lines = path.read_text().splitlines()
+    if change == "short":
+        lines = lines[1:]
+    elif change == "extra":
+        lines.append(json.dumps({"id": "zz", "status": "non_event"}))
+    elif change == "twice":
+        lines.append(json.dumps({"id": TEST_IDS[-1], "status": "refused"}))
+    elif change == "status":
+        lines[-1] = json.dumps({"id": TEST_IDS[-1], "status": "maybe"})
+    else:
+        lines[0] = json.dumps({"id": TEST_IDS[0], "status": "refused"})                     # it has a prediction
+    path.write_text("\n".join(lines) + "\n")
+    assert w.run(ledger=str(path)) == 3 and not w.log.exists()
+
+
+def test_unanswered_items_are_counted_and_scored_as_wrong_for_information_only(w, capsys):
+    w.run()
+    clean = w.report()
+    w.out, w.log = w.dir / "r2.json", w.dir / "log2.jsonl"
+    status = {TEST_IDS[7]: "refused", TEST_IDS[9]: "answer_cut", TEST_IDS[10]: "dropped", TEST_IDS[11]: "refused"}    # 7 is a gold event
+    w.run(ledger=w.ledger(status))
+    r = w.report()
+    u = r["unanswered"]
+    assert u["counts"] == {"dropped": 1, "refused": 2, "answer_cut": 1} and u["gold_non_event"] == 3
+    assert r["macro_f1"] == clean["macro_f1"] and r["pass_bar"] == clean["pass_bar"]          # the judged figures do not move
+    assert u["macro_f1_counted_wrong"] < r["macro_f1"] and u["note"] == "for information, not judged"
+    assert clean["unanswered"]["macro_f1_counted_wrong"] == clean["macro_f1"]
+    assert "for information, not judged" in capsys.readouterr().out

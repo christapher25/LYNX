@@ -229,6 +229,45 @@ def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
             "intervals": intervals}
 
 
+UNANSWERED = ("dropped", "refused", "answer_cut")          # no answer from the model: the scoring reads them as not_event
+NO_ANSWER = "no_answer"                                    # no class at all, so it earns nothing anywhere
+
+
+def load_run_statuses(path, gold_ids, predicted_ids) -> dict:
+    """{id: status} from an extraction run's ledger.jsonl. It must cover exactly these ids, once each, and its events must be the predictions."""
+    out = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+            item_id, status = str(rec["id"]), rec["status"]
+        except (ValueError, KeyError, TypeError):
+            raise EvalRefused("the ledger has an unreadable line") from None
+        if status not in ("event", "non_event", *UNANSWERED):
+            raise EvalRefused(f"ledger {item_id}: unknown status {status!r}")
+        if item_id in out:
+            raise EvalRefused(f"ledger {item_id}: listed twice")
+        out[item_id] = status
+    ids = set(gold_ids)
+    if set(out) != ids:
+        raise EvalRefused(f"the ledger is not the run over these items ({len(set(out) - ids)} extra, {len(ids - set(out))} missing)")
+    if {i for i, v in out.items() if v == "event"} != set(predicted_ids):
+        raise EvalRefused("the ledger's events are not the predictions: they are not from the same run")
+    return out
+
+
+def unanswered_report(gold: dict, pred: dict, statuses: dict) -> dict:
+    """For information, never judged: the counts, and macro-F1 with every dropped, refused or cut item counted as wrong. Only a gold non-event
+    changes: an unanswered gold event is wrong already."""
+    failed = [i for i, v in statuses.items() if v in UNANSWERED]
+    free = {i for i in failed if gold[i]["is_event"] != "yes"}
+    ids, g_cls, p_cls, _, _ = _arrays(gold, pred)
+    p_cls = [NO_ANSWER if i in free else c for i, c in zip(ids, p_cls)]
+    return {"counts": {s: sum(v == s for v in statuses.values()) for s in UNANSWERED}, "gold_non_event": len(free),
+            "macro_f1_counted_wrong": macro_f1(g_cls, p_cls), "note": "for information, not judged"}
+
+
 def pass_bar(report: dict, invariance_changes: list | None) -> dict:
     """PASS/FAIL per criterion and overall. A criterion that cannot be computed (nothing predicted, invariance not run) is FAIL, never skipped."""
     ok = lambda v, bar: v is not None and v == v and round(v, 9) >= bar      # noqa: E731  a mean of floats exactly at the bar (0.6999999999999998) must pass

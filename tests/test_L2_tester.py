@@ -174,8 +174,8 @@ def test_a_refused_run_does_not_use_up_the_test_opening(tmp_path):
     gold, pred = tiny()
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
-    assert cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) == 3
-    assert cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) != 4
+    assert cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20", "--ledger", D.synthetic_ledger(gp, pp)], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) == 3
+    assert cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20", "--ledger", D.synthetic_ledger(gp, pp)], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) != 4
 
 
 def test_the_cli_alone_can_never_pass_because_invariance_is_not_run_info(tmp_path):
@@ -334,9 +334,9 @@ def test_a_refused_pred_file_leaves_no_log_but_a_scored_run_still_logs_exactly_o
     gold, pred = D.tiny()
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
-    cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
+    cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20", "--ledger", D.synthetic_ledger(gp, pp)], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     assert not log.exists()
-    cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
+    cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20", "--ledger", D.synthetic_ledger(gp, pp)], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     assert len(log.read_text().splitlines()) == 1
 
 
@@ -357,7 +357,7 @@ def test_a_bad_bootstrap_count_cannot_use_up_the_test_opening(tmp_path):
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
     try:
-        cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "-5"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
+        cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "-5", "--ledger", D.synthetic_ledger(gp, pp)], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     except BaseException:
         pass
     assert not log.exists()

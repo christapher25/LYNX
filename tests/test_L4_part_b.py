@@ -83,10 +83,10 @@ class World:
         D.write_csv(self.items, ["item_id", "published_at", "ticker", "text"], rows)
         self.split = {"tune": set(TUNE), "test": {"t1"}, "hashes": {"gold_dev": sha(self.gold), "items": sha(self.items)}, "sha256": "synthetic"}
 
-    def run(self, template="A", backend=None, extra=()):
+    def run(self, template="A", backend=None, extra=(), gate_fn=lambda **kw: None):
         args = ["run", "--gold", str(self.gold), "--items", str(self.items), "--symbol-master", str(Path(__file__).parent / "fixtures" / "llm" / "symbol_master.csv"),
                 "--template", template, *extra]
-        return dev.main(args, backend=backend or bk.FakeBackend(), sessions=SESSIONS, split=self.split, log_path=self.log, openings_path=self.opened)
+        return dev.main(args, backend=None if backend == "real" else backend or bk.FakeBackend(), sessions=SESSIONS, split=self.split, log_path=self.log, openings_path=self.opened, gate_fn=gate_fn)
 
     def entries(self):
         return [json.loads(x) for x in self.log.read_text().splitlines()]
@@ -172,3 +172,50 @@ def test_the_split_and_the_log_cannot_be_set_from_the_command_line(w):
     for flag in ("--split", "--log"):
         with pytest.raises(SystemExit):
             w.run(extra=(flag, "x"))
+
+
+def test_a_dry_run_writes_nothing_and_uses_no_version(w, capsys):
+    assert w.run("A", extra=("--dry-run",)) == 0 and not w.log.exists()
+    assert "dry run" in capsys.readouterr().out
+    for t in ["A", "C", w.version(3), w.version(4), w.version(5)]:
+        assert w.run(t) == 0
+    before = w.log.read_bytes()
+    assert w.run(w.version(6), extra=("--dry-run",)) == 0 and w.log.read_bytes() == before
+
+
+class Recorder:
+    built = 0
+
+    def __init__(self, *a, **kw):
+        type(self).built += 1
+        raise RuntimeError("the real model is not loaded in a test")
+
+
+def real_run(w, monkeypatch, gate_fn):
+    Recorder.built = 0
+    monkeypatch.setattr(bk, "TransformersBackend", Recorder)
+    return w.run(backend="real", gate_fn=gate_fn)
+
+
+def test_a_refusing_gate_means_no_backend_is_built(w, monkeypatch):
+    from llm import gates
+
+    def refuse(**kw):
+        raise gates.GateRefused("busy")
+    assert real_run(w, monkeypatch, refuse) == 2 and Recorder.built == 0 and not w.log.exists()
+
+
+def test_the_real_model_is_gated_like_the_batch_job_and_kept_out_of_the_gpu_window(w, monkeypatch):
+    seen = []
+    assert real_run(w, monkeypatch, lambda **kw: seen.append(kw)) == 2 and Recorder.built == 1
+    assert seen == [{"real_backend": True, "real_training": True}]
+    assert inspect.signature(dev.main).parameters["gate_fn"].default is None and "gates.check_gates" in inspect.getsource(dev.main)
+
+
+@pytest.mark.parametrize("item_text", [ORDER, "LOCKED"])                                    # a tune item and a locked one
+def test_a_template_that_holds_an_item_text_is_refused_before_the_model(w, item_text, capsys):
+    path = w.dir / "leak.txt"
+    path.write_text(pm.TEMPLATE_A + "Example: " + item_text.upper().replace(" ", "  \n") + "\n", encoding="utf-8")
+    seen = []
+    assert w.run(str(path), backend=bk.ScriptedBackend(lambda prompt: seen.append(prompt) or "{}")) == 2 and not seen and not w.log.exists()
+    assert "item text" in capsys.readouterr().err

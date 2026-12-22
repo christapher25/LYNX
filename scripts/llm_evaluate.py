@@ -21,6 +21,7 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
     ap.add_argument("--pred", required=True)
     ap.add_argument("--items", default=None, help="item_id, text: the announcement texts")
     ap.add_argument("--second", default=None, help="a second annotator's label file (agreement only)")
+    ap.add_argument("--ledger", default=None, help="the extraction run's ledger.jsonl (required for role test)")
     ap.add_argument("--role", required=True, choices=["train", "dev", "test"])
     ap.add_argument("--adjudicated", default=None, help=argparse.SUPPRESS)       # removed; named only so that it is refused clearly
     ap.add_argument("--model-id", default=None)
@@ -36,6 +37,9 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
         pred = ev.load_predictions(args.pred, set(gold))                               # so a typo cannot use up the one allowed test opening
         split = split or ev.load_split()          # an argument of main() for tests only: there is no command-line option or variable for it
         ev.check_against_split(gold, args.role, split, args.gold, args.items)
+        if args.role == "test" and args.ledger is None:
+            raise ev.EvalRefused("a test run needs --ledger: the extraction run's own statuses for these items")
+        statuses = ev.load_run_statuses(args.ledger, gold, pred) if args.ledger else None
         if args.role == "test":
             if args.second and ev.earlier_openings(args.gold, log_path=log_path):
                 raise ev.EvalRefused("the test was already opened: second labels that arrive now change nothing, the stored result stands")
@@ -50,12 +54,18 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
     bar = ev.pass_bar(report, invariance_changes)
     report["pass_bar"], report["second_opening"], report["annotators"] = bar, bool(earlier), annotators
     report["split_sha256"] = split["sha256"]
+    if statuses is not None:
+        report["unanswered"] = ev.unanswered_report(gold, pred, statuses)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=1, sort_keys=True, default=str)
     print(f"macro-F1 {report['macro_f1']:.3f} (classes {report['macro_classes']}; excluded with counts {report['excluded_classes']})")
     print(f"material precision {report['material_precision']} (n={report['material_predicted']})  span verbatim {report['span_verbatim']}  bar {bar}")
     print(f"not evaluated (fewer than {ev.MIN_GOLD} gold items): {', '.join(report['not_evaluated']) or 'none'}")
+    if statuses is not None:
+        u = report["unanswered"]
+        print(f"unanswered {u['counts']} (gold non-events among them: {u['gold_non_event']}); macro-F1 counting them wrong "
+              f"{u['macro_f1_counted_wrong']:.3f}, {u['note']}")
     if args.second:
         for field, v in annotators["fields"].items():
             print(f"agreement {field}: kappa {v['human_kappa']} (n={v['n']})")
