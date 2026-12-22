@@ -17,6 +17,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
@@ -140,6 +141,11 @@ class RegisterBody(BaseModel):
     device_label: str = Field(min_length=1, max_length=200)
 
 
+class EnrolBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=128)
+
+
 class RefreshBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     refresh_token: str = Field(min_length=1, max_length=512)
@@ -222,6 +228,11 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     @app.exception_handler(_Unavailable)
     async def _unavailable(request: Request, exc: _Unavailable):
         return JSONResponse(status_code=503, content={"detail": exc.detail})
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(request: Request, exc: RequestValidationError):
+        """Nothing of the request is echoed back: it may hold a secret, and a lone surrogate in it cannot be encoded."""
+        return JSONResponse(status_code=422, content={"detail": "invalid request"})
 
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception):
@@ -343,6 +354,21 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         p = principal_of(request)
         try:
             return {"credential_id": need_auth().finish_registration(p.user_id, body.credential, body.device_label)}
+        except AuthRefused as exc:
+            refused(exc)
+
+    # ---- P-ENROL: the first passkey, without a session. Under /v1/auth/, so sign-in class for the limiter.
+    @app.post("/v1/auth/enrol/begin")
+    def enrol_begin(body: EnrolBody):
+        try:
+            return JSONResponse(content=json.loads(need_auth().begin_enrolment(body.code)))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/enrol/finish")
+    def enrol_finish(body: RegisterBody):
+        try:
+            return pair_out(need_auth().finish_enrolment(body.credential, body.device_label))
         except AuthRefused as exc:
             refused(exc)
 

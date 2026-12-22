@@ -114,6 +114,7 @@ def _require_database_url() -> str:
 # The read-only API serves this one file and computes nothing. The token-hash file and the allowed origins come from .env, lazily
 # (below): importing config never needs them. API_TOKEN_HASHES_PATH has no default: unset -> None -> every protected endpoint 503.
 SIGNAL_SNAPSHOT_PATH = PROCESSED_DATA_DIR / "signal_snapshot" / "latest.json"
+ENROLMENT_CODE_TTL_S = 3600                          # P-ENROL: a single-use enrolment code lives this long (never over 24 h)
 
 
 def _api_token_hashes_path():

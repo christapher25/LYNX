@@ -28,6 +28,7 @@ from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyCredentialDescriptor, ResidentKeyRequirement, UserVerificationRequirement)
 
 from api.auth_types import MAX_ACCESS_TTL_S, AuthRefused, Principal, Settings, TokenPair  # noqa: F401
+from api.privacy import enrolment
 from api.privacy.userstore import (AppUser, AuthChallenge, AuthSession, AuthToken, PasskeyCredential, UserStore, as_utc)
 
 UTC = timezone.utc
@@ -45,6 +46,10 @@ def _credential_dict(credential) -> dict:
         raise AuthRefused("credential is not JSON") from None
     if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not isinstance(d.get("response"), dict):
         raise AuthRefused("credential has the wrong shape")
+    try:
+        d["id"].encode("utf-8")                              # a lone surrogate would fail inside the database driver
+    except UnicodeEncodeError:
+        raise AuthRefused("credential id is not text") from None
     return d
 
 
@@ -88,36 +93,82 @@ class AuthService:
                 raise AuthRefused("no such user")
             held = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(c)) for c in
                     s.execute(select(PasskeyCredential.credential_id).where(PasskeyCredential.user_id == user_id)).scalars()]
+        return self._registration_options(user_id, "register", held)
+
+    def _registration_options(self, user_id: str, purpose: str, held: list) -> str:
         opts = generate_registration_options(
             rp_id=self.s.rp_id, rp_name=self.s.rp_name, user_id=user_id.encode("utf-8"), user_name=user_id, user_display_name="LYNX user",
-            challenge=self._issue_challenge("register", user_id), exclude_credentials=held,
+            challenge=self._issue_challenge(purpose, user_id), exclude_credentials=held,
             authenticator_selection=AuthenticatorSelectionCriteria(resident_key=ResidentKeyRequirement.REQUIRED,
                                                                    user_verification=UserVerificationRequirement.REQUIRED))
         return options_to_json(opts)
 
     def finish_registration(self, user_id: str, credential, device_label: str) -> str:
         """Verifies the attestation and stores the credential; returns its id. A credential id that anyone already holds is refused."""
+        d = self._checked_registration(credential, device_label)
+        self._consume_challenge(_challenge_of(d), "register", user_id)
+        v = self._verify_registration(d)
+        try:
+            with Session(self.engine) as s, s.begin():
+                return self._store_credential(s, user_id, v, device_label)
+        except IntegrityError:
+            raise AuthRefused("this credential is already registered") from None
+
+    def _checked_registration(self, credential, device_label: str) -> dict:
         if not isinstance(device_label, str) or not device_label.strip() or len(device_label) > 200:
             raise AuthRefused("device label must be 1 to 200 characters")
-        d = _credential_dict(credential)
-        self._consume_challenge(_challenge_of(d), "register", user_id)
+        return _credential_dict(credential)
+
+    def _verify_registration(self, d: dict):
         try:
             v = verify_registration_response(credential=d, expected_challenge=_challenge_of(d), expected_rp_id=self.s.rp_id,
                                              expected_origin=self.s.origin, require_user_verification=True)
         except Exception as exc:                                                                      # the library's own exception types: all are a refusal
             raise AuthRefused(f"registration did not verify ({type(exc).__name__})") from None
+        return v
+
+    def _store_credential(self, s: Session, user_id: str, v, device_label: str) -> str:
         cid = bytes_to_base64url(v.credential_id)
+        if s.get(AppUser, user_id) is None:
+            raise AuthRefused("no such user")
+        if s.execute(select(PasskeyCredential.id).where(PasskeyCredential.credential_id == cid)).first() is not None:
+            raise AuthRefused("this credential is already registered")
+        s.add(PasskeyCredential(user_id=user_id, credential_id=cid, public_key=bytes_to_base64url(v.credential_public_key), sign_count=int(v.sign_count),
+                                device_label=self.vault.encrypt_for(user_id, "device_label", device_label.strip()), created_at=self.clock()))
+        return cid
+
+    # ------------------------------------------------------------------------------------------------ first passkey (P-ENROL): a code instead of a session
+    def begin_enrolment(self, code: str) -> str:
+        """Spends the code and returns the registration options. The browser then holds the only proof: this ceremony's challenge."""
+        user_id = enrolment.consume_code(self.engine, code, self.clock())
+        if user_id is not None:
+            with Session(self.engine) as s:
+                if not enrolment.may_enrol(s, user_id):
+                    user_id = None
+        if user_id is None:
+            raise AuthRefused("enrolment refused")                        # one reason for every case, in the log too
+        return self._registration_options(user_id, enrolment.PURPOSE, [])
+
+    def finish_enrolment(self, credential, device_label: str) -> TokenPair:
+        d = self._checked_registration(credential, device_label)
+        challenge = _challenge_of(d)
+        with Session(self.engine) as s:
+            user_id = s.execute(select(AuthChallenge.user_id).where(AuthChallenge.challenge_hash == _h(challenge),
+                                                                    AuthChallenge.purpose == enrolment.PURPOSE)).scalar()
+        if user_id is None:
+            raise AuthRefused("enrolment refused")
+        self._consume_challenge(challenge, enrolment.PURPOSE, user_id)
+        v = self._verify_registration(d)
         try:
             with Session(self.engine) as s, s.begin():
-                if s.get(AppUser, user_id) is None:
-                    raise AuthRefused("no such user")
-                if s.execute(select(PasskeyCredential.id).where(PasskeyCredential.credential_id == cid)).first() is not None:
-                    raise AuthRefused("this credential is already registered")
-                s.add(PasskeyCredential(user_id=user_id, credential_id=cid, public_key=bytes_to_base64url(v.credential_public_key), sign_count=int(v.sign_count),
-                                        device_label=self.vault.encrypt_for(user_id, "device_label", device_label.strip()), created_at=self.clock()))
+                # two ceremonies can be open for one user: the second waits here and then sees the first one's passkey
+                s.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update())
+                if not enrolment.may_enrol(s, user_id):
+                    raise AuthRefused("enrolment refused")
+                self._store_credential(s, user_id, v, device_label)
+                return self._new_session(s, user_id)
         except IntegrityError:
             raise AuthRefused("this credential is already registered") from None
-        return cid
 
     # ------------------------------------------------------------------------------------------------ sign-in
     def begin_login(self) -> str:
@@ -155,12 +206,15 @@ class AuthService:
                 raise AuthRefused("sign counter changed during sign-in")        # two sign-ins at once: one of them loses
             if s.get(AppUser, user_id) is None:
                 raise AuthRefused("no such user")
-            sid = str(uuid.uuid4())
-            s.add(AuthSession(id=sid, user_id=user_id, created_at=self.clock()))
-            s.flush()
-            return self._issue_tokens(s, sid)
+            return self._new_session(s, user_id)
 
     # ------------------------------------------------------------------------------------------------ tokens
+    def _new_session(self, s: Session, user_id: str) -> TokenPair:
+        sid = str(uuid.uuid4())
+        s.add(AuthSession(id=sid, user_id=user_id, created_at=self.clock()))
+        s.flush()
+        return self._issue_tokens(s, sid)
+
     def _issue_tokens(self, s: Session, session_id: str) -> TokenPair:
         now = self.clock()
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
