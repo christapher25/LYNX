@@ -214,3 +214,41 @@ def test_features_that_match_no_labelled_row_are_refused_not_silently_dropped():
 def test_a_matured_label_of_another_horizon_never_admits_the_same_candidate():
     d, = _lists(_labels([(10, "A", 20, 90, 1.0), (10, "A", 5, 15, 2.0), (10, "B", 20, 30, 3.0)]))
     assert d.mask.tolist() == [False, True]
+
+
+# ---- round 3: one date type, strict determinism ----------------------------------------------------------------
+def test_two_clock_times_of_one_day_in_the_feature_keys_are_refused():
+    lab = _labels([(10, "A", 20, 30, 1.0)], as_timestamp=True)
+    day = pd.Timestamp(CAL[10])
+    with pytest.raises(ValueError, match="same date"):
+        _lists(lab, x={(day, "A"): np.zeros(3, np.float32), (day + pd.Timedelta(hours=19), "A"): np.ones(3, np.float32)})
+
+
+def test_a_datetime64_label_column_finds_date_keyed_features():
+    lab = _labels([(10, "A", 20, 30, 1.0)])
+    lab["decision_date"] = pd.to_datetime(lab["decision_date"])
+    x = {(CAL[10], "A"): np.zeros(3, np.float32)}
+    edges = {CAL[10]: {"same_sector": []}}
+    d, = T.training_lists(lab, horizon=20, test_start=START, sessions=CAL, x=x, edges=edges, relations=("same_sector",))
+    assert d.mask.tolist() == [True]
+
+
+def test_a_failing_prediction_still_restores_the_callers_setting():
+    model = G.HeadModel(4, ("same_sector",))
+    was, warn_only = torch.are_deterministic_algorithms_enabled(), torch.is_deterministic_algorithms_warn_only_enabled()
+    try:
+        torch.use_deterministic_algorithms(False)                      # set it: an earlier test may have left it on
+        with pytest.raises(ValueError):
+            T.predict([model], T.DateList(torch.zeros(3, 4), None, {"other": torch.zeros(2, 0, dtype=torch.long)}))
+        assert not torch.are_deterministic_algorithms_enabled()
+    finally:
+        torch.use_deterministic_algorithms(was, warn_only=warn_only)
+
+
+def test_a_wrong_workspace_value_on_cuda_exits_2_creates_nothing_and_is_left_alone(monkeypatch, tmp_path):
+    import os
+    from scripts import prism_head
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)          # the refusal comes before anything touches CUDA
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", ":16:8")
+    assert prism_head.main(["--smoke", "--device", "cuda", "--out-root", str(tmp_path / "out")]) == 2
+    assert not (tmp_path / "out").exists() and os.environ["CUBLAS_WORKSPACE_CONFIG"] == ":16:8"
