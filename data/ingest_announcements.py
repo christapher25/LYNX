@@ -36,6 +36,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import os
 import calendar
 import re
 import sys
@@ -349,6 +350,8 @@ def run(start: date, end: date, *, out_dir: Path, manifest_path: Path, master: S
     ANN-1: a stored chunk is final (later runs treat its dates as covered), so a range that reaches today (IST) or later is refused:
     NSE goes on publishing until midnight. provisional=True is for a separate folder read the same evening only: it may hold the
     unfinished day and each run overwrites its file."""
+    if provisional and os.path.normcase(out_dir.resolve()) == os.path.normcase(ANNOUNCEMENTS_DIR.resolve()):
+        raise ValueError(f"announcements: a provisional fetch may hold an unfinished day and may not write into the normal folder {ANNOUNCEMENTS_DIR}")
     today = today_ist()
     if not provisional and end >= today:
         raise ValueError(f"announcements: {end} is not over (today is {today} IST); end the range at {today - timedelta(days=1)} or earlier")
