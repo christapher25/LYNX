@@ -44,6 +44,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from data import incremental as inc
 from config import ADJUSTED_PRICES_DIR, PLEDGING_FEATURES_CHECKPOINT, PLEDGING_FEATURES_DIR, SHP_DIR
 from data.publication import usable_from_series
 from data.trading_calendar import trading_sessions
@@ -166,6 +167,99 @@ def _save_checkpoint(completed: set[str]) -> None:
                                                         "updated_at": datetime.now(timezone.utc).isoformat()}))
 
 
+FINGERPRINTS = "_filings_fingerprint.json"
+
+
+def filings_fingerprint(filings: pd.DataFrame) -> str:
+    """Hash of one symbol's filings (the columns the block reads). A row of the output depends only on the filings and its own date, so an unchanged
+    fingerprint proves every existing row is still what a full rebuild gives; a changed one (a new or revised filing, which can move older rows)
+    sends the symbol to the full path."""
+    import hashlib
+    if filings.empty:
+        return "empty"
+    f = filings[FILING_COLUMNS].astype(str).sort_values(FILING_COLUMNS).reset_index(drop=True)
+    return hashlib.sha256(f.to_csv(index=False).encode("utf-8")).hexdigest()
+
+
+def _read_fingerprints() -> dict:
+    try:
+        return json.loads((PLEDGING_FEATURES_DIR / FINGERPRINTS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_fingerprints(fp: dict) -> None:
+    import os
+    import tempfile
+    PLEDGING_FEATURES_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=FINGERPRINTS + ".", suffix=".tmp", dir=PLEDGING_FEATURES_DIR)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(fp, fh, sort_keys=True)
+    os.replace(tmp, PLEDGING_FEATURES_DIR / FINGERPRINTS)
+
+
+def run_pledging_incremental(day, changed=frozenset(), list_orphans_only: bool = True) -> dict:
+    """R26c daily path. A symbol whose adjusted spine gained D gets D's row computed from its filings alone (the row has no dependence on earlier rows)
+    and appended. A symbol with no D row is untouched only while nothing
+    could move its older rows. FULL path for: a changed symbol, a filings fingerprint that is missing or differs, a missing or inconsistent feature file, and
+    EVERYTHING when the watermark is not the previous session."""
+    from data.ingest_common import write_parquet_atomic
+    from signals.indicators import list_universe_symbols
+
+    day = pd.Timestamp(day).normalize()
+    sessions = trading_sessions()
+    symbols = list_universe_symbols()
+    prune_orphaned_symbol_files(PLEDGING_FEATURES_DIR, symbols, list_only=list_orphans_only)
+    out = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+    spines = {s: load_date_spine(s) for s in symbols}
+    earlier = sorted({d for sp in spines.values() for d in sp if d < day})
+    prev = earlier[-1].date() if earlier else None
+    ok, why = inc.check_watermark(PLEDGING_FEATURES_DIR, day, prev)
+    fp = _read_fingerprints()
+    for symbol in symbols:
+        spine = spines[symbol]
+        has_d = bool(len(spine)) and spine[-1] == day
+        filings = load_filings(symbol)
+        now = filings_fingerprint(filings)
+        path = PLEDGING_FEATURES_DIR / f"{symbol}.parquet"
+        if not has_d and ok and symbol not in changed and fp.get(symbol) == now:
+            out["untouched"] += 1                                     # no D row, and nothing that could move an older row
+            continue
+        reason = None
+        if not ok:
+            reason = why
+        elif symbol in changed:
+            reason = "its corporate actions changed"
+        elif fp.get(symbol) != now:
+            reason = "its filings changed or have no recorded fingerprint"
+        elif not path.exists():
+            reason = "no feature file yet"
+        else:
+            existing = pd.read_parquet(path)
+            have_d = bool(len(existing)) and existing["date"].iloc[-1] == day
+            base = existing.iloc[:-1] if have_d else existing
+            before = pd.DatetimeIndex(spine[spine < day])
+            if list(existing.columns) != OUTPUT_COLUMNS:
+                reason = "the feature file's columns differ"
+            elif len(base) != len(before) or not (pd.DatetimeIndex(base["date"]) == before).all():
+                reason = "the feature file's dates differ from the spine before D"
+        if reason is not None:
+            inc.log_fallback("pledging", symbol, reason)
+            out["reasons"][symbol] = reason
+            features = build_symbol_features(symbol, spine, filings, sessions)
+            write_parquet_atomic(features, path)
+            out["full"] += 1
+        else:
+            new = build_symbol_features(symbol, spine[-1:], filings, sessions)
+            joined = pd.concat([base, new], ignore_index=True).astype(existing.dtypes.to_dict())
+            write_parquet_atomic(joined, path)
+            out["appended"] += 1
+        fp[symbol] = now
+    _write_fingerprints(fp)
+    inc.write_watermark(PLEDGING_FEATURES_DIR, day)
+    return out
+
+
 def run_pledging_pipeline(resume: bool = True, list_orphans_only: bool = False) -> dict:
     """One Parquet per symbol, row-aligned to its Stage 4 rows, checkpointed after each symbol. Rerun with resume=False whenever
     the SHP filings change (a resumed run keeps symbols written from older inputs)."""
@@ -179,15 +273,24 @@ def run_pledging_pipeline(resume: bool = True, list_orphans_only: bool = False) 
     remaining = [s for s in symbols if s not in completed]
     logger.info(f"pledging pipeline: {len(symbols):,} symbols, {len(completed):,} done, {len(remaining):,} remaining")
     rows = with_value = no_filings = 0
+    fp = _read_fingerprints() if resume else {}
+    market_last = None
     for symbol in tqdm(remaining, desc="pledging features"):
         filings = load_filings(symbol)
+        fp[symbol] = filings_fingerprint(filings)
         features = build_symbol_features(symbol, load_date_spine(symbol), filings, sessions)
         write_parquet_atomic(features, PLEDGING_FEATURES_DIR / f"{symbol}.parquet")
+        if len(features):
+            last = features["date"].max()
+            market_last = last if market_last is None else max(market_last, last)
         rows += len(features)
         with_value += int((~features["is_missing_pledging"]).sum())
         no_filings += int(filings.empty)
         completed.add(symbol)
         _save_checkpoint(completed)
+    if remaining and market_last is not None:
+        _write_fingerprints(fp)
+        inc.write_watermark(PLEDGING_FEATURES_DIR, market_last)
     summary = {"symbols_written": len(remaining), "rows": rows, "rows_with_value": with_value, "symbols_without_filings": no_filings}
     logger.success(f"pledging pipeline complete: {summary}")
     return summary
@@ -197,5 +300,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LYNX Stage 10 — pledging feature block")
     parser.add_argument("--no-resume", action="store_true", help="ignore checkpoint, recompute all")
     parser.add_argument("--list-orphans-only", action="store_true", help="orphans are listed, not deleted; normal processing continues")
+    parser.add_argument("--incremental", action="store_true", help="R26c daily path: append --day; full path for --changed-file symbols and any failed precondition")
+    parser.add_argument("--day")
+    parser.add_argument("--changed-file")
     args = parser.parse_args()
+    if args.incremental:
+        if not args.day or not args.changed_file:
+            parser.error("--incremental needs --day and --changed-file")
+        logger.info(f"pledging incremental {args.day}: " + str(run_pledging_incremental(args.day, inc.read_changed_file(Path(args.changed_file), args.day))))
+        raise SystemExit(0)
     run_pledging_pipeline(resume=not args.no_resume, list_orphans_only=args.list_orphans_only)
