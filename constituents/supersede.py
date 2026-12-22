@@ -54,7 +54,7 @@ def resolve(changes: pd.DataFrame) -> tuple[pd.DataFrame, list[dict], list[dict]
         if g["notice_id"].nunique() < 2:
             continue
         ann = {i: pd.Timestamp(r["announced_at"]) for i, r in g.iterrows()}
-        out_of_order = set()
+        out_of_order, successors = set(), {}
         for i, r in g.iterrows():
             succ = []
             for j, t in g.iterrows():
@@ -63,14 +63,21 @@ def resolve(changes: pd.DataFrame) -> tuple[pd.DataFrame, list[dict], list[dict]
                         out_of_order.update((i, j))                       # an earlier notice cannot supersede a later one
                     else:
                         succ.append(j)
+            successors[i] = succ
             if succ:
                 live = [j for j in succ if not any(g.loc[j, "notice_id"] in named.get(g.loc[k, "notice_id"], ()) for k in succ if k != j)]
                 best = max(live or succ, key=lambda j: (g.loc[j, "announced_at"], g.loc[j, "notice_id"]))
                 df.loc[i, "superseded_by"] = g.loc[best, "notice_id"]
         if out_of_order:
             _flag(sorted(out_of_order), "supersession out of order: the naming notice was announced before the one it names", index, isin, action)
-        elif (df.loc[g.index, "superseded_by"] != "").all():
-            _flag(list(g.index), "reference cycle: every notice of this change is superseded, none is live", index, isin, action)
+        # a notice from which no chain of successors reaches a live one is in a reference cycle (or leads into one): its change would vanish silently.
+        # Checked on the naming graph, not on the whole group, which may also hold a later removal and re-entry of the same member
+        reaches = {i for i in g.index if not successors[i]}
+        while more := {i for i in g.index if i not in reaches and reaches.intersection(successors[i])}:
+            reaches |= more
+        looped = [i for i in g.index if i not in reaches and i not in out_of_order]
+        if looped:
+            _flag(looped, "reference cycle: these notices name each other and no later notice settles it", index, isin, action)
     live = df[(df["superseded_by"] == "") & (~df["conflict"])]
     for (index, isin), g in live.groupby(["index", "isin"]):
         rows = sorted(g.itertuples(), key=lambda r: (pd.Timestamp(r.effective_date), pd.Timestamp(r.announced_at)))

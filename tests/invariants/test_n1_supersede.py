@@ -153,3 +153,24 @@ def test_a_removal_effective_the_same_day_as_the_conflict_is_withheld():
     out, _, _ = S.resolve(ch)
     assert out["conflict"].all()
     assert V.verify(BASE_ROWS, out, SESS, counts={"Nifty 50": 4}) != []               # listed, not "remove of a non-member"
+
+
+# ---- TESTER round 2 finding F7: cycles are found on the named-notice graph, whatever else the group holds -----
+@pytest.mark.parametrize("cycle", [
+    [("N/1", "2", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "1", "add", "I9", "2020-03-02", "2020-02-20")],
+    [("N/1", "3", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "1", "add", "I9", "2020-03-02", "2020-02-20"), ("N/3", "2", "add", "I9", "2020-03-02", "2020-02-20")],
+], ids=["two", "three"])
+def test_a_cycle_is_a_conflict_even_when_the_member_leaves_and_returns_later(cycle):
+    later = [("N/8", "", "remove", "I9", "2020-05-04", "2020-04-20"), ("N/9", "", "add", "I9", "2020-06-01", "2020-05-20")]
+    out, conflicts, _ = S.resolve(_chg(cycle + later))
+    loops = [c for c in conflicts if c["kind"].startswith("reference cycle")]
+    assert [c["notices"] for c in loops] == [[r[0] for r in cycle]]                    # every notice of the cycle is listed
+    assert out["conflict"].all() and (out["superseded_by"] == "").all()                # not applied, and what follows is withheld
+    assert V.verify(BASE_ROWS, out, SESS, counts={"Nifty 50": 4}) != []                # listed dates, not "remove of a non-member"
+
+
+def test_a_later_notice_that_names_a_member_of_a_cycle_settles_it():
+    ch = _chg([("N/1", "2", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "1", "add", "I9", "2020-03-02", "2020-02-20"),
+               ("N/3", "1,2", "add", "I9", "2020-03-16", "2020-03-05")])
+    out, conflicts, _ = S.resolve(ch)
+    assert conflicts == [] and list(out["superseded_by"]) == ["N/3", "N/3", ""]
