@@ -90,10 +90,13 @@ def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None
     """One model: AdamW (lr 1e-3, wd 1e-4), `epochs` passes, dates shuffled by `seed` each epoch, one step per date, clip 1.0, NO early stopping."""
     if not dates:
         raise ValueError("no training dates")
+    devices = {str(t.device) for d in dates for t in (d.x, d.gain, d.mask) if t is not None}
+    if len(devices) > 1:
+        raise ValueError(f"the training dates must sit on one device, got {sorted(devices)}")
     torch.manual_seed(seed)
     rng = random.Random(seed)
     start = {} if warm is None else {"ridge_coef": warm.coef, "ridge_intercept": warm.intercept, "x_mean": warm.mean, "x_std": warm.std}
-    model = HeadModel(dates[0].x.shape[1], tuple(relations), **start)
+    model = HeadModel(dates[0].x.shape[1], tuple(relations), **start).to(dates[0].x.device)          # built on the CPU (same start on any device), then moved
     opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     model.train()
     for _ in range(epochs):
@@ -119,8 +122,9 @@ def train_run(dates: list, relations: tuple, run: int, **kw) -> list:
 
 @torch.no_grad()
 def predict(models: list, d: DateList) -> "torch.Tensor":
-    """A run's score for a date: the mean of its models' scores."""
-    return torch.stack([m.eval()(d.x, d.edges) for m in models]).mean(0)
+    """A run's score for a date: the mean of its models' scores. The date is taken to the models' device and the scores come back on the date's."""
+    x = d.x.to(next(models[0].parameters()).device)
+    return torch.stack([m.eval()(x, d.edges) for m in models]).mean(0).to(d.x.device)
 
 
 def write_head_manifest(*, weights_path, models: list, relations: tuple, run: int, fold, cutoff, parent_manifest, input_files,

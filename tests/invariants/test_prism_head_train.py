@@ -229,3 +229,34 @@ def test_only_the_linear_path_is_standardised_the_graph_path_reads_x_as_built():
     m.rgat.register_forward_pre_hook(lambda mod, args: seen.append(args[0]))
     m(ds[0].x, ds[0].edges)
     torch.testing.assert_close(seen[0], ds[0].x, atol=0, rtol=0)
+
+
+# ---- round 2: the model follows the data's device (LEAD's GPU smoke crashed) --------------------------------------
+def test_the_model_is_moved_to_the_datas_device_before_the_optimiser_is_built(monkeypatch):
+    ds, _ = _lists(n_dates=2)
+    order = []
+    orig_to, orig_opt = T.HeadModel.to, torch.optim.AdamW
+    monkeypatch.setattr(T.HeadModel, "to", lambda self, *a, **k: (order.append(("to", torch.device(a[0]))), orig_to(self, *a, **k))[1])
+    monkeypatch.setattr(torch.optim, "AdamW", lambda *a, **k: (order.append(("optimiser", None)), orig_opt(*a, **k))[1])
+    T.train_model(ds, ("same_sector", "corr_knn"), 0, epochs=1)
+    assert order == [("to", ds[0].x.device), ("optimiser", None)]
+
+
+@pytest.mark.parametrize("field", ["x", "gain", "mask"])
+def test_dates_on_different_devices_are_refused_with_a_clear_message(field):
+    ds, _ = _lists(n_dates=2)
+    ds[0].mask = ds[1].mask = torch.ones(10, dtype=torch.bool)
+    setattr(ds[1], field, getattr(ds[1], field).to("meta"))
+    with pytest.raises(ValueError, match="one device"):
+        T.train_model(ds, ("same_sector", "corr_knn"), 0, epochs=1)
+
+
+@pytest.mark.skipif(torch is None or not torch.cuda.is_available(), reason="no CUDA device")
+def test_training_and_prediction_work_with_the_data_on_cuda_and_a_date_on_the_cpu():
+    ds, _ = _lists(n_dates=2)
+    on_gpu = [T.DateList(d.x.cuda(), d.gain.cuda(), {r: e.cuda() for r, e in d.edges.items()}, torch.ones(10, dtype=torch.bool).cuda()) for d in ds]
+    m = T.train_model(on_gpu, ("same_sector", "corr_knn"), 0, epochs=1)
+    assert {p.device.type for p in m.parameters()} == {"cuda"} and m.x_mean.device.type == "cuda"
+    here, there = T.predict([m], ds[0]), T.predict([m], on_gpu[0])
+    assert here.device.type == "cpu" and there.device.type == "cuda"
+    torch.testing.assert_close(here, there.cpu())
