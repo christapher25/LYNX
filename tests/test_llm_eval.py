@@ -120,6 +120,13 @@ def test_the_pass_bar_is_per_criterion_and_a_missing_figure_fails():
 GOLD_COLS = ["item_id", "is_event", "event_type", "polarity", "magnitude", "horizon", "source_span", "text"]
 
 
+def synthetic_split(gold_path):
+    """A locked split whose test ids are this gold file's, for scoring made-up items as role `test`."""
+    import hashlib
+    ids = {r["item_id"] for r in csv.DictReader(open(gold_path, newline="", encoding="utf-8-sig"))}
+    return {"test": ids, "tune": set(), "hashes": {"gold_test": hashlib.sha256(Path(gold_path).read_bytes()).hexdigest()}, "sha256": "synthetic"}
+
+
 def write_csv(path, cols, rows):
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore")
@@ -188,51 +195,34 @@ def humans(tmp_path):
     return tmp_path / "AB.csv", tmp_path / "CD.csv"
 
 
-def adj_file(tmp_path, rows):
-    write_csv(tmp_path / "adj.csv", list(ev.ADJ_COLUMNS), rows)
-    return tmp_path / "adj.csv"
+PREDS = {"d1": p("order_win"), "d2": p("order_win"), "d4": p("mna"), "d5": p("order_win"), "d6": p("order_win")}
 
 
-def adj(i, **kw):
-    r = {"item_id": i, "is_event": "yes", "event_type": "order_win", "polarity": "1", "magnitude": "material", "horizon": "short", "source_span": "order worth",
-         "reason": "agreed after discussion", "unresolved": ""}
-    r.update(kw)
-    return r
-
-
-def test_human_kappa_equals_agreement_py_on_the_original_files_not_the_adjudicated_ones(tmp_path):
+def test_human_kappa_equals_agreement_py_on_the_original_files_and_the_model_is_scored_against_the_first(tmp_path):
     ab, cd = humans(tmp_path)
-    adjp = adj_file(tmp_path, [adj("d2"), adj("d5"), adj("d7", is_event="no", event_type="", polarity="", magnitude="", horizon="", source_span="")])
-    preds = {"d1": p("order_win"), "d2": p("order_win"), "d4": p("mna"), "d5": p("order_win"), "d6": p("order_win")}
-    res = ev.human_ceiling(ab, cd, adjp, preds)
+    res = ev.human_agreement(ab, cd, PREDS)
     ref = agreement.report(ab, cd)
     for f in ("is_event", *ev.FIELDS):
-        assert res["fields"][f]["human_kappa"] == ref[f]["kappa"]
-    assert res["double_items"] == 7 and res["adjudicated"] == 3 and res["unresolved"] == 0
-    # the model is judged against the adjudicated labels: it reads d2 as order_win, which is what the adjudication says
-    assert res["fields"]["event_type"]["model_kappa"] is not None
-    assert ref["event_type"]["kappa"] != res["fields"]["event_type"]["model_kappa"]
+        assert res["fields"][f]["human_kappa"] == ref[f]["kappa"] and res["fields"][f]["n"] == ref[f]["n"]
+    assert res["items"] == 7
+    swapped = ev.human_agreement(cd, ab, PREDS)                                                    # the first file is the gold
+    assert res["fields"]["event_type"]["model_kappa"] != swapped["fields"]["event_type"]["model_kappa"]
 
 
 def test_a_model_kappa_above_the_human_kappa_is_marked_within_noise(tmp_path):
     ab, cd = humans(tmp_path)
-    adjp = adj_file(tmp_path, [adj("d2"), adj("d5"), adj("d7", is_event="no", event_type="", polarity="", magnitude="", horizon="", source_span="")])
-    gold_pred = {"d1": p("order_win"), "d2": p("order_win"), "d4": p("mna"), "d5": p("order_win"), "d6": p("order_win")}
-    res = ev.human_ceiling(ab, cd, adjp, gold_pred)
+    res = ev.human_agreement(ab, cd, PREDS)
     assert res["fields"]["is_event"]["model_kappa"] > res["fields"]["is_event"]["human_kappa"]
     assert res["fields"]["is_event"]["note"] == "within noise"
 
 
-def test_adjudication_refusals(tmp_path):
-    ab, cd = humans(tmp_path)
-    first = {r["item_id"]: r for r in csv.DictReader(open(ab, newline=""))}
-    second = {r["item_id"]: r for r in csv.DictReader(open(cd, newline=""))}
-    for rows, msg in [([adj("d2", reason="")], "no reason"), ([adj("d2", reason="   ")], "no reason"), ([adj("d1")], "agree"),
-                      ([adj("zz")], "not a double"), ([adj("d2"), adj("d2")], "duplicate"), ([adj("d2", magnitude="huge")], "outside the schema")]:
-        with pytest.raises(ev.EvalRefused, match=msg):
-            ev.load_adjudicated(adj_file(tmp_path, rows), first, second)
-    ok = ev.load_adjudicated(adj_file(tmp_path, [adj("d2", unresolved="yes")]), first, second)
-    assert ok["d2"]["unresolved"] is True
+def test_an_adjudication_file_is_refused_with_a_clear_message(tmp_path, capsys):
+    gold, pred = tiny()
+    gp, pp = tmp_path / "gold.csv", tmp_path / "pred.csv"
+    write_csv(gp, GOLD_COLS, gold_rows(gold))
+    write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
+    assert cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "dev", "--adjudicated", str(gp)]) == 3
+    assert "no adjudication" in capsys.readouterr().err
 
 
 # --------------------------------------------------------------------------------------------------------------- invariance
@@ -281,10 +271,11 @@ def test_the_cli_scores_exits_and_voids_a_second_test_opening(tmp_path, capsys):
     write_csv(gp, GOLD_COLS, gold_rows(gold))
     write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
     args = ["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "50", "--out", str(tmp_path / "r.json")]
-    assert cli.main(args, invariance_changes=[], log_path=log) in (0, 1)
+    assert cli.main(args, invariance_changes=[], log_path=log, split=synthetic_split(gp)) in (0, 1)
     rep = json.loads((tmp_path / "r.json").read_text())
     assert rep["macro_f1"] == pytest.approx((5 / 6 + 0.8) / 2) and rep["second_opening"] is False
-    assert cli.main(args, invariance_changes=[], log_path=log) == 4
+    (tmp_path / "r.json").unlink()                                    # a stored test report is never overwritten (L4)
+    assert cli.main(args, invariance_changes=[], log_path=log, split=synthetic_split(gp)) == 4
     assert "SECOND OPENING: verdict void" in capsys.readouterr().err
     assert cli.main(["--gold", str(gp), "--pred", str(tmp_path / "nope.csv"), "--role", "dev"]) == 3
 
@@ -315,17 +306,16 @@ def test_a_refused_run_does_not_use_up_the_test_opening(tmp_path):
     gp, pp, log = tmp_path / "gold.csv", tmp_path / "pred.csv", tmp_path / "t.jsonl"
     write_csv(gp, GOLD_COLS, gold_rows(gold))
     args = ["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"]
-    assert cli.main(args, log_path=log) == 3 and not log.exists()                                 # no prediction file yet
+    assert cli.main(args, log_path=log, split=synthetic_split(gp)) == 3 and not log.exists()                                 # no prediction file yet
     write_csv(pp, ["seq_id", *ev.FIELDS, "source_span"], [{"seq_id": i, **r} for i, r in pred.items()])
-    assert cli.main(args, invariance_changes=[], log_path=log) in (0, 1)                          # the corrected run is the FIRST opening
+    assert cli.main(args, invariance_changes=[], log_path=log, split=synthetic_split(gp)) in (0, 1)                          # the corrected run is the FIRST opening
     assert len(log.read_text().splitlines()) == 1
 
 
-def test_an_unadjudicated_disagreement_is_refused(tmp_path):
-    ab, cd = humans(tmp_path)
-    adjp = adj_file(tmp_path, [adj("d2"), adj("d5")])                                               # d7 differs and is missing
-    with pytest.raises(ev.EvalRefused, match="no adjudication"):
-        ev.human_ceiling(ab, cd, adjp, {})
+def test_a_disagreement_does_not_block(tmp_path):
+    ab, cd = humans(tmp_path)                                                                       # d2, d5, d7 differ
+    res = ev.human_agreement(ab, cd, {})
+    assert res["items"] == 7 and res["fields"]["is_event"]["human_kappa"] is not None
 
 
 def _world():

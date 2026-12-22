@@ -174,8 +174,8 @@ def test_a_refused_run_does_not_use_up_the_test_opening(tmp_path):
     gold, pred = tiny()
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
-    assert cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log) == 3
-    assert cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log) != 4
+    assert cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) == 3
+    assert cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp)) != 4
 
 
 def test_the_cli_alone_can_never_pass_because_invariance_is_not_run_info(tmp_path):
@@ -194,30 +194,25 @@ def test_the_same_test_file_scored_as_dev_leaves_no_log_info(tmp_path):
 
 
 # ---- human ceiling -----------------------------------------------------------------------------------------------------------------------
-def test_a_disagreement_without_an_adjudication_is_refused_or_reported(tmp_path):
+def test_a_disagreement_is_reported_and_never_blocks(tmp_path):
     ab, cd = D.humans(tmp_path)                                                # d2, d5, d7 disagree
-    adjp = D.adj_file(tmp_path, [D.adj("d2"), D.adj("d5")])                    # d7 is not adjudicated
-    try:
-        res = ev.human_ceiling(ab, cd, adjp, {})
-    except ev.EvalRefused:
-        return
-    assert res.get("unadjudicated_disagreements") == 1
+    res = ev.human_agreement(ab, cd, {})
+    assert res["items"] == 7 and res["below_0.6"]
 
 
-def test_unresolved_adjudications_are_counted_and_still_scored_info(tmp_path):
-    ab, cd = D.humans(tmp_path)
-    adjp = D.adj_file(tmp_path, [D.adj("d2", unresolved="yes"), D.adj("d5"), D.adj("d7", is_event="no", event_type="", polarity="", magnitude="", horizon="", source_span="")])
-    res = ev.human_ceiling(ab, cd, adjp, {"d2": p("order_win")})
-    assert res["unresolved"] == 1 and res["adjudicated"] == 3
+def test_the_gold_label_is_the_first_file_where_the_second_differs(tmp_path):
+    ab, cd = D.humans(tmp_path)                                                # d2: order_win in the first file, mna in the second
+    preds = {"d2": p("order_win")}
+    first, second = ev.human_agreement(ab, cd, preds), ev.human_agreement(cd, ab, preds)
+    assert first["fields"]["event_type"]["model_n"] == 1 and second["fields"]["event_type"]["model_n"] == 1
+    assert ev._labels(ab)["d2"]["event_type"] == "order_win" and ev.load_gold(ab)["d2"]["event_type"] == "order_win"
 
 
-def test_an_adjudication_for_an_item_with_one_label_file_only_is_refused(tmp_path):
+def test_kappa_is_over_the_items_both_original_files_hold(tmp_path):
     ab, cd = D.humans(tmp_path)
     rows = [r for r in (tmp_path / "CD.csv").read_text().splitlines() if not r.startswith("d6,")]
     (tmp_path / "CD.csv").write_text("\n".join(rows) + "\n")
-    adjp = D.adj_file(tmp_path, [D.adj("d6")])
-    with pytest.raises(ev.EvalRefused):
-        ev.human_ceiling(ab, cd, adjp, {})
+    assert ev.human_agreement(ab, cd, {})["items"] == 6
 
 
 # ---- invariance --------------------------------------------------------------------------------------------------------------------------
@@ -329,19 +324,19 @@ def test_the_bar_rounds_to_nine_places_only_so_a_real_shortfall_still_fails():
     assert ev.pass_bar({**rep, "macro_f1": 0.9, "span_verbatim": 0.99999}, [])["span_verbatim"] == "FAIL"
 
 
-def test_a_complete_adjudication_is_accepted_and_an_agreeing_item_needs_none(tmp_path):
+def test_an_agreeing_item_and_a_differing_item_are_both_counted(tmp_path):
     ab, cd = D.humans(tmp_path)
-    adjp = D.adj_file(tmp_path, [D.adj("d2"), D.adj("d5"), D.adj("d7", is_event="no", event_type="", polarity="", magnitude="", horizon="", source_span="")])
-    assert ev.human_ceiling(ab, cd, adjp, {})["adjudicated"] == 3
+    res = ev.human_agreement(ab, cd, {})
+    assert res["fields"]["is_event"]["n"] == 7
 
 
 def test_a_refused_pred_file_leaves_no_log_but_a_scored_run_still_logs_exactly_once(tmp_path):
     gold, pred = D.tiny()
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
-    cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log)
+    cli.main(["--gold", str(gp), "--pred", str(tmp_path / "typo.csv"), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     assert not log.exists()
-    cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log)
+    cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "20"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     assert len(log.read_text().splitlines()) == 1
 
 
@@ -362,7 +357,7 @@ def test_a_bad_bootstrap_count_cannot_use_up_the_test_opening(tmp_path):
     gp, pp = _files(tmp_path, gold, pred, "gold_test.csv")
     log = tmp_path / "t.jsonl"
     try:
-        cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "-5"], invariance_changes=[], log_path=log)
+        cli.main(["--gold", str(gp), "--pred", str(pp), "--role", "test", "--bootstrap", "-5"], invariance_changes=[], log_path=log, split=D.synthetic_split(gp))
     except BaseException:
         pass
     assert not log.exists()
