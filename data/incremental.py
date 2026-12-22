@@ -26,6 +26,7 @@ from loguru import logger
 
 WATERMARK = "_built_through.json"
 INPUTS = "_inputs.json"
+ROWS = "_symbol_rows.json"       # per symbol [row count, last date] of its file when the watermark was written
 
 
 def read_watermark(out_dir: Path) -> date | None:
@@ -53,6 +54,23 @@ def write_watermark(out_dir: Path, day) -> None:
         except OSError:
             pass
         raise
+
+
+def read_rows(out_dir: Path) -> dict:
+    """{symbol: [rows, last date or None]}; empty when there is no readable record."""
+    try:
+        raw = json.loads((Path(out_dir) / ROWS).read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_rows(out_dir: Path, record: dict) -> None:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp = out_dir / (ROWS + ".tmp")
+    tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, out_dir / ROWS)
 
 
 def input_hashes(directory: Path, upto) -> dict[str, str]:

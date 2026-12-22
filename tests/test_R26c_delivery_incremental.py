@@ -197,3 +197,9 @@ def test_the_pipeline_cli_incremental_needs_day_and_changed_file(world):
     r = subprocess.run([sys.executable, "-m", "features.blocks.delivery", "--incremental"], capture_output=True, text=True,
                        cwd=str(__import__("pathlib").Path(dv.__file__).resolve().parents[2]))
     assert r.returncode == 2
+
+
+def test_a_delisted_symbol_is_untouched(world, monkeypatch):
+    kw = dict(skip={"CCC": tuple(SESSIONS[20:41])})                        # gone long before D: its file simply ends early
+    r = day_two_step(world, monkeypatch, 40, kw=kw, prev_kw=kw)
+    assert r["untouched"] == 1 and r["full"] == 0 and r["reasons"] == {}

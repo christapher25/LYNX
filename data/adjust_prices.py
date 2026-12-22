@@ -195,10 +195,23 @@ def _adjusted_columns() -> list[str]:
     return [*RAW_COLS, "ADJ_CLOSE", *[f"ADJ_{c}" for c in PRICE_COLS if c != "CLOSE"], "ADJ_VOLUME", "ADJUSTMENT_APPLIED"]       # the order apply_backward_adjustment produces
 
 
+def _state(dates) -> list:
+    """[row count, last date] of a file's DATE column; [0, None] for no file."""
+    return [len(dates), pd.Timestamp(dates.max()).date().isoformat()] if len(dates) else [0, None]
+
+
+def _file_dates(path: Path):
+    try:
+        return pd.read_parquet(path, columns=["DATE"])["DATE"] if path.exists() else pd.Series(dtype="datetime64[ns]")
+    except (KeyError, ValueError, OSError):
+        return None                                                      # unreadable: matches no record
+
+
 def incremental_update(day, changed: frozenset[str], logger) -> dict:
     """R26c: the daily path. For every symbol with an action file: D's row is appended to its existing adjusted file (unchanged symbols), or the history is
-    recomputed IN FULL (symbols whose corporate actions changed, symbols with an action that became reached on D, and any symbol whose preconditions fail:
-    no file, a file that does not end at the previous session, a different schema). The recomputation reads the raw columns the adjusted file already keeps
+    recomputed IN FULL (symbols whose corporate actions changed, symbols with an action that became reached since their last row, and any symbol whose
+    preconditions fail: no record of the file, a file that differs from the recorded rows and last date, a different schema). A file that ends before the
+    previous session is normal (delisted or suspended) when it matches the record; with no D row and no action reached on D it is left untouched. The recomputation reads the raw columns the adjusted file already keeps
     (they ARE the bhavcopy rows), so it equals a full rebuild without re-reading the archive. A watermark that is not the previous session means a gap: every
     symbol takes the full path from the archive. Returns counts for the report."""
     day = pd.Timestamp(day).normalize()
@@ -208,47 +221,60 @@ def incremental_update(day, changed: frozenset[str], logger) -> dict:
     today = load_day_bhavcopy(day).set_index("SYMBOL")
     cols = _adjusted_columns()
     result = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+    record = inc.read_rows(OUTPUT_DIR)
+    states: dict[str, list] = {}
+    trusted: set[str] = set()
     need_archive: set[str] = set()
     pending: dict[str, pd.DataFrame] = {}
     for symbol in symbols:
         reason = None
         existing = None
         path = OUTPUT_DIR / f"{symbol}.parquet"
+        dates = _file_dates(path)
+        # the file as recorded, or as recorded plus a D row an earlier attempt of this day already wrote
+        if ok and dates is not None and record.get(symbol) in (_state(dates), _state(dates[dates < day])):
+            trusted.add(symbol)
         if not ok:
             reason = why
         elif symbol in changed:
             reason = "its corporate actions changed"
+        elif symbol not in record:
+            reason = "no record of the file's rows"
+        elif symbol not in trusted:
+            reason = "the adjusted file differs from the recorded rows"
         elif not path.exists():
-            reason = "no adjusted file yet"
+            if symbol in today.index:
+                reason = "no adjusted file yet"
+            else:
+                result["untouched"] += 1                                      # never traded: nothing to build
+                states[symbol] = record[symbol]
+                continue
         if reason is None:
             existing = pd.read_parquet(path)
             if list(existing.columns) != cols:
                 reason = "the adjusted file's columns differ"
-            elif existing.empty or existing["DATE"].max() not in (prev and pd.Timestamp(prev), day):
-                reason = f"the file ends at {None if existing.empty else existing['DATE'].max().date()}, not the previous session {prev}"
             else:
                 existing = existing[existing["DATE"] < day]                    # a rerun: D is re-derived, never added twice
-                if not existing.empty and existing["DATE"].max() != pd.Timestamp(prev):
-                    reason = "the file does not end at the previous session"
         if reason is None:
             actions = load_symbol_actions(symbol)
             ex = pd.to_datetime(actions["ex_date"], errors="coerce")
-            newly = ex.notna() & (ex.dt.normalize() > pd.Timestamp(prev)) & (ex.dt.normalize() <= day)
+            # A D row joins the history, so look back to the symbol's last row; without one, only what D itself newly reaches
+            since = existing["DATE"].max() if symbol in today.index and len(existing) else pd.Timestamp(prev)
+            newly = ex.notna() & (ex.dt.normalize() > since) & (ex.dt.normalize() <= day)
             if newly.any():
-                reason = "an action became reached on this day"
+                reason = ("an action became reached on this day" if since == pd.Timestamp(prev)
+                          else "an action became reached since the symbol's last row")
         if reason is not None:
             inc.log_fallback("adjust_prices", symbol, reason)
             result["reasons"][symbol] = reason
             raw = None
-            if ok and path.exists():
+            if symbol in trusted and path.exists():
                 try:
                     raw = pd.read_parquet(path, columns=RAW_COLS)
                 except (KeyError, ValueError, OSError):
                     raw = None
-                if raw is not None and (raw.empty or raw["DATE"].max() not in (pd.Timestamp(prev), day) or raw["DATE"].duplicated().any()):
-                    raw = None                                            # the file's own raw rows cannot be trusted as the complete history
-                elif raw is not None:
-                    raw = raw[raw["DATE"] < day]
+                if raw is not None:
+                    raw = None if raw.empty or raw["DATE"].duplicated().any() else raw[raw["DATE"] < day]
             if raw is not None:
                 pending[symbol] = raw
             else:
@@ -256,6 +282,7 @@ def incremental_update(day, changed: frozenset[str], logger) -> dict:
             continue
         if symbol not in today.index:
             result["untouched"] += 1                                          # no D row for this symbol: a full rebuild has none either
+            states[symbol] = record[symbol]
             continue
         row = today.loc[[symbol]].reset_index()
         new = row.copy()
@@ -272,6 +299,7 @@ def incremental_update(day, changed: frozenset[str], logger) -> dict:
                 logger.warning(f"{symbol} {day.date()}: unexplained {move:.1%} move, no action record covers it")
         out = pd.concat([existing, new], ignore_index=True).astype(existing.dtypes.to_dict() if len(existing) else new.dtypes.to_dict())
         write_parquet_atomic(out, path)
+        states[symbol] = _state(out["DATE"])
         result["appended"] += 1
     archive = load_symbols_bhavcopy(need_archive) if need_archive else pd.DataFrame(columns=RAW_COLS)
     for symbol in sorted(set(pending) | need_archive):
@@ -282,13 +310,16 @@ def incremental_update(day, changed: frozenset[str], logger) -> dict:
             raw = pd.concat([raw, today.loc[[symbol]].reset_index()[RAW_COLS]], ignore_index=True)
         raw = raw.sort_values("DATE").reset_index(drop=True)
         if raw.empty:
+            states[symbol] = _state(_file_dates(OUTPUT_DIR / f"{symbol}.parquet"))
             continue
         actions, _ = split_reached_actions(load_symbol_actions(symbol), day)
         adjusted = apply_backward_adjustment(raw, actions)
         for p in validate_adjustment(symbol, adjusted):
             logger.warning(p)
         write_parquet_atomic(adjusted, OUTPUT_DIR / f"{symbol}.parquet")
+        states[symbol] = _state(adjusted["DATE"])
         result["full"] += 1
+    inc.write_rows(OUTPUT_DIR, states)                                        # before the watermark: the watermark is what vouches for it
     inc.write_watermark(OUTPUT_DIR, day)
     return result
 
@@ -333,6 +364,7 @@ def main(argv=None) -> None:
         if i % 100 == 0:
             logger.info(f"[{i}/{len(symbols)}] unexplained_moves so far: {total_unexplained}")
 
+    inc.write_rows(OUTPUT_DIR, {s: _state(_file_dates(OUTPUT_DIR / f"{s}.parquet")) for s in symbols})
     inc.write_watermark(OUTPUT_DIR, last_date)                    # R26c: the output is complete through the market's last price date
     logger.info(f"{total_skipped} future-dated (or undated) action(s) not applied this run")
     logger.info(f"Complete. Total unexplained moves across universe: {total_unexplained}")

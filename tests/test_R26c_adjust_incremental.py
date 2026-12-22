@@ -256,3 +256,76 @@ def test_the_cli_adds_every_rescaled_symbol_to_the_changed_file_for_the_later_st
     inc.write_changed_file(changed, SESSIONS[i], ["AAA"])
     ap.main(["--incremental", "--day", SESSIONS[i].isoformat(), "--changed-file", str(changed)])
     assert inc.read_changed_file(changed, SESSIONS[i]) == {"AAA", "CCC"}
+
+
+# ------------------------------------------------------------------------------------------ round 2: files that end early are normal
+def no_archive(monkeypatch):
+    def boom(symbols):
+        raise AssertionError(f"the archive was read for {sorted(symbols)}")
+    monkeypatch.setattr(ap, "load_symbols_bhavcopy", boom)
+
+
+def gone(symbol, first, last):
+    """skip set: `symbol` has no rows on sessions first..last."""
+    return {(symbol, d) for d in SESSIONS[first: last + 1]}
+
+
+def test_a_delisted_symbol_is_untouched_and_the_archive_is_never_read(world, monkeypatch, tmp_path):
+    no_archive(monkeypatch)
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 10, 30))
+    assert r["untouched"] == 1 and r["full"] == 0 and r["reasons"] == {} and r["appended"] == len(SYMS) - 1
+
+
+def test_a_suspended_symbol_that_resumes_on_d_is_appended(world, monkeypatch, tmp_path):
+    no_archive(monkeypatch)
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 20, 29))
+    assert r["full"] == 0 and r["appended"] == len(SYMS)
+
+
+def test_an_action_reached_during_the_gap_is_applied_when_trading_resumes(world, monkeypatch, tmp_path):
+    b, a, o = world
+
+    def filed():                                        # filed after the last build, ex date inside the gap, and nobody listed it as changed
+        write_actions(a, "EEE", [(pd.Timestamp(SESSIONS[25]), 0.5, "split")])
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 20, 29), prepare=filed)
+    assert r["reasons"] == {"EEE": "an action became reached since the symbol's last row"} and r["full"] == 1
+
+
+def test_an_action_reached_on_d_rescales_a_symbol_that_has_no_row_today(world, monkeypatch, tmp_path):
+    b, a, o = world
+    write_actions(a, "EEE", [(pd.Timestamp(SESSIONS[30]), 0.5, "split")])
+    no_archive(monkeypatch)
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 20, 30))
+    assert list(r["reasons"]) == ["EEE"] and r["full"] == 1
+
+
+def test_a_truncated_file_still_takes_the_full_path(world, monkeypatch, tmp_path):
+    b, a, o = world
+
+    def cut():
+        pd.read_parquet(o / "EEE.parquet").iloc[:-3].to_parquet(o / "EEE.parquet")
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 20, 30), prepare=cut)
+    assert r["reasons"] == {"EEE": "the adjusted file differs from the recorded rows"} and r["full"] == 1
+
+
+def test_without_a_record_the_file_is_not_trusted(world, monkeypatch, tmp_path):
+    b, a, o = world
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, prepare=lambda: (o / inc.ROWS).unlink())
+    assert r["full"] == len(SYMS) and set(r["reasons"].values()) == {"no record of the file's rows"}
+
+
+def test_a_symbol_that_never_traded_does_not_send_every_day_to_the_archive(world, monkeypatch, tmp_path):
+    b, a, o = world
+    write_actions(a, "NEVER", [])
+    no_archive(monkeypatch)
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30)
+    assert r["reasons"] == {} and r["untouched"] == 1
+
+
+def test_the_next_day_trusts_what_the_incremental_run_recorded(world, monkeypatch, tmp_path):
+    b, a, o = world
+    r, _ = equivalence(world, monkeypatch, tmp_path, 30, skip=gone("EEE", 10, 31))
+    put(b, SESSIONS[31:32], skip=gone("EEE", 10, 31))
+    no_archive(monkeypatch)
+    r = ap.incremental_update(SESSIONS[31], frozenset(), Log())
+    assert r["reasons"] == {} and r["untouched"] == 1

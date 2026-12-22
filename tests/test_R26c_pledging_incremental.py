@@ -80,7 +80,7 @@ def same(a, b):
 
 
 def day_two_step(w, monkeypatch, i, *, changed=frozenset(), new_filings=None, skip=None, mutate=None):
-    lay_out(w, i - 1)
+    lay_out(w, i - 1, skip=skip)
     pl.run_pledging_pipeline(resume=False, list_orphans_only=True)
     lay_out(w, i, new_filings, skip)
     if mutate:
@@ -180,3 +180,8 @@ def test_the_cli_incremental_needs_day_and_changed_file(world):
     r = subprocess.run([sys.executable, "-m", "features.blocks.pledging", "--incremental"], capture_output=True, text=True,
                        cwd=str(Path(pl.__file__).resolve().parents[2]))
     assert r.returncode == 2
+
+
+def test_a_delisted_symbol_is_untouched(world, monkeypatch):
+    r = day_two_step(world, monkeypatch, 60, skip={"CCC": tuple(SESSIONS[20:61])})   # gone long before D: its file simply ends early
+    assert r["untouched"] == 1 and r["full"] == 0 and r["reasons"] == {}

@@ -180,3 +180,8 @@ def test_the_cli_incremental_needs_day_and_changed_file():
     r = subprocess.run([sys.executable, "-m", "features.blocks.circuits", "--incremental"], capture_output=True, text=True,
                        cwd=str(Path(cc.__file__).resolve().parents[2]))
     assert r.returncode == 2
+
+
+def test_a_delisted_symbol_is_untouched(world, monkeypatch):
+    r = step(world, monkeypatch, 40, skip={"CCC": tuple(SESSIONS[10:41])})   # gone long before D: its file simply ends early
+    assert r["untouched"] == 1 and r["full"] == 0 and r["reasons"] == {}
