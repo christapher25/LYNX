@@ -22,7 +22,7 @@ from vanta import snapshot_export as X
 
 V = importlib.import_module("tests.test_snapshot_v2")
 web, log, export, parse, get, tree_hash = V.web, V.log, V.export, V.parse, V.get, V.tree_hash
-FIXTURES, TEST_KEY_ID, TEST_KEYS_FILE, signed_bytes, test_key = V.FIXTURES, V.TEST_KEY_ID, V.TEST_KEYS_FILE, V.signed_bytes, V.test_key
+FIXTURES, TEST_KEY_ID, TEST_KEYS_FILE, signed_bytes, signing_key = V.FIXTURES, V.TEST_KEY_ID, V.TEST_KEYS_FILE, V.signed_bytes, V.test_key
 DEFECT = lambda why: pytest.mark.xfail(strict=True, reason=why)
 OK = "no valid snapshot"
 
@@ -71,14 +71,14 @@ def test_a_log_folder_that_does_not_exist_is_refused_and_is_not_created(tmp_path
     from vanta import forward_log as fl
     lg = fl.ForwardLog(tmp_path / "nolog", clock=V.Clock(), commit="x")
     with pytest.raises(Exception):
-        X.export_snapshot(lg, V.T, tmp_path / "o.json", test_key(), TEST_KEY_ID, allow_test_keys=True)
+        X.export_snapshot(lg, V.T, tmp_path / "o.json", signing_key(), TEST_KEY_ID, allow_test_keys=True)
     assert not (tmp_path / "nolog").exists() and not (tmp_path / "o.json").exists()
 
 
 def test_a_week_with_no_decision_and_a_missed_week_write_nothing(log, tmp_path):
     for week in ("2027-01-15", "2020-01-03"):
         with pytest.raises(X.ExportRefused):
-            X.export_snapshot(log, week, tmp_path / "o.json", test_key(), TEST_KEY_ID, allow_test_keys=True)
+            X.export_snapshot(log, week, tmp_path / "o.json", signing_key(), TEST_KEY_ID, allow_test_keys=True)
     assert not (tmp_path / "o.json").exists()
 
 
@@ -119,7 +119,7 @@ def test_the_switch_is_false_in_a_test_that_does_not_ask_for_the_fixture():
         "PUBLIC key is ever copied into the production trusted-key file under another id (an easy slip when setting up), anyone can forge a snapshot with the published "
         "seed and that id. Fix: outside test mode, load_trusted_keys drops any entry whose public key equals the published TEST public key")
 def test_the_published_test_public_key_is_never_trusted_under_a_production_name(tmp_path, web):
-    kf = _keys_file(tmp_path, [("prod-ed25519-2027-01", _pub(test_key()))])
+    kf = _keys_file(tmp_path, [("prod-ed25519-2027-01", _pub(signing_key()))])
     raw = signed_bytes(_payload(), key_id="prod-ed25519-2027-01")
     assert get(web(raw, keys_path=kf, allow=False)).status_code == 503
 
@@ -133,7 +133,7 @@ def test_a_test_prefix_in_other_cases_or_with_padding_is_just_an_unknown_key_unl
 def test_the_writer_refuses_a_test_key_outside_tests_and_an_empty_or_whitespace_key_id(log, tmp_path):
     for kid in ("TEST-x", "", "TEST-ed25519-2026-12"):
         with pytest.raises(X.ExportRefused):
-            X.export_snapshot(log, V.T, tmp_path / "o.json", test_key(), kid, allow_test_keys=False)
+            X.export_snapshot(log, V.T, tmp_path / "o.json", signing_key(), kid, allow_test_keys=False)
     assert not (tmp_path / "o.json").exists()
 
 
@@ -162,7 +162,7 @@ def test_a_bad_signature_and_an_invalid_payload_together_report_the_signature_fi
 
 
 def test_a_key_removed_from_the_trusted_file_stops_serving_on_the_next_request_without_restart(tmp_path, web):
-    kf = _keys_file(tmp_path, [(TEST_KEY_ID, _pub(test_key()))])
+    kf = _keys_file(tmp_path, [(TEST_KEY_ID, _pub(signing_key()))])
     c = web(keys_path=kf)
     assert get(c).status_code == 200
     kf.write_text(json.dumps({"keys": []}))
@@ -180,10 +180,9 @@ def test_a_snapshot_file_replaced_by_garbage_after_serving_is_503_then_served_ag
 
 
 def test_duplicate_json_keys_cannot_make_the_signed_and_the_validated_payload_differ():
-    doc = json.loads((FIXTURES / "normal_week.json").read_text())
-    raw = json.dumps(doc)
-    forged = raw.replace('"payload":', '"payload": {"schema_version": 2}, "payload":', 1) if '"payload":' in raw else raw
-    assert forged == raw or True
+    raw = json.dumps(json.loads((FIXTURES / "normal_week.json").read_text()))
+    forged = raw.replace('"payload":', '"payload": {"schema_version": 2}, "payload":', 1)
+    assert forged != raw
     try:
         s = parse(forged)
     except S.SnapshotRefused:
@@ -292,7 +291,7 @@ def test_every_published_row_is_kept_even_when_far_below_the_cap_and_ranks_are_d
 
 def test_the_generated_at_must_carry_a_time_zone_and_is_written_as_given(log, tmp_path):
     with pytest.raises(X.ExportRefused):
-        X.export_snapshot(log, V.T, tmp_path / "o.json", test_key(), TEST_KEY_ID, allow_test_keys=True, generated_at=datetime(2027, 1, 9, 4, 30))
+        X.export_snapshot(log, V.T, tmp_path / "o.json", signing_key(), TEST_KEY_ID, allow_test_keys=True, generated_at=datetime(2027, 1, 9, 4, 30))
     assert not (tmp_path / "o.json").exists()
 
 
@@ -316,3 +315,26 @@ def test_the_cli_refuses_with_exit_2_and_writes_nothing_when_the_key_file_is_mis
     monkeypatch.setattr(config, "SNAPSHOT_KEY_ID", None, raising=False)
     assert cli.main(["--decision-date", "2027-01-08", "--out", str(tmp_path / "o.json")], log=log) == 2
     assert not (tmp_path / "o.json").exists()
+
+
+def test_a_date_inside_a_decided_week_that_is_not_the_decision_date_writes_nothing(log, tmp_path):
+    for day in ("2027-01-06", "2027-01-07", "2027-01-09", "2027-01-11"):        # Wed, Thu, the Saturday after, the next session
+        with pytest.raises(X.ExportRefused):
+            X.export_snapshot(log, day, tmp_path / "o.json", signing_key(), TEST_KEY_ID, allow_test_keys=True)
+    assert not (tmp_path / "o.json").exists()
+
+
+def test_a_published_row_below_the_cap_is_kept_and_ranked_after_the_rows_above_it():
+    f = V.frame()
+    f["published"] = f["symbol"] == "S0"                                          # the lowest percentile is the only published name
+    p = X.build_payload(f, V.T, model_version="m", cap=2, q=0.3)
+    for h in (20, 60):
+        rows = [(r["symbol"], r["rank"], r["published"]) for r in p["signals"] if r["horizon"] == h]
+        assert rows == [("S11", 1, False), ("S10", 2, False), ("S0", 3, True)]
+
+
+def test_a_lone_surrogate_in_a_payload_string_is_refused_not_a_crash():
+    doc = json.loads((FIXTURES / "normal_week.json").read_text())
+    doc["payload"]["model_version"] = "\ud800"
+    with pytest.raises(S.SnapshotRefused):
+        parse(json.dumps(doc))
