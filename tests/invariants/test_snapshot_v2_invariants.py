@@ -6,14 +6,19 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("cryptography")
-pytest.importorskip("pydantic")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from api import snapshot as S  # noqa: E402
-from snapshot_v2_support import FIXTURES, TEST_KEYS_FILE, signed_bytes  # noqa: E402
+try:                                         # CI installs requirements/base.txt only: the file must still COLLECT, and every test skip by name
+    import cryptography  # noqa: F401
+    import pydantic  # noqa: F401
+except ImportError:
+    S = KEYS = None
+else:
+    from api import snapshot as S
+    from snapshot_v2_support import FIXTURES, TEST_KEYS_FILE, signed_bytes
+    KEYS = S.load_trusted_keys(TEST_KEYS_FILE)
 
-KEYS = S.load_trusted_keys(TEST_KEYS_FILE)
+pytestmark = pytest.mark.skipif(S is None, reason="cryptography or pydantic is not installed (CI installs requirements/base.txt only)")
 
 
 def test_the_test_key_is_refused_unless_the_caller_allows_it():
