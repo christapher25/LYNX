@@ -54,6 +54,9 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
             if run["input_sha256"].lower() != str(split["hashes"].get("items", "")).lower():
                 raise ev.EvalRefused("the extraction run did not read the recorded item file")
             testlock.check_recorded(testlock.runs_path(Path(log_path).parent if log_path else None), Path(args.ledger).resolve().parent.name, run)
+            own = Path(args.ledger).resolve().parent / "events.parquet"                # ids alone do not tie a prediction file to the run
+            if not own.is_file() or own.read_bytes() != Path(args.pred).read_bytes():
+                raise ev.EvalRefused("--pred is not the recorded run's own events.parquet (beside --ledger)")
         check = ev.load_invariance(args.invariance, run) if args.invariance else None
         if check is not None:
             invariance_changes = check["changes"]
@@ -75,6 +78,8 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
         print(f"refused: {exc}", file=sys.stderr)
         return 3
     bar = ev.pass_bar(report, invariance_changes)
+    if earlier:
+        bar["overall"] = "VOID"                  # LLM_PREREG section 5: a second opening voids the verdict
     report["pass_bar"], report["second_opening"], report["annotators"] = bar, bool(earlier), annotators
     report["split_sha256"] = split["sha256"]
     if statuses is not None:

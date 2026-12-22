@@ -49,7 +49,10 @@ class World:
     def run(self, *extra, role="test", gold=None, out=True, ledger=True):
         args = ["--gold", str(gold or self.labels), "--items", str(self.items), "--pred", str(self.pred), "--role", role, "--bootstrap", "20"]
         args += ["--out", str(self.out)] if out else []
-        args += ["--ledger", ledger if isinstance(ledger, str) else self.ledger()] if ledger and role == "test" else []
+        if ledger and role == "test":
+            path = ledger if isinstance(ledger, str) else self.ledger()
+            Path(path).with_name("events.parquet").write_bytes(self.pred.read_bytes())         # the run's own table
+            args += ["--ledger", path]
         args += ["--invariance", str(self.dir / "invariance.json")] if ledger and role == "test" else []
         return cli.main(args + [str(x) for x in extra], invariance_changes=[], log_path=self.log, split=self.split)
 

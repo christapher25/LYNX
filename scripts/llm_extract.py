@@ -237,8 +237,8 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, sp
             "template_sha256": invariance.template_sha(template), "settings_sha256": invariance.settings_sha(backend.adapter_sha256), "symbol_master": str(master_path), "symbol_master_sha256": sha256_file(master_path), "template": template, "limit": limit,
             "code_commit": _commit(), "config_hash": chash, "model": model, "dry_run": bool(args.dry_run),
             "started_at": datetime.now(timezone.utc).isoformat()}, indent=1, sort_keys=True))
-    if only == "test" and not args.resume:                                 # recorded before the first item is read by the model
-        testlock.record_start(testlock.runs_path(ledger_dir), folder, {**values, "input_sha256": sha256_file(input_path), "code_commit": _commit()})
+    if only == "test" and not earlier:       # recorded before the model reads the first item; a resume too, if the first start stopped before this
+        testlock.record_start(testlock.runs_path(ledger_dir), folder.resolve(), {**values, "input_sha256": sha256_file(input_path), "code_commit": _commit()})
     done = _done_ids(folder)
     extractor = Extractor(backend, master, sessions, template_id=template, clock=clock)
     counts = {"event": 0, "non_event": 0, "dropped": 0, "refused": 0, "answer_cut": 0}

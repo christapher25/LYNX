@@ -149,7 +149,7 @@ def synthetic_ledger(gold_path, pred_path=None, status=None, input_sha="syntheti
     path.with_name("test_runs.jsonl").write_text(json.dumps({"run": path.parent.name, "input_sha256": input_sha, "template_sha256": "t",
                                                              "settings_sha256": "s", "model_id": "m", "model_revision": "r"}) + "\n", encoding="utf-8")
     path.with_name("invariance.json").write_text(json.dumps({"model_id": "m", "model_revision": "r", "template_sha256": "t", "settings_sha256": "s",
-                                                             "fixtures": 1, "changes": []}), encoding="utf-8")
+                                                             "fixtures": 7, "statuses": {"non_event": 28}, "changes": []}), encoding="utf-8")
     path.write_text("".join(json.dumps({"id": i, "status": (status or {}).get(i, "event" if i in pred else "non_event")}) + "\n" for i in ids), encoding="utf-8")
     return str(path)
 
@@ -159,6 +159,8 @@ def synthetic_run(gold_path, pred_path=None, out=True, **kw):
     import hashlib
     items = synthetic_items(gold_path)
     ledger = synthetic_ledger(gold_path, pred_path, input_sha=hashlib.sha256(items.read_bytes()).hexdigest(), **kw)
+    if pred_path is not None and Path(pred_path).exists():                  # the run's own table: a test run scores only its bytes
+        Path(ledger).with_name("events.parquet").write_bytes(Path(pred_path).read_bytes())
     args = ["--items", str(items), "--ledger", ledger, "--invariance", str(Path(ledger).with_name("invariance.json"))]
     if out:
         k = 0

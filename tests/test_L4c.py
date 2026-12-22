@@ -12,6 +12,7 @@ from llm import backend as bk
 from llm import evaluate as ev
 from llm import invariance as inv
 from llm import prompt as pm
+from llm import testlock
 from scripts import llm_evaluate as cli
 from scripts import llm_extract as job
 from scripts import llm_invariance as runner
@@ -318,7 +319,6 @@ def checkouts(tmp_path):
 
 
 def test_a_linked_worktree_is_told_from_the_main_checkout_and_no_answer_refuses(checkouts, tmp_path):
-    from llm import testlock
     main, linked = checkouts
     testlock.refuse_linked_worktree(main)
     for root in (linked, tmp_path):                                                    # tmp_path is no repository: git cannot answer
@@ -348,3 +348,51 @@ def test_a_real_test_run_evaluation_and_prompt_run_are_refused_in_a_linked_workt
     d = DevWorld(w.dir / "d")
     refused(dev.main(["run", "--gold", str(d.gold), "--items", str(d.items), "--symbol-master", str(w.master), "--template", "A"], backend=bk.FakeBackend(),
                      sessions=SESSIONS, split=d.split, gate_fn=ok_gate))
+
+
+# -------------------------------------------------------------------------------------------------------------- round 3
+def test_a_run_stopped_before_its_record_is_recorded_on_resume_and_cannot_be_run_again(w, monkeypatch):
+    real_record = testlock.record_start
+
+    def fails(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(testlock, "record_start", fails)
+    with pytest.raises(OSError):
+        w.extract()
+    monkeypatch.setattr(testlock, "record_start", real_record)
+    (folder,) = (w.dir / "runs").iterdir()
+    assert (folder / "run.json").exists() and not (folder / "ledger.jsonl").exists() and not testlock.read_runs(testlock.runs_path(w.dir))
+    seen = []
+
+    class Watch(bk.FakeBackend):
+        def generate(self, prompt):
+            seen.append(len(testlock.read_runs(testlock.runs_path(w.dir))))      # recorded before the model is asked
+            return super().generate(prompt)
+    assert w.extract("--resume", str(folder), only=(), backend=Watch()) == 0 and seen and set(seen) == {1}
+    assert [r["run"] for r in testlock.read_runs(testlock.runs_path(w.dir))] == [folder.name]
+    assert w.extract() != 0 and len(testlock.read_runs(testlock.runs_path(w.dir))) == 1
+
+
+def test_changed_values_under_the_same_ids_are_refused_before_the_opening(w, capsys):
+    assert w.extract() == 0 and w.invariance() == 0
+    table = pd.read_parquet(w.run / "events.parquet")
+    table["magnitude"] = "high" if (table["magnitude"] != "high").any() else "low"
+    other = w.dir / "other.parquet"
+    table.to_parquet(other, index=False)
+    assert w.evaluate("--pred", str(other)) != 0 and "own events.parquet" in capsys.readouterr().err
+    assert not w.log.exists() and not w.out.exists()
+
+
+def test_a_second_opening_is_void_never_pass(w, capsys):
+    assert w.extract() == 0 and w.invariance() == 0 and w.evaluate() == 0
+    w.out = w.dir / "again.json"
+    capsys.readouterr()
+    assert w.evaluate() == 4
+    assert json.loads(w.out.read_text())["pass_bar"]["overall"] == "VOID" and "'overall': 'VOID'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change", [{"fixtures": 1}, {"statuses": {"non_event": 27}}, {"statuses": {"non_event": 27, "refused": 1}}, {"statuses": None}])
+def test_an_invariance_file_without_all_fixtures_answered_is_refused_before_the_opening(w, change):
+    assert w.extract() == 0 and w.invariance() == 0
+    w.inv.write_text(json.dumps({**json.loads(w.inv.read_text()), **change}))
+    assert w.evaluate() == 3 and not w.log.exists() and not w.out.exists()

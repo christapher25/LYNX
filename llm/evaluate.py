@@ -243,14 +243,21 @@ def load_run(ledger_path) -> dict:
 
 
 def load_invariance(path, run: dict | None) -> dict:
-    """The invariance result file: at least one fixture ran, and (when the run is known) with the run's model, revision, template and settings."""
+    """The invariance result file: every fixture ran with every substitute, and (when the run is known) with the run's model, revision, template and
+    settings. A run without an answer is a change, so a file that reports one and lists no change is not what the runner writes: refused."""
+    from llm import invariance                      # imports this module
     try:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
-        out = {k: d[k] for k in ("model_id", "model_revision", "template_sha256", "settings_sha256", "fixtures", "changes")}
-    except (OSError, ValueError, KeyError, TypeError):
+        out = {k: d[k] for k in ("model_id", "model_revision", "template_sha256", "settings_sha256", "fixtures", "statuses", "changes")}
+        runs = sum(out["statuses"].values())
+        unanswered = sum(v for k, v in out["statuses"].items() if k not in ("event", "non_event"))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         raise EvalRefused("the invariance file is missing or unreadable") from None
-    if not isinstance(out["fixtures"], int) or out["fixtures"] < 1 or not isinstance(out["changes"], list):
-        raise EvalRefused("the invariance file records no fixture run")
+    full = len(invariance.FIXTURES)
+    if out["fixtures"] != full or runs != full * (1 + len(invariance.SUBSTITUTES)) or not isinstance(out["changes"], list):
+        raise EvalRefused(f"the invariance file does not hold all {full} fixtures with every substitute")
+    if unanswered and not out["changes"]:
+        raise EvalRefused("the invariance file has runs without an answer and lists no change")
     if run is not None:
         want = {"model_id": run["model"]["id"], "model_revision": run["model"]["revision"], "template_sha256": run["template_sha256"],
                 "settings_sha256": run["settings_sha256"]}
