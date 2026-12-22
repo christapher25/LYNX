@@ -151,6 +151,8 @@ def _bars(traded: dict, sessions: list, symbols: list) -> np.ndarray:
     days = pd.DatetimeIndex(pd.to_datetime(list(traded)))
     if days.tz is not None or not days.equals(days.normalize()):
         raise ValueError("traded: the keys must be plain dates, with no timezone and no clock time")
+    if days.has_duplicates:
+        raise ValueError("traded: two keys are the same day, so one would silently replace the other")
     by_day = dict(zip(days, traded.values()))
     out = np.zeros((len(sessions), len(symbols)), bool)
     for i, d in enumerate(pd.to_datetime(sessions)):

@@ -52,7 +52,6 @@ def test_other_edge_types_need_no_traded_and_an_empty_map_drops_every_neighbour(
     assert run({}).group_spill_hl5.isna().all()
 
 
-@pytest.mark.xfail(strict=True, reason="TESTER: a date key and a Timestamp key of one day collapse; the later entry silently wins")
 def test_two_keys_of_one_day_are_refused():
     with pytest.raises(ValueError):
         run({**bars(DAYS, "ABC"), pd.Timestamp(CAL[5]): {"A"}})

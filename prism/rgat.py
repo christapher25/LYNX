@@ -15,6 +15,18 @@ HEADS = 4
 LAYERS = 2
 DROPOUT = 0.2
 REL_INIT_STD = 0.01
+UNDIRECTED = ("same_sector", "same_promoter_group", "index_comembership")      # stored once (src < dst); they pass messages both ways
+
+
+def mirrored(edges: dict) -> dict:
+    """The edges as messages: each undirected pair in both directions and counted once, however it was stored; a directed type as given. The one place
+    this happens, for training and prediction alike."""
+    out = {}
+    for r, e in edges.items():
+        if r in UNDIRECTED and e.numel() and e.ndim == 2 and e.shape[0] == 2:          # a malformed tensor goes on to the layer's own refusal
+            e = torch.unique(torch.cat([e, e.flip(0)], dim=1), dim=1)
+        out[r] = e
+    return out
 
 
 def segment_softmax(e: torch.Tensor, dst: torch.Tensor, n: int) -> torch.Tensor:
@@ -80,6 +92,7 @@ class RGAT(nn.Module):
         self.layers = nn.ModuleList([RGATLayer(in_dim if i == 0 else hidden, relations, hidden, heads, dropout) for i in range(layers)])
 
     def forward(self, x: torch.Tensor, edges: dict) -> torch.Tensor:
+        edges = mirrored(edges)
         for layer in self.layers:
             x = layer(x, edges)
         return x

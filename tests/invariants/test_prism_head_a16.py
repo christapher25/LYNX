@@ -41,7 +41,7 @@ def _inputs(labels, rels=("same_sector",)):
 
 
 def _kept(labels):
-    return sorted(T.training_rows(labels, 20, TEST_START, CAL)["symbol"])
+    return sorted(T.training_rows(labels, 20, train_start=CAL[0], val_start=TEST_START, sessions=CAL)["symbol"])
 
 
 def test_n11_a_suspended_symbol_whose_label_ends_late_is_purged_though_its_date_is_old_enough():
@@ -53,11 +53,11 @@ def test_n11_the_limit_is_strict_and_an_empty_end_date_is_never_matured():
     lab = _labels([(10, "BEFORE", 20, 39, 1.0), (10, "ON", 20, 40, 1.0), (10, "AFTER", 20, 41, 1.0), (10, "EMPTY", 20, None, 1.0)])
     assert CAL[40] == LIMIT and _kept(lab) == ["BEFORE"]
     with pytest.raises(ValueError, match="fewer than"):
-        T.training_rows(lab, 20, CAL[10], CAL)                                             # never a silently shorter embargo
+        T.training_rows(lab, 20, train_start=CAL[0], val_start=CAL[10], sessions=CAL)                                             # never a silently shorter embargo
 
 
 def _lists(labels, x, edges, rels=("same_sector",)):
-    return T.training_lists(labels, horizon=20, test_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=rels)
+    return T.training_lists(labels, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=rels)
 
 
 def _date_inputs(b_end=90, b_gain=2.0):
