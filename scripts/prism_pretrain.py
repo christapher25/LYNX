@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -27,6 +26,7 @@ from loguru import logger                                 # noqa: E402
 
 import config                                             # noqa: E402
 from prism import corpus, gates, tracking, train, windows  # noqa: E402
+from data.ist_clock import now_ist                        # noqa: E402
 
 VRAM_CAP_GB = 3.2
 
@@ -54,6 +54,11 @@ def _load(limit):
 
 def _is_oom(e: BaseException) -> bool:
     return isinstance(e, torch.cuda.OutOfMemoryError) or "out of memory" in str(e).lower()
+
+
+def run_folder_name() -> str:
+    """IST. `--resume` takes the newest folder by name; an IST name sorts after the older local-time names, so those are not renamed."""
+    return now_ist().strftime("%Y%m%d_%H%M%S")
 
 
 def main(argv=None) -> int:
@@ -90,7 +95,7 @@ def main(argv=None) -> int:
     sessions = trading_sessions((BHAVCOPY_DIR,))
     fold = 2015 if args.smoke else args.fold
     cutoff = windows.fold_cutoff(fold, sessions)
-    run_id = time.strftime("%Y%m%d_%H%M%S")
+    run_id = run_folder_name()
     parent_of_runs = Path(args.out_root or config.PRISM_DIR) / ("smoke" if args.smoke else f"fold{fold}")
     out = parent_of_runs / run_id
     if args.resume:

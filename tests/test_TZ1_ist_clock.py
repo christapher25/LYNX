@@ -111,3 +111,47 @@ def test_corporate_actions_take_the_year_from_the_ist_date(monkeypatch, tmp_path
     pd.DataFrame({"SYMBOL": ["AAA"], "SERIES": ["EQ"]}).to_parquet(tmp_path / "2026-12-31.parquet")
     monkeypatch.setattr(module, "BHAVCOPY_DIR", tmp_path)
     assert module.get_universe_from_bhavcopy()["AAA"] == (2025, 2027)
+
+
+# ---- job state, run ids, run folders ----------------------------------------------------------------------------------------------------------------
+def test_job_state_stamps_carry_the_ist_offset_and_the_run_id_is_ist(monkeypatch):
+    from scripts import run_job as rj
+    at(monkeypatch, MORNING)
+    assert rj.now_iso() == "2026-12-22T11:13:00+05:30"
+    assert rj.new_run_id() == "20261222_111300"
+
+
+def test_the_job_childs_exit_file_is_stamped_in_ist(tmp_path):
+    import json, os, subprocess
+    from scripts import run_job as rj
+    script = tmp_path / "ok.py"
+    script.write_text("pass\n", encoding="utf-8")
+    exit_file = tmp_path / "exit.json"
+    env = dict(os.environ, LYNX_JOB_EXIT_FILE=str(exit_file), LYNX_JOB_RUN_ID="r1")
+    subprocess.run([sys.executable, "-c", rj._BOOT, "script", str(script)], env=env, cwd=str(rj.REPO), check=True, capture_output=True, timeout=120)
+    ended = datetime.fromisoformat(json.loads(exit_file.read_text(encoding="utf-8"))["ended_at"])
+    assert ended.utcoffset() == timedelta(hours=5, minutes=30) and abs(ended - datetime.now(timezone.utc)) < timedelta(minutes=5)
+
+
+def test_an_old_state_file_with_naive_stamps_is_still_read(monkeypatch, tmp_path):
+    import json
+    from scripts import run_job as rj
+    monkeypatch.setattr(rj, "STATE_DIR", tmp_path)
+    old = {"name": "old", "run_id": "20261216_123541", "state": "succeeded", "started_at": "2026-12-16T12:35:41", "ended_at": "2026-12-16T12:46:22"}
+    rj.state_path("old").write_text(json.dumps(old), encoding="utf-8")
+    st = rj.refresh("old")
+    assert st["ended_at"] == old["ended_at"] and "2026-12-16T12:46:22" in rj.one_line(st)
+
+
+def test_the_pretraining_run_folder_name_is_ist(monkeypatch):
+    pytest.importorskip("torch")
+    from scripts import prism_pretrain as pp
+    at(monkeypatch, MORNING)
+    assert pp.run_folder_name() == "20261222_111300"
+
+
+def test_the_fold_config_hash_is_unchanged_so_the_fold_2015_checkpoint_stays_resumable():
+    pytest.importorskip("torch")
+    from prism import train
+    cfg = train.FoldConfig(fold=2015, cutoff=date(2014, 12, 31), first_fold=True)
+    assert cfg.config_hash() == "e221c280906564e4011cb8d58f07f30f06744df1d407f5dc98262dafe12e0347"

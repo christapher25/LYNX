@@ -258,7 +258,7 @@ def _oom_script(tmp_path, monkeypatch):
         def log(self, *a, **k): pass
         def end(self, *a, **k): pass
     monkeypatch.setattr(pp.tracking, "Tracker", T)
-    monkeypatch.setattr(pp.time, "strftime", lambda fmt: "20261216_000000")
+    monkeypatch.setattr(pp, "run_folder_name", lambda: "20261216_000000")
     tried = []
 
     def boom(*a, **k):
@@ -393,7 +393,7 @@ def test_the_script_exits_75_when_the_watchdog_paused_a_real_fold_and_does_not_a
     monkeypatch.setattr(pp, "_load", lambda limit: ([_series(n=1500, start="2011-01-03")], []))
     monkeypatch.setattr(pp.tracking, "require_mlflow", lambda: None)
     monkeypatch.setattr(pp.tracking, "Tracker", lambda *a, **k: _Rec())
-    monkeypatch.setattr(pp.time, "strftime", lambda fmt: "20261216_000000")
+    monkeypatch.setattr(pp, "run_folder_name", lambda: "20261216_000000")
     seen = []
 
     def fake(*a, **k):
