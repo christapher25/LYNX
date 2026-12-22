@@ -117,7 +117,8 @@ def _main(argv) -> int:
     tr.log({"peak_vram_mib": peak}, step=T.MODELS_PER_RUN)
     manifest = T.write_head_manifest(weights_path=out / "head_run0.pt", models=[m.cpu() for m in models], relations=rels, run=0, fold="synthetic", cutoff=cutoff,
                                      parent_manifest=enc_m, input_files=[enc], eligible_count=0, max_window_end=date(2019, 12, 30),
-                                     code_commit=_commit(), config_hash="synthetic")
+                                     code_commit=_commit(), config_hash="synthetic",
+                                     corr_knn_direction="source_to_target" if "corr_knn" in rels else None)      # synthetic edges: any direction
     tr.end({"manifest": str(manifest)})
     print(f"SUMMARY edge_types={','.join(rels)} models={len(models)} seconds_per_fit={sum(secs)/len(secs):.2f} peak_vram_MiB={peak:.0f} out={out}")
     return 0

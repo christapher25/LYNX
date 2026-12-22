@@ -155,7 +155,8 @@ def test_the_head_manifest_chains_to_the_encoder_manifest_and_names_the_edge_typ
     rels = ("same_sector", "corr_knn")
     models = T.train_run(ds, rels, 0, epochs=1)
     hm = T.write_head_manifest(weights_path=tmp_path / "head.pt", models=models, relations=rels, run=0, fold=2022, cutoff=date(2021, 1, 1), parent_manifest=em,
-                                input_files=[enc], eligible_count=1, max_window_end=date(2020, 12, 30), code_commit="c", config_hash="h")
+                                input_files=[enc], eligible_count=1, max_window_end=date(2020, 12, 30), code_commit="c", config_hash="h",
+                                corr_knn_direction="source_to_target")    # a synthetic value, not the answer to D-10
     rec = json.loads(hm.read_text())
     assert rec["edge_types"] == ["corr_knn", "same_sector"] and rec["seeds"] == [0, 1, 2, 3, 4] and rec["kind"] == "prism_head"
     assert rec["parent_manifest_sha256"] == lineage.sha256_file(em)

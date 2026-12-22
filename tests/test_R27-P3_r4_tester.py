@@ -32,7 +32,7 @@ def test_test_period_features_move_no_constant_from_the_label_table_to_the_model
         x = {(d, s): np.array([i, i * 2.0 + k, 5.0], np.float32) for k, d in enumerate((CAL[10], CAL[11])) for i, s in enumerate("ABCD")}
         x.update({(CAL[150], s): np.full(3, test_value, np.float32) for s in "ABCD"})
         edges = {d: {"same_sector": [("A", "B")]} for d in (CAL[10], CAL[11], CAL[150])}
-        ds = T.training_lists(lab, horizon=20, test_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=REL)
+        ds = T.training_lists(lab, horizon=20, train_start=CAL[0], val_start=TEST_START, sessions=CAL, x=x, edges=edges, relations=REL, traded={d: set("ABCD") for d, _ in x})
         ws = T.fit_warm_start(ds, np.zeros(3, bool))
         return len(ds), ws.mean, ws.std
 
@@ -66,11 +66,20 @@ def test_a_missing_value_reaches_only_the_nodes_that_hear_it_and_is_never_a_numb
     d = _scaled_lists(n_dates=1, seed=9)[0]
     d.x[0, 1] = float("nan")
     d.edges = {"same_sector": torch.tensor([[0, 1], [1, 2]])}                       # 0 -> 1 -> 2: two layers carry it two steps
-    out = T.predict([m], d)
+    out = m(d.x, d.edges)                                                          # P3b: predict() refuses a NaN (LEAD)
     assert torch.isnan(out).nonzero().flatten().tolist() == [0, 1, 2]
 
 
-@pytest.mark.xfail(strict=True, reason="TESTER: training_lists does not check x; a NaN in an unlabelled node gives NaN weights with a finite loss")
+def test_predict_refuses_that_same_input():
+    ds = _scaled_lists(n_dates=2)
+    m = T.train_model(ds, REL, 0, warm=T.fit_warm_start(ds, FLAGS), epochs=1)
+    d = _scaled_lists(n_dates=1, seed=9)[0]
+    d.x[0, 1] = float("nan")
+    d.edges = {"same_sector": torch.tensor([[0, 1], [1, 2]])}
+    with pytest.raises(ValueError, match="non-finite x"):
+        T.predict([m], d)
+
+
 def test_a_missing_value_in_an_unlabelled_node_never_ends_in_nan_weights():
     d = _scaled_lists(n_dates=1)[0]
     mask = torch.ones(d.x.shape[0], dtype=torch.bool)
