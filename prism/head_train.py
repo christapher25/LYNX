@@ -38,8 +38,8 @@ class WarmStart:
 def fit_warm_start(train_dates: list, flags: np.ndarray) -> WarmStart:
     """Standardisation constants and ridge of the gain on the standardised x, from the TRAINING fold's dates only. `flags` marks the missing-flag
     columns (head_features.flag_mask): they keep mean 0 and std 1. A column that is constant in the training fold is centred and left unscaled."""
-    X = np.vstack([d.x.cpu().numpy() for d in train_dates]).astype(np.float64)
-    y = np.concatenate([d.gain.cpu().numpy() for d in train_dates]).astype(np.float64)
+    X = np.vstack([d.labelled(d.x).cpu().numpy() for d in train_dates]).astype(np.float64)          # masked candidates are not in the ridge fit
+    y = np.concatenate([d.labelled(d.gain).cpu().numpy() for d in train_dates]).astype(np.float64)
     flags = np.asarray(flags, bool)
     if flags.shape != (X.shape[1],):
         raise ValueError(f"the flag mask has shape {flags.shape}, x has {X.shape[1]} columns")
@@ -75,10 +75,15 @@ RUNS, MODELS_PER_RUN = 5, 5
 
 @dataclass
 class DateList:
-    """One date's candidate list: features (n, d), gain (n,) (None at prediction time), edges {type: (2, E)}."""
+    """One date's candidate list: features (n, d), gain (n,) (None at prediction time), edges {type: (2, E)}. `mask` (n,) is True for the labelled
+    candidates, the only ones the loss reads; the others stay graph nodes and their gain is NaN. None means every candidate is labelled."""
     x: "torch.Tensor"
     gain: "torch.Tensor | None"
     edges: dict
+    mask: "torch.Tensor | None" = None
+
+    def labelled(self, t: "torch.Tensor") -> "torch.Tensor":
+        return t if self.mask is None else t[self.mask]
 
 
 def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None = None, epochs: int = EPOCHS) -> HeadModel:
@@ -99,7 +104,7 @@ def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None
             if d.gain is None:
                 raise ValueError("a training date has no gain")
             opt.zero_grad(set_to_none=True)
-            loss = listnet_loss(model(d.x, d.edges), d.gain)
+            loss = listnet_loss(d.labelled(model(d.x, d.edges)), d.labelled(d.gain))      # every node is scored, the labelled ones are ranked
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), CLIP)
             opt.step()
@@ -132,20 +137,40 @@ def write_head_manifest(*, weights_path, models: list, relations: tuple, run: in
     return out
 
 
-def matured_dates(dates, horizon: int, sessions, test_start, embargo: int = lineage.EMBARGO_SESSIONS) -> list:
-    """N14: the dates a head may train on for a fold whose test starts at `test_start`: those whose h-session label has matured STRICTLY before the
-    session `embargo` sessions before the test start. `dates` are session dates; a date whose label would mature beyond the calendar is not matured."""
-    from bisect import bisect_left
-    sessions = list(sessions)
-    i = bisect_left(sessions, test_start)
-    if i < embargo:
-        raise ValueError("calendar too short to place the embargo")
-    limit = sessions[i - embargo]
+def training_rows(labels, horizon: int, test_start, sessions, embargo: int = lineage.EMBARGO_SESSIONS):
+    """N11 / N14: the label rows of one horizon that a head may train on for a fold whose test starts at `test_start`: those whose label_end_date is
+    strictly before the session `embargo` sessions before the test start. The rule is vanta.walkforward.purge_training_rows, on the label's REAL end
+    date (a suspension or a delisting can push it far past t+h); an empty end date is dropped. labels: decision_date, symbol, horizon, label_end_date."""
+    from vanta.walkforward import purge_training_rows          # here, not at the top: that module loads the regime code, which the head never uses
+
+    return purge_training_rows(labels[labels["horizon"] == horizon], test_start, embargo, sessions)
+
+
+def training_lists(labels, *, horizon: int, test_start, sessions, x: dict, edges: dict, relations: tuple,
+                   embargo: int = lineage.EMBARGO_SESSIONS) -> list:
+    """The head's training input, one DateList per decision date. labels has one row per candidate of each date and carries `gain`; x is
+    {(decision_date, symbol): features}, edges is {decision_date: {type: [(src symbol, dst symbol), ...]}}. Every candidate with features (a complete
+    window) is a node with its edges, as at scoring time (A1.2): a label known only later may not change the graph at T. Only the PURGED rows with a
+    finite gain are labelled (mask); the others carry a NaN gain. A date with no labelled candidate disappears."""
+    purged = training_rows(labels, horizon, test_start, sessions, embargo)
+    matured = set(zip(purged["decision_date"], purged["symbol"]))
     out = []
-    for d in dates:
-        j = bisect_left(sessions, d)
-        if j >= len(sessions) or sessions[j] != d:
-            raise ValueError(f"{d} is not a session")
-        if j + horizon < len(sessions) and sessions[j + horizon] < limit:
-            out.append(d)
+    for day, g in labels[labels["horizon"] == horizon].groupby("decision_date", sort=True):
+        g = g[[(day, s) in x for s in g["symbol"]]].sort_values("symbol", kind="stable")
+        symbols = list(g["symbol"])
+        pos = {s: i for i, s in enumerate(symbols)}
+        if len(pos) != len(symbols):
+            raise ValueError(f"duplicate rows for one symbol on {day}")
+        gain = g["gain"].to_numpy(np.float32)
+        mask = np.array([(day, s) in matured for s in symbols], bool) & np.isfinite(gain)
+        if not mask.any():
+            continue
+        if set(edges[day]) != set(relations):
+            raise ValueError(f"edge types on {day} are {sorted(edges[day])}, the model's are {sorted(relations)}: a type is never added or faked")
+        index = {}
+        for r in relations:
+            pairs = [(pos[a], pos[b]) for a, b in edges[day][r] if a in pos and b in pos]
+            index[r] = torch.tensor(pairs, dtype=torch.long).reshape(-1, 2).T
+        out.append(DateList(torch.from_numpy(np.stack([x[(day, s)] for s in symbols])), torch.from_numpy(np.where(mask, gain, np.float32("nan"))),
+                            index, torch.from_numpy(mask)))
     return out

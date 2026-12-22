@@ -83,7 +83,7 @@ def main(argv=None) -> int:
     dev = torch.device(args.device)
     if dev.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
-        dates = [T.DateList(d.x.to(dev), d.gain.to(dev), {k: v.to(dev) for k, v in d.edges.items()}) for d in dates]
+        dates = [T.DateList(d.x.to(dev), d.gain.to(dev), {k: v.to(dev) for k, v in d.edges.items()}, None if d.mask is None else d.mask.to(dev)) for d in dates]
     tr = tracking.Tracker(args.mlflow_uri or config.PRISM_MLFLOW_URI, "prism-head", f"smoke-{run_id}",
                           {"edge_types": ",".join(rels), "dates": args.dates, "stocks": args.stocks, "epochs": args.epochs, "device": args.device, "commit": _commit()})
     secs = []
