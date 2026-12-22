@@ -138,3 +138,18 @@ def test_a_notice_cannot_supersede_one_announced_after_it():
     out, conflicts, _ = S.resolve(ch)
     assert out["conflict"].all() and (out["superseded_by"] == "").all()
     assert len(conflicts) == 1 and conflicts[0]["kind"].startswith("supersession out of order")
+
+
+def test_an_earlier_removal_of_the_same_member_is_not_withheld_by_a_later_conflict():
+    ch = _chg([("N/0", "", "remove", "I0", "2020-02-03", "2020-01-20"), ("N/1", "", "add", "I0", "2020-03-02", "2020-02-20"), ("N/2", "", "add", "I0", "2020-03-23", "2020-03-10")])
+    out, _, _ = S.resolve(ch)
+    assert list(out["conflict"]) == [False, True, True]                              # the removal took effect before the conflict: it is applied
+    m = R.membership_by_session("Nifty 50", BASE_ROWS, out, SESS)
+    assert "I0" not in m[date(2020, 2, 3)]
+
+
+def test_a_removal_effective_the_same_day_as_the_conflict_is_withheld():
+    ch = _chg([("N/1", "", "add", "I9", "2020-03-02", "2020-02-20"), ("N/2", "", "add", "I9", "2020-03-02", "2020-02-21"), ("N/3", "", "remove", "I9", "2020-03-02", "2020-02-25")])
+    out, _, _ = S.resolve(ch)
+    assert out["conflict"].all()
+    assert V.verify(BASE_ROWS, out, SESS, counts={"Nifty 50": 4}) != []               # listed, not "remove of a non-member"
