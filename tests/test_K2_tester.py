@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import pytest
+from loguru import logger
 
 from kg import edges as E
 
@@ -173,7 +174,9 @@ def test_a_big_sector_expands_in_reasonable_time_and_each_pair_is_stored_once_so
 # ---- promoter reader ---------------------------------------------------------------------------------------------------------------------
 def _csv(tmp_path, rows):
     p = tmp_path / "pg.csv"
-    pd.DataFrame(rows, columns=["group", "symbol", "valid_from", "valid_to", "verified", "verified_on", "source"]).to_csv(p, index=False)
+    df = pd.DataFrame(rows, columns=["group", "symbol", "valid_from", "valid_to", "verified", "verified_on", "source"])
+    df = df.assign(isin=["INE000" + s[0] + "01001" for s in df["symbol"]], filled_by="filler", verified_by="checker", source_url="u", evidence_quote="q")     # K1's reader needs these
+    df.to_csv(p, index=False)
     return p
 
 
@@ -189,8 +192,13 @@ def test_promoter_group_of_three_gives_three_edges_from_the_latest_start_and_a_b
     assert len(ed) == 3 and set(zip(ed.src, ed.dst)) == {("A", "B"), ("A", "C"), ("B", "C")}
     assert pd.Timestamp(ed[(ed.src == "A") & (ed.dst == "B")].valid_from.iloc[0]).date() == date(2025, 4, 1)      # not backdated before B was verified
     bad = _csv(tmp_path, [("G", "A", "", "", "true", "not-a-date", "d"), ("G", "B", "", "", "true", "2025-04-01", "d")])
-    with pytest.raises(Exception):
-        E.load_promoter_edges(bad)
+    said = []
+    sink = logger.add(said.append, format="{message}")
+    try:
+        assert len(E.load_promoter_edges(bad)) == 0                                  # no edge comes from the bad row
+    finally:
+        logger.remove(sink)
+    assert [m.strip() for m in said] == ["promoter row 2 (G/A) skipped: verified without a valid verified_on date"]      # never silently
 
 
 def test_promoter_interval_that_ends_before_the_other_member_joins_gives_no_edge(tmp_path):
@@ -286,9 +294,111 @@ def test_a_plain_version_is_accepted(tmp_path, version):
     assert E.write_edges(E._empty(), "corr_knn", tmp_path / "kg", version).exists()
 
 
-@DEFECT("TESTER F2: only `version` was validated; `edge_type` is joined into the same path unchecked, so edge_type='../../x' writes outside the edges folder. "
-        "The script passes literals, so there is no exposure today. Fix: apply the same plain-name check to edge_type")
 def test_an_edge_type_that_would_leave_the_edges_folder_is_refused(tmp_path):
     with pytest.raises(ValueError):
         E.write_edges(E._empty(), "../../escape", tmp_path / "kg" / "a", "v1")
     assert not (tmp_path / "kg" / "escape__v1.parquet").exists() and not list(tmp_path.rglob("escape__v1.parquet"))
+
+
+# ---- K2b: same-known-sector exclusion in corr_knn -------------------------------------------------------------------------------------------
+def _sp(rows):
+    return pd.DataFrame([(c, s, pd.Timestamp(a), pd.NaT if b is None else pd.Timestamp(b)) for c, s, a, b in rows], columns=["company", "sector", "start", "end"])
+
+
+def _edges_k(spans=None, n=14, k=4, excluded=None):
+    r = _returns(n)
+    return E.corr_knn_edges(r, SESS, _uni(r), k=k, spans=spans, excluded=excluded, built_at="x")
+
+
+def test_k2b_no_edge_joins_two_companies_of_one_known_sector_and_every_other_edge_survives_when_k_is_large():
+    spans = _sp([(f"S{i:02d}", "A" if i < 7 else "B", "2000-01-01", None) for i in range(14)])
+    ed = _edges_k(spans, k=13)
+    sec = {f"S{i:02d}": "A" if i < 7 else "B" for i in range(14)}
+    assert len(ed) and all(sec[s] != sec[d] for s, d in zip(ed.src, ed.dst))
+    base = _edges_k(None, k=13)
+    cross = base[[sec[s] != sec[d] for s, d in zip(base.src, base.dst)]]
+    pd.testing.assert_frame_equal(ed.sort_values(["valid_from", "src", "dst"]).reset_index(drop=True), cross.sort_values(["valid_from", "src", "dst"]).reset_index(drop=True))
+
+
+def test_k2b_weights_of_the_surviving_edges_are_unchanged():
+    spans = _sp([("S00", "A", "2000-01-01", None), ("S01", "A", "2000-01-01", None)])
+    a, b = _edges_k(None), _edges_k(spans)
+    m = a.merge(b, on=["src", "dst", "valid_from"], suffixes=("_a", "_b"))
+    assert len(m) and (m.weight_a == m.weight_b).all()
+
+
+def test_k2b_the_exclusion_is_symmetric_in_the_directed_edges():
+    spans = _sp([("S03", "A", "2000-01-01", None), ("S05", "A", "2000-01-01", None)])
+    ed = _edges_k(spans, k=13)
+    pairs = set(zip(ed.src, ed.dst))
+    assert ("S03", "S05") not in pairs and ("S05", "S03") not in pairs
+
+
+def test_k2b_a_sector_change_mid_history_excludes_only_while_the_spans_overlap():
+    t = pd.Timestamp("2023-06-01")
+    spans = _sp([("S00", "A", "2000-01-01", None), ("S01", "A", "2000-01-01", "2023-06-01"), ("S01", "B", "2023-06-01", None)])
+    ed = _edges_k(spans, k=13)
+    pre = ed[(ed.src == "S00") & (ed.dst == "S01") & (ed.valid_from < t)]
+    post = ed[(ed.src == "S00") & (ed.dst == "S01") & (ed.valid_from >= t)]
+    assert pre.empty and not post.empty
+
+
+def test_k2b_empty_spans_and_spans_for_other_companies_change_nothing():
+    base = _edges_k(None)
+    pd.testing.assert_frame_equal(_edges_k(_sp([])), base)
+    pd.testing.assert_frame_equal(_edges_k(_sp([("ZZZ", "A", "2000-01-01", None), ("YYY", "A", "2000-01-01", None)])), base)
+
+
+def test_k2b_the_same_spans_twice_give_identical_edges_and_counts():
+    spans = _sp([(f"S{i:02d}", "A", "2000-01-01", None) for i in range(5)])
+    e1, e2 = {}, {}
+    pd.testing.assert_frame_equal(_edges_k(spans, excluded=e1), _edges_k(spans, excluded=e2))
+    assert e1 == e2 and e1
+
+
+def test_k2b_a_company_that_is_everyones_sector_leaves_no_edges_and_does_not_crash():
+    spans = _sp([(f"S{i:02d}", "A", "2000-01-01", None) for i in range(14)])
+    ex = {}
+    ed = _edges_k(spans, excluded=ex)
+    assert ed.empty and ex and all(v == 14 * 13 for v in ex.values())
+
+
+def test_k2b_the_excluded_count_is_zero_without_spans_and_the_dict_stays_untouched_when_not_given():
+    ex = {}
+    _edges_k(None, excluded=ex)
+    assert ex and all(v == 0 for v in ex.values())
+    _edges_k(_sp([("S00", "A", "2000-01-01", None)]))                           # excluded=None must not raise
+
+
+def test_k2b_a_tz_aware_span_start_does_not_crash_or_is_refused_clearly():
+    sp = _sp([("S00", "A", "2000-01-01", None), ("S01", "A", "2000-01-01", None)])
+    sp["start"] = pd.to_datetime(sp["start"]).dt.tz_localize("Asia/Kolkata")
+    try:
+        _edges_k(sp)
+    except (TypeError, ValueError):
+        pass                                                                   # a clear refusal is fine; silent wrong output is not
+
+
+# ---- K2-edge-type follow-up ----------------------------------------------------------------------------------------------------------------
+BAD_NAMES = ["", ".", "..", "a/b", "a\\b", "../x", "..\\x", "a..b", "a b", "a\tb", "a\nb", "v1\n", "C:x", "/abs", "é", "ａｂ", "-x", "x;rm", "x|y", None, 5, b"x", ["a"]]
+
+
+@pytest.mark.parametrize("bad", BAD_NAMES, ids=lambda b: repr(b)[:12])
+def test_a_bad_edge_type_or_version_of_any_shape_is_refused_and_creates_nothing(tmp_path, bad):
+    for et, ver in ((bad, "v1"), ("corr_knn", bad)):
+        with pytest.raises(ValueError):
+            E.write_edges(E._empty(), et, tmp_path / "kg", ver)
+    assert not (tmp_path / "kg").exists()
+
+
+@pytest.mark.parametrize("et", ["same_sector", "corr_knn", "same_promoter_group", "x.y", "A-1"])
+def test_every_edge_type_the_code_uses_is_accepted_and_lands_in_the_edges_folder(tmp_path, et):
+    p = E.write_edges(E._empty(), et, tmp_path / "kg", "v1")
+    assert p.parent == tmp_path / "kg" / "edges" and p.name == f"{et}__v1.parquet"
+
+
+def test_an_existing_version_is_still_never_overwritten_after_the_validation_change(tmp_path):
+    E.write_edges(E._empty(), "corr_knn", tmp_path, "v1")
+    with pytest.raises(FileExistsError):
+        E.write_edges(E._empty(), "corr_knn", tmp_path, "v1")
+    E.write_edges(E._empty(), "same_sector", tmp_path, "v1")                       # another type with the same version is a different file

@@ -63,6 +63,7 @@ import pyarrow.parquet as pq
 from loguru import logger
 from tqdm import tqdm
 
+from data import incremental as inc
 from config import FNO_BAN_DIR, FNO_BHAVCOPY_DIR, FNO_FEATURES_CHECKPOINT, FNO_FEATURES_DIR
 from data.ingest_common import write_parquet_atomic
 from features.blocks.common import prune_orphaned_symbol_files
@@ -75,6 +76,8 @@ CALL_TYPES = ("CE", "CA")             # CA/PA: American-style codes used for sto
 PUT_TYPES = ("PE", "PA")
 MIN_OBS_20D = 15                      # observed days required inside a trailing-20 window (same as delivery)
 WARMUP_DAYS = 60                      # calendar days of history loaded before a range start (>> 20 rows)
+LOOKBACK_ROWS = 19                    # rows before D that any feature reads: the trailing-20 windows (shift(5) and shift(1) are inside them)
+SUMMARY_CACHE = Path("_cache") / "summaries.parquet"      # R26c: every symbol-day summary, so the daily path never re-reads the contract archive
 
 FEATURE_COLUMNS = [
     "fut_oi", "fut_oi_chg_1d", "fut_oi_chg_5d", "fut_oi_ratio_20d", "fut_roll_next_share", "fut_days_to_expiry",
@@ -292,6 +295,110 @@ def _save_checkpoint(completed: set[str]) -> None:
     }))
 
 
+def _input_record(day) -> dict:
+    return {"bhav": inc.input_hashes(FNO_BHAVCOPY_DIR, day), "ban": inc.input_hashes(FNO_BAN_DIR, day)}
+
+
+def _write_state(target: Path, summaries: pd.DataFrame, fno_days: set, record: dict, day) -> None:
+    """The cache and the record of what it was built from, then the watermark last."""
+    (target / SUMMARY_CACHE).parent.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(summaries, target / SUMMARY_CACHE)
+    inc.write_inputs(target, {**record, "fno_days": sorted(d.date().isoformat() for d in fno_days)})
+    inc.write_watermark(target, day)
+
+
+def _read_state(target: Path, day: pd.Timestamp, record: dict):
+    """(summaries before D, F&O days before D, None) from the cache, or (None, None, why it cannot be trusted)."""
+    recorded = inc.read_inputs(target)
+    if recorded is None:
+        return None, None, "no record of the cache and its input files"
+    iso = day.date().isoformat()
+    for kind in ("bhav", "ban"):
+        old = {k: v for k, v in recorded.get(kind, {}).items() if k < iso}
+        new = {k: v for k, v in record[kind].items() if k < iso}
+        if old != new:
+            dates = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+            return None, None, f"a {kind} input file for a past date was added, removed or changed ({dates[0]})"
+    try:
+        cached = pd.read_parquet(target / SUMMARY_CACHE)
+    except (OSError, ValueError):
+        return None, None, "the summary cache is missing or unreadable"
+    days = {pd.Timestamp(d) for d in recorded.get("fno_days", []) if d < iso}
+    return cached[cached["date"] < day], days, None
+
+
+def run_fno_incremental(day, changed=frozenset(), list_orphans_only: bool = True) -> dict:
+    """R26c daily path. Summaries of earlier days come from the cache; only D's contract file is read. D's row is computed from the symbol's last
+    LOOKBACK_ROWS + 1 panel rows. FULL history (from the same summaries) for a changed symbol or a missing or inconsistent feature file. When the
+    watermark is not the previous session, a past input file changed, the cache is unusable or D's file holds another date's rows, the whole archive is
+    read again and EVERY symbol is rebuilt."""
+    day = pd.Timestamp(day).normalize()
+    target = FNO_FEATURES_DIR
+    symbols = list_universe_symbols()
+    prune_orphaned_symbol_files(target, symbols, list_only=list_orphans_only)
+    out = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+    panels = {s: load_price_panel(s) for s in symbols}
+    earlier = sorted({d for p in panels.values() for d in p["date"] if d < day})
+    prev = earlier[-1].date() if earlier else None
+    record = _input_record(day)
+    ok, why = inc.check_watermark(target, day, prev)
+    cached = days = None
+    if ok:
+        cached, days, why = _read_state(target, day, record)
+        ok = why is None
+    if ok:
+        today, today_days = load_fno_summaries(day, day)
+        if today_days - {day}:
+            ok, why = False, f"the file for the day holds rows of another date ({min(today_days - {day}).date()})"
+        else:
+            summaries = pd.concat([cached, today], ignore_index=True) if len(today) else cached
+            fno_days = days | today_days
+    if not ok:
+        inc.log_fallback("fno", None, why)
+        summaries, fno_days = load_fno_summaries(None, day)
+    bans, ban_available = load_ban_lists(None, day)          # small files: read all, dated by their rows as in the full run
+    by_symbol = {s: g for s, g in summaries.groupby("symbol", sort=False)}
+    banned_dates = {s: set(g["date"]) for s, g in bans.groupby("symbol", sort=False)}
+
+    target.mkdir(parents=True, exist_ok=True)
+    for symbol in symbols:
+        panel = panels[symbol]
+        path = target / f"{symbol}.parquet"
+        reason = None
+        if not ok:
+            reason = why
+        elif symbol in changed:
+            reason = "its corporate actions changed"
+        elif not path.exists():
+            reason = "no feature file yet"
+        else:
+            existing = pd.read_parquet(path)
+            have_d = bool(len(existing)) and existing["date"].iloc[-1] == day
+            base = existing.iloc[:-1] if have_d else existing
+            before = panel.loc[panel["date"] < day, "date"]
+            if list(existing.columns) != OUTPUT_COLUMNS:
+                reason = "the feature file's columns differ"
+            elif len(base) != len(before) or not (base["date"].to_numpy() == before.to_numpy()).all():
+                reason = "the feature file's dates differ from the price panel before D"
+        if reason is None and (not len(panel) or panel["date"].iloc[-1] != day):
+            out["untouched"] += 1                                     # no D row in the price panel: a full rebuild has none either
+            continue
+        args = (by_symbol.get(symbol), fno_days, banned_dates.get(symbol, set()), ban_available)
+        if reason is not None:
+            if ok:
+                inc.log_fallback("fno", symbol, reason)
+            out["reasons"][symbol] = reason
+            write_parquet_atomic(build_symbol_features(symbol, panel, *args), path)
+            out["full"] += 1
+        else:
+            tail = panel.iloc[-(LOOKBACK_ROWS + 1):].reset_index(drop=True)
+            new = build_symbol_features(symbol, tail, *args).iloc[[-1]]
+            write_parquet_atomic(pd.concat([base, new], ignore_index=True).astype(existing.dtypes.to_dict()), path)
+            out["appended"] += 1
+    _write_state(target, summaries, fno_days, record, day)
+    return out
+
+
 def run_fno_pipeline(resume: bool = True, start=None, end=None, symbols: list[str] | None = None,
                      output_dir: Path | None = None, list_orphans_only: bool = False) -> dict:
     """
@@ -320,6 +427,7 @@ def run_fno_pipeline(resume: bool = True, start=None, end=None, symbols: list[st
                 f"{len(fno_days):,} F&O days, {len(ban_available):,} ban lists, {len(summaries):,} symbol-day summaries")
 
     rows = rows_with_fno = rows_with_ban = 0
+    market_last = None
     target.mkdir(parents=True, exist_ok=True)
     for symbol in tqdm(remaining, desc="fno features"):
         panel = load_price_panel(symbol)
@@ -332,6 +440,8 @@ def run_fno_pipeline(resume: bool = True, start=None, end=None, symbols: list[st
         if start is not None:
             features = features[features["date"] >= pd.Timestamp(start)].reset_index(drop=True)
         write_parquet_atomic(features, target / f"{symbol}.parquet")
+        if len(features):
+            market_last = features["date"].max() if market_last is None else max(market_last, features["date"].max())
         rows += len(features)
         rows_with_fno += int((~features["is_missing_fno"]).sum())
         rows_with_ban += int((~features["is_missing_ban"]).sum())
@@ -339,6 +449,9 @@ def run_fno_pipeline(resume: bool = True, start=None, end=None, symbols: list[st
             completed.add(symbol)
             _save_checkpoint(completed)
 
+    # R26c: only a run that wrote every symbol proves what the whole output was built from
+    if not scoped and market_last is not None and len(remaining) == len(chosen):
+        _write_state(target, summaries[summaries["date"] <= market_last], {d for d in fno_days if d <= market_last}, _input_record(market_last), market_last)
     summary = {"symbols_written": len(remaining), "rows": rows, "rows_with_fno": rows_with_fno, "rows_with_ban_list": rows_with_ban}
     logger.success(f"F&O pipeline complete: {summary}")
     return summary
@@ -352,7 +465,15 @@ if __name__ == "__main__":
     parser.add_argument("--symbols", nargs="*", help="scoped run: only these symbols")
     parser.add_argument("--output-dir", type=Path, help="scoped run: write here instead of FNO_FEATURES_DIR")
     parser.add_argument("--list-orphans-only", action="store_true", help="orphans are listed, not deleted; normal processing continues")
+    parser.add_argument("--incremental", action="store_true", help="R26c daily path: append --day; full path for --changed-file symbols and any failed precondition")
+    parser.add_argument("--day")
+    parser.add_argument("--changed-file")
     args = parser.parse_args()
+    if args.incremental:
+        if not args.day or not args.changed_file:
+            parser.error("--incremental needs --day and --changed-file")
+        logger.info(f"fno incremental {args.day}: " + str(run_fno_incremental(args.day, inc.read_changed_file(Path(args.changed_file), args.day))))
+        raise SystemExit(0)
     if (args.start or args.end or args.symbols) and args.output_dir is None:
         parser.error("a scoped run (--start/--end/--symbols) must name --output-dir; it never overwrites the real block")
     run_fno_pipeline(resume=not args.no_resume, start=args.start, end=args.end, symbols=args.symbols, output_dir=args.output_dir,

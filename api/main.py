@@ -17,6 +17,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
@@ -29,7 +30,7 @@ from api.auth_types import AuthRefused, Principal, TokenPair
 from api.disclaimer import DISCLAIMER
 from api.guards import Guards
 from api.privacy import scrubber
-from api.snapshot import Gate, Snapshot, load_snapshot
+from api.snapshot import Gate, Snapshot, load_snapshot, load_trusted_keys
 
 STALE_AFTER_DAYS = 10
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -140,6 +141,11 @@ class RegisterBody(BaseModel):
     device_label: str = Field(min_length=1, max_length=200)
 
 
+class EnrolBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=1, max_length=128)
+
+
 class RefreshBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     refresh_token: str = Field(min_length=1, max_length=512)
@@ -150,7 +156,8 @@ class _Unavailable(Exception):
         self.detail = detail
 
 
-def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG, auth_service=_FROM_CONFIG) -> FastAPI:
+def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allowed_origins=_FROM_CONFIG, limiter=_FROM_CONFIG, auth_service=_FROM_CONFIG,
+               trusted_keys_path=_FROM_CONFIG, allow_test_keys=None) -> FastAPI:
     """R23-2a: the log scrubber is installed here (idempotent), so every loguru sink of the API process receives scrubbed text, exception text included.
     Paths default to config (read per request, so a replaced snapshot file is picked up). Tests inject tmp files. Passing None means
     "not configured". R23-2c: `auth_service` (api.privacy.auth_service.AuthService; default: built on first use only when WEBAUTHN_RP_ID, WEBAUTHN_ORIGIN and WEBAUTHN_RP_NAME are configured, else None; a failed build is retried after 5 s) enables the passkey routes under /v1/auth/ and /v1/me; without it they answer
@@ -174,6 +181,11 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     def snap_path():
         return config.SIGNAL_SNAPSHOT_PATH if snapshot_path is _FROM_CONFIG else snapshot_path
+
+    def load_snap():
+        """P-EXPORT: verify the signature against the trusted keys (re-read per request, so a rotation is picked up), then validate. None -> 503."""
+        keys_path = config.SNAPSHOT_TRUSTED_KEYS_PATH if trusted_keys_path is _FROM_CONFIG else trusted_keys_path
+        return load_snapshot(snap_path(), load_trusted_keys(keys_path), allow_test_keys)
 
     def tok_path():
         return config.API_TOKEN_HASHES_PATH if token_hashes_path is _FROM_CONFIG else token_hashes_path
@@ -217,6 +229,11 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     async def _unavailable(request: Request, exc: _Unavailable):
         return JSONResponse(status_code=503, content={"detail": exc.detail})
 
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(request: Request, exc: RequestValidationError):
+        """Nothing of the request is echoed back: it may hold a secret, and a lone surrogate in it cannot be encoded."""
+        return JSONResponse(status_code=422, content={"detail": "invalid request"})
+
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception):
         """DATA-8: a generic 500 body, with no stack trace and no personal value. The detail goes to the log through the scrubber (installed by create_app)."""
@@ -239,7 +256,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
                 raise _Deny(401)
             if not tier_allows(got, tier):
                 raise _Deny(403)
-            snap = load_snapshot(snap_path())
+            snap = load_snap()
             if snap is None:
                 raise _Unavailable("no valid snapshot")
             return snap
@@ -257,7 +274,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "snapshot": "present" if load_snapshot(snap_path()) is not None else "absent"}
+        return {"status": "ok", "snapshot": "present" if load_snap() is not None else "absent"}
 
     @app.get("/v1/lite/summary", response_model=Summary)
     def lite_summary(s: Snapshot = Depends(require("lite"))):
@@ -337,6 +354,21 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         p = principal_of(request)
         try:
             return {"credential_id": need_auth().finish_registration(p.user_id, body.credential, body.device_label)}
+        except AuthRefused as exc:
+            refused(exc)
+
+    # ---- P-ENROL: the first passkey, without a session. Under /v1/auth/, so sign-in class for the limiter.
+    @app.post("/v1/auth/enrol/begin")
+    def enrol_begin(body: EnrolBody):
+        try:
+            return JSONResponse(content=json.loads(need_auth().begin_enrolment(body.code)))
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.post("/v1/auth/enrol/finish")
+    def enrol_finish(body: RegisterBody):
+        try:
+            return pair_out(need_auth().finish_enrolment(body.credential, body.device_label))
         except AuthRefused as exc:
             refused(exc)
 

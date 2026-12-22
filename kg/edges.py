@@ -16,10 +16,12 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 from data.publication import usable_from_series
 
-EDGE_COLUMNS = ["src", "dst", "edge_type", "valid_from", "valid_to", "weight", "source", "built_at", "code_commit"]
+_BUILT_COLUMNS = ["src", "dst", "edge_type", "valid_from", "valid_to", "weight", "source", "built_at", "code_commit"]
+EDGE_COLUMNS = _BUILT_COLUMNS + ["src_isin", "dst_isin"]        # one schema for every type; a builder leaves the ISINs blank, attach_isins fills them
 CORR_WINDOW = 120
 CORR_MIN_VALID = 100
 CORR_K = 8
@@ -29,17 +31,57 @@ def _empty() -> pd.DataFrame:
     return pd.DataFrame({c: pd.Series(dtype="object") for c in EDGE_COLUMNS})
 
 
+def _frame(parts: list) -> pd.DataFrame:
+    return pd.DataFrame(parts, columns=_BUILT_COLUMNS).assign(src_isin=None, dst_isin=None)
+
+
 def _d(x):
     return pd.Timestamp(x).normalize()
 
 
 # ---- as_of ------------------------------------------------------------------------------------------------
-def as_of(edges: pd.DataFrame, day) -> pd.DataFrame:
-    """Exactly the edges with valid_from <= day < valid_to (an open valid_to never ends)."""
+def as_of(edges: pd.DataFrame, day, traded: set | None = None) -> pd.DataFrame:
+    """Exactly the edges with valid_from <= day < valid_to (an open valid_to never ends).
+
+    The delisted and suspended cap: `traded` is the set of symbols with a price bar ON `day` (traded_on), and an edge with either endpoint outside it is
+    dropped. Nothing after `day` is read. K1's entity table must NOT be used for this: its spans end at a symbol's last session, so it already knows
+    whether a suspended share traded again. WITHOUT `traded` NOTHING IS CAPPED, and the caller must cap."""
     t = _d(day)
     vf = pd.to_datetime(edges["valid_from"])
     vt = pd.to_datetime(edges["valid_to"])
-    return edges[(vf <= t) & (vt.isna() | (t < vt))]
+    live = edges[(vf <= t) & (vt.isna() | (t < vt))]
+    if traded is None:
+        return live
+    return live[live["src"].isin(traded) & live["dst"].isin(traded)]
+
+
+def traded_on(close: pd.DataFrame, day) -> set:
+    """The symbols with a price bar on `day`, from a close frame of sessions x symbols. Only that day's row is read; a day with no row trades nothing.
+    An index with a timezone or a clock time is refused: it would match no day, so every edge would be dropped without a word."""
+    index = pd.DatetimeIndex(pd.to_datetime(close.index))
+    if index.tz is not None or not index.equals(index.normalize()):
+        raise ValueError("traded_on: the close index must be plain dates, with no timezone and no clock time")
+    row = close[index == _d(day)]
+    return set(row.columns[row.notna().any(axis=0)])
+
+
+def attach_isins(edges: pd.DataFrame, entities: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """(edges with src_isin and dst_isin from entity_at(symbol, valid_from), number of cells left blank). A symbol with no span on that date stays
+    blank and is counted: never the nearest span, never a guess."""
+    from kg.entities import entity_at                             # imported here: kg.entities imports this module
+    by_symbol = {s: g for s, g in entities.groupby("symbol")}
+    seen: dict = {}
+
+    def isin(symbol, day):
+        if (symbol, day) not in seen:
+            found = entity_at(by_symbol[symbol], symbol, day) if symbol in by_symbol else None
+            seen[(symbol, day)] = None if found is None else found.split(":", 1)[1]
+        return seen[(symbol, day)]
+
+    out = edges.copy()
+    for side, column in (("src", "src_isin"), ("dst", "dst_isin")):
+        out[column] = pd.Series([isin(s, d) for s, d in zip(out[side], out["valid_from"])], index=out.index, dtype="object")
+    return out, int(out[["src_isin", "dst_isin"]].isna().sum().sum())
 
 
 # ---- same_sector ------------------------------------------------------------------------------------------
@@ -102,7 +144,7 @@ def same_sector_edges(ann: pd.DataFrame, sessions, sector_map: dict, built_at=No
                 parts.append((a_, b_, "same_sector", l, en, np.nan, f"announcement INDUSTRY: {sector}", built_at, code_commit))
     if not parts:
         return _empty()
-    df = pd.DataFrame(parts, columns=EDGE_COLUMNS)
+    df = _frame(parts)
     return df.sort_values(["src", "dst", "valid_from"], kind="stable").reset_index(drop=True)
 
 
@@ -126,13 +168,29 @@ def month_starts(sessions) -> list[date]:
     return out
 
 
+def _sector_on(spans: pd.DataFrame | None, T: pd.Timestamp) -> dict:
+    """{company: sector} for the spans with start <= T < end (end NaT = open). Empty without spans."""
+    if spans is None or not len(spans):
+        return {}
+    start = pd.to_datetime(spans["start"])
+    end = pd.to_datetime(spans["end"])
+    live = spans[(start <= T) & (end.isna() | (T < end))]
+    return dict(zip(live["company"], live["sector"]))
+
+
 def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, built_at=None, code_commit: str = "unknown",
-                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID, start: date | None = None) -> pd.DataFrame:
+                   k: int = CORR_K, window: int = CORR_WINDOW, min_valid: int = CORR_MIN_VALID, start: date | None = None,
+                   spans: pd.DataFrame | None = None, excluded: dict | None = None) -> pd.DataFrame:
     """Directed top-k correlation edges, rebuilt on the first session T of each month from trailing data only.
 
     The window is the `window` sessions ending at the session BEFORE T. A symbol needs `min_valid` valid returns in it and
     to be in the point-in-time universe of T's year. Pearson on pairwise-complete returns. Each symbol's k best
     (highest correlation, ties by name) become edges valid [T, next month's first session); the last month stays open.
+
+    PRISM_PREREG A1.2 (frozen): pairs with the SAME KNOWN sector on T are excluded BEFORE the top k is taken. `spans` is the
+    output of sector_spans (valid [start, end) in the same 19:00 usable_from terms as same_sector); a symbol with no known sector
+    on T (no span, or no spans at all) never matches anything, so nothing of its is excluded. `excluded`, if given, is filled
+    with {T: number of ordered same-sector pairs dropped}.
     """
     sessions = list(sessions)
     returns = returns.reindex(sessions)                           # align BY DATE: a frame missing a session must not shift the window onto day T
@@ -152,7 +210,9 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
         w = win[cols]
         corr = w.corr(method="pearson", min_periods=2)           # pairwise-complete
         vt = pd.Timestamp(starts[n + 1]) if n + 1 < len(starts) else pd.NaT
+        sec = _sector_on(spans, pd.Timestamp(T))
         names = np.array(cols)
+        dropped = 0
         mat = corr.to_numpy(copy=True)
         np.fill_diagonal(mat, np.nan)
         for r, src in enumerate(cols):
@@ -160,12 +220,21 @@ def corr_knn_edges(returns: pd.DataFrame, sessions, universe_by_year: dict, buil
             idx = np.nonzero(~np.isnan(row))[0]
             if not len(idx):
                 continue
+            s_src = sec.get(src)
+            if s_src is not None:                                  # unknown sector matches nothing
+                keep = [j for j in idx if sec.get(names[j]) != s_src]
+                dropped += len(idx) - len(keep)
+                idx = np.array(keep, dtype=int)
+                if not len(idx):
+                    continue
             order = sorted(idx, key=lambda j: (-row[j], names[j]))[:k]
             for j in order:
                 parts.append((src, names[j], "corr_knn", pd.Timestamp(T), vt, float(row[j]), "prices", built_at, code_commit))
+        if excluded is not None:
+            excluded[T] = dropped
     if not parts:
         return _empty()
-    return pd.DataFrame(parts, columns=EDGE_COLUMNS)
+    return _frame(parts)
 
 
 # ---- slots that K2 does not fill --------------------------------------------------------------------------
@@ -175,39 +244,21 @@ def index_comembership_edges(*_args, **_kwargs):
 
 
 def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd.DataFrame:
-    """same_promoter_group from the verified CSV rows only (verified = true with a verified_on date; the example row is skipped).
-    A row with an empty valid_from starts at its verified_on date, never backdated (O-2); a stated valid_from is the source
-    document's date and is used as stated."""
-    df = pd.read_csv(path, dtype=str, keep_default_na=False)
-    df = df[df["verified"].str.lower() == "true"]
-    df = df[df["verified_on"] != ""]
-    df = df[~df["group"].str.startswith("EXAMPLE")]
-    built_at = built_at or datetime.now(timezone.utc).isoformat()
-    parts = []
-    for grp, g in df.groupby("group", sort=True):
-        g = g.copy()
-        g["vf"] = [pd.Timestamp(a) if a else pd.Timestamp(b) for a, b in zip(g["valid_from"], g["verified_on"])]
-        g["vt"] = [pd.Timestamp(a) if a else pd.NaT for a in g["valid_to"]]
-        rows = list(g[["symbol", "vf", "vt"]].itertuples(index=False))
-        for x in range(len(rows)):
-            for y in range(x + 1, len(rows)):
-                (s1, f1, t1), (s2, f2, t2) = rows[x], rows[y]
-                if s1 == s2:
-                    continue
-                lo = max(f1, f2)
-                hi = t1 if pd.isna(t2) else (t2 if pd.isna(t1) else min(t1, t2))
-                if pd.notna(hi) and not lo < hi:
-                    continue
-                a_, b_ = sorted((s1, s2))
-                parts.append((a_, b_, "same_promoter_group", lo, hi, np.nan, f"promoter group {grp}", built_at, code_commit))
-    return pd.DataFrame(parts, columns=EDGE_COLUMNS) if parts else _empty()
+    """same_promoter_group edges through K1's loader (kg/promoter.py), the one reader of the CSV: its rules decide what is used.
+    Every row it skips is logged with its reason."""
+    from kg.promoter import load_promoter_groups                  # imported here: kg.promoter imports this module
+    edges, report = load_promoter_groups(path, built_at=built_at, code_commit=code_commit)
+    for line, group, symbol, reason in report["skipped"]:
+        logger.info(f"promoter row {line} ({group}/{symbol}) skipped: {reason}")
+    return edges
 
 
 # ---- storage ----------------------------------------------------------------------------------------------
 def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Path:
     """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file."""
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", version) or ".." in version:
-        raise ValueError(f"version {version!r} must be a plain name (letters, digits, _ . -)")
+    for label, name in (("edge_type", edge_type), ("version", version)):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or ".." in name:
+            raise ValueError(f"{label} {name!r} must be a plain name (letters, digits, _ . -)")
     out_dir = Path(kg_dir) / "edges"
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{edge_type}__{version}.parquet"

@@ -13,6 +13,7 @@ from api import tokens as api_tokens
 from api.auth import hash_token
 from api.disclaimer import DISCLAIMER
 from api.main import create_app
+from snapshot_v2_support import signed_bytes
 
 FIX = Path(__file__).parent / "fixtures"
 PRO = "pro-token-tester-0123456789abcdefghijklmnop"
@@ -119,13 +120,13 @@ def test_trailing_slash_redirect_carries_no_data_and_no_token(tmp_path):
 
 # ------------------------------------------------------------------------------------------------ content
 def _snap(**over):
-    d = json.loads((FIX / "snapshot_ok.json").read_text(encoding="utf-8"))
+    d = json.loads((FIX / "snapshot_ok.json").read_text(encoding="utf-8"))["payload"]
     d.update(over)
-    return json.dumps(d).encode()
+    return signed_bytes(d)
 
 
 def test_summary_counts_only_published_and_zero_for_an_empty_horizon(tmp_path):
-    d = json.loads((FIX / "snapshot_ok.json").read_text(encoding="utf-8"))
+    d = json.loads((FIX / "snapshot_ok.json").read_text(encoding="utf-8"))["payload"]
     rows20 = [r for r in d["signals"] if r["horizon"] == 20]
     body = _snap(signals=rows20)
     r = _app(tmp_path, snap_bytes=body).get("/v1/lite/summary", headers=auth(PRO))

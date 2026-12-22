@@ -13,6 +13,8 @@ export default function SignalCard({ signal }: { signal: SignalView }) {
           <dd>{signal.rank}</dd>
           <dt>Percentile</dt>
           <dd>{signal.percentile}</dd>
+          <dt>Published</dt>
+          <dd>{signal.published ? "yes" : "no"}</dd>
           <dt>Entry rule</dt>
           <dd>{signal.entryRule}</dd>
           <dt>Exit rule</dt>

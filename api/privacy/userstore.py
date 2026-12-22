@@ -159,6 +159,15 @@ class AuthToken(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class EnrolmentCode(Base):
+    """P-ENROL: a single-use code for a user's first passkey, as its SHA-256 only (api/privacy/enrolment.py)."""
+    __tablename__ = "enrolment_code"
+    code_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("app_user.id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AccountingRecord(Base):
     """What must outlive an account for the statutory accounting period. No email, no blind index, no device label."""
     __tablename__ = "accounting_record"
@@ -318,6 +327,7 @@ class UserStore:
             s.execute(delete(AuthSession).where(AuthSession.user_id == user_id))
             s.execute(delete(AuthChallenge).where(AuthChallenge.user_id == user_id))
             s.execute(delete(PasskeyCredential).where(PasskeyCredential.user_id == user_id))
+            s.execute(delete(EnrolmentCode).where(EnrolmentCode.user_id == user_id))
             s.execute(delete(AppUser).where(AppUser.id == user_id))
             self._write_event(s, user_id, "deleted", actor, now)
         try:

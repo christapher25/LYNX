@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config import LOG_DIR, MANIFEST_DIR, PRICE_BAND_HITS_DIR
 from data.ingest_common import run_ingestion
 from data.ingest_sec_list import _last_modified_utc
+from data.ist_clock import today_ist
 
 FIRST_AVAILABLE = date(2010, 1, 4)         # probed: 2010-01-01 and every earlier date -> 404, 2010-01-04 -> 200
 BASE_URL = "https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{ddmmyy}.zip"
@@ -138,7 +139,7 @@ def main() -> None:
     ap.add_argument("--weekends", action="store_true", help="request Saturdays and Sundays only (special sessions)")
     args = ap.parse_args()
 
-    end = date.fromisoformat(args.end) if args.end else date.today()
+    end = date.fromisoformat(args.end) if args.end else today_ist()
     if args.days:
         start = end - timedelta(days=args.days)
     elif args.start:

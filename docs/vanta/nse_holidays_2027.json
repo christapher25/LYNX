@@ -1,6 +1,19 @@
 {
   "year": 2027,
-  "source": "TO FILL",
-  "holidays": [],
-  "special_sessions": []
+  "source": "NSE Capital Market Segment circular NSE/CMTR/78111 (Circular Ref. No. 173/2026, December 22, 2026), 'Trading holidays for the calendar year 2027'. Special session: Muhurat Trading on Friday October 29, 2027 (same circular, page 1), which is also a listed holiday, so it stands in both lists. Weekend holidays listed there (Mar 06, May 01, Aug 15, Sep 04, Oct 02, Oct 09, Oct 30, Nov 14, Dec 25) fall on non-weekdays and are not entered. Filled by LEAD 2026-12-22 from the PDF downloaded from nsearchives.nseindia.com (sha256 67179449b20e0a7d1666b654b527a152fee7afe3fbf1acc21871be9722b9f73a); awaiting the owner's check.",
+  "holidays": [
+    "2027-01-26",
+    "2027-03-10",
+    "2027-03-22",
+    "2027-03-26",
+    "2027-04-14",
+    "2027-04-15",
+    "2027-04-19",
+    "2027-05-17",
+    "2027-06-16",
+    "2027-10-29"
+  ],
+  "special_sessions": [
+    "2027-10-29"
+  ]
 }

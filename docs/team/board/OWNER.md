@@ -1,5 +1,188 @@
 # OWNER (only what the owner must decide or do; LEAD keeps this current)
 
+## PAUSED BY OWNER 2026-12-16 (12:40). Waiting on you, newest first
+
+> Any data-refresh FAILURE notice is written directly under the title line above this section, so it appears first.
+
+1. **Restart.** When you restart, the first hour is pretraining fold 2015 (resume). The checklist is in `docs/team/HANDOVER.md`, "STOP OF 2026-12-16".
+2. **Your 12:40 decisions are recorded as APPROVED, NOT YET ACTED ON.** They take effect on restart:
+   - pretraining;
+   - the NSE count clarification;
+   - P3 reading (a);
+   - the allowlist;
+   - sec_names;
+   - the niftyindices certificate;
+   - the LLM_PREREG amendment.
+3. **Already done before your pause reached me:**
+   - **(i) Pretraining fold 2015** was launched at 12:35 and has been stopped cleanly at a checkpoint. It resumes with `run_job start` using `resume_args`; the run id is in HANDOVER.
+   - **(ii) PRISM_PREREG A1.7** is written on branch `lead/prism-prereg-a17`, not main.
+   - **(iii) `LYNX-team\bin\tab-settings.proposed.json`** is written, for you to copy.
+   - **(iv) `tasks\SEC-NAMES.md`** brief is written. Nothing is built or fetched.
+4. **Your copy actions:** `bin\tab-settings.proposed.json` over `bin\tab-settings.json`, when you want the allowlist.
+5. **Calendar:**
+   - the 2027 NSE holiday list is not yet published; the deadline is **Mon 28 Dec** (AF.6), and the 2027 fit is blocked without it;
+   - forward go-live **4 Jan**;
+   - product track by **5 Jan**;
+   - N1 cut-off **10 Jan**.
+6. **Still open from before:** AK and AL are answered at 12:40. Labelling 500 items was due **Fri 18 Dec**, and the split is committed before any model sees a label.
+7. **Windows tasks keep running while paused (checked, unchanged):**
+   - daily refresh 20:30, retry 22:30 (first run tonight);
+   - weekly Sunday 22:00.
+
+
+## MORNING REPORT, 2026-12-16 (overnight run from 22:30, then continuous mode; written 11:15 IST)
+
+### Merged to main (local, never pushed; main = 1a0be4c)
+
+| Row | Merge commit | CI-equivalent (passed / skipped) |
+|---|---|---|
+| R26d: corporate-actions circuit breaker, the .in host, the certificate check | bcca079 | 881 / 8 |
+| R27-P1: PRISM data pipeline | fa11f2b | 912 / 8 |
+| R24-6: the 2027 fit takes its first session from the verified holiday list | e1072d7 | 929 / 8 (run together with K2) |
+| K2: KG edges same_sector and corr_knn | 2f2124b | 929 / 8 |
+| L1: LLM extraction harness, synthetic only | d10551f | 931 / 8 |
+| L2: LLM evaluation; L3: QLoRA pipeline, synthetic only | 13f153b, 1a0be4c | 931 / 8; the L suites gave 265 passed and 3 pinned xfails |
+
+- Every merge had TESTER APPROVED and LEAD security CLEAR. L1, L2, L3 and K2 were also VERIFIER APPROVED.
+- The CI-equivalent run uses Python 3.12 with base.txt only. It now collects 939 tests and none fail.
+
+### Data refresh from 2026-12-10
+
+- Run 20261215_224000 SUCCEEDED in 62 min.
+- **History guard PASSED** ("history unchanged, 4 allowed").
+- Data are current to 2026-12-15 (announcements to 12-14).
+- Your daily tasks are registered (item Z). The first scheduled run is tonight at 20:30, and I report it tomorrow.
+
+### PRISM smoke run
+
+P2 code at ec47e31; job prism_smoke, run 20261216_102012.
+- 300 steps at batch 512, with no out-of-memory retry.
+- **1,413 windows/s.**
+- Peak memory **1,860 MiB allocated, 2,052 MiB reserved**, against the 3.2 GB cap.
+- Loss fell from 1.37 to 1.03.
+- Logged to the job log and to MLflow (PRISM_DIR/mlruns).
+
+### Pretraining readiness against your 11:05 conditions: NOT YET (two items open)
+
+**(a) Open.** P2 must merge first.
+- Round 3 (3ad239d) is done: a real fold now fails loudly on out-of-memory and never changes its batch.
+- Round 4 is still needed, and DEV-B is on it now:
+  - the CI skip bookkeeping: every test passes, but the count check fails on a whole-file torch skip;
+  - your condition (c): a checkpoint at least every 30 min by the clock, throughput logged every 15 min, and a watchdog that checkpoints and exits when the 60-minute mean falls under 848 windows/s.
+
+**(b) Needs you: one line in .env.** Add `SIGNALFORGE_OHLCV_DIR=C:\Users\chris\PycharmProjects\SFP\data\raw\ohlcv` (803 files are there). I do not edit .env.
+
+**(b) Corpus counts.** I counted with that path set for one command only:
+
+| Corpus | Series | Rows | Windows |
+|---|---|---|---|
+| NSE | 3,132 | 7,940,092 | 1,218,852 |
+| US | 803 | 3,908,480 | 742,149 |
+| Indices | 37 | 103,426 | 16,353 |
+
+- US and index windows match PRISM_PREREG exactly, and the rows reconcile.
+- NSE windows are 15% below the §2 table. That gap is exactly the frozen 30-day gap rule (§1.2), which the table did not apply and described as "slightly lower":
+  - the table's own formula gives 1,438,838 windows;
+  - applying the gap rule gives 1,220,071;
+  - P1 counts 1,218,852.
+- First fold: 849,522 eligible windows, about 1.7 h for 10 epochs. The full pre-registered schedule is about 15 h at the smoke speed.
+
+**(c)** Ready once round 4 merges. I add the job entry myself; the run is detached and resumable.
+
+### Blocked on you
+
+- **The .env line above** (pretraining condition b).
+- **Commit the job allowlist file.** It holds two edits of mine, both uncommitted: data_refresh `--start 2026-12-10`, and the new `prism_smoke` entry.
+- **AH:** the permission allowlist draft at LYNX-team\ALLOWLIST_DRAFT.md. Nothing is applied.
+- **AK, company names:** may a developer build the new dataset data/raw/sec_names from the daily sec_list files since 2019 (about 1,730 requests to nsearchives)? The announcement names are today's names stamped onto the whole history. Coverage of the current name is 99.6% of the universe since 2015.
+- **AL, the niftyindices certificate:** it names "National Stock Exchange of India Ltd.", not "NSE Indices Limited". Do you accept that exact string for that host only? Until you rule, N1 only lists niftyindices documents.
+- **2027 holiday list:** still not published (checked on www.nseindia.in at 22:29 and at 08:53). The AF.6 deadline is Mon 28 Dec.
+- **Later:** VERIFIER asks for an LLM_PREREG amendment with the prompt templates and the real token counts before the first real extraction run.
+
+### Decisions I took (logged; you can overrule any of them)
+
+- N1: reverse reconstruction from today's index lists (AI).
+- K1: an explicit start date taken from a dated document counts from that date.
+- The sector map is reviewed and frozen, with 7 industries moved.
+- One edge schema across the edge types, with ISIN columns.
+- corr_knn now excludes same-sector pairs, as A1.2 requires (AJ). My K2 brief had missed it; no run had used those edges.
+- Packages installed under your approvals, each pip-audit clean:
+  - pypdf 7.4.0;
+  - webauthn 3.0.1, which also brings cbor2 and pyOpenSSL (cryptography unchanged);
+  - mlflow-skinny 3.18.1, installed last night.
+
+### Team now (continuous mode)
+
+- **DEV-A:** R23-2c passkeys (brief written). R23-2b is READY and with TESTER. Then P-EXPORT.
+- **DEV-B:** P2 round 4, then N1 (unblocked by your superseding rule), then K2b and K2c, then R27-P3.
+- **TESTER:** K2b, R23-2b (with the security report), N1, K3.
+- **VERIFIER:** restarted on K1 round 2, then K2b and K3.
+- **LEAD next:**
+  - merge K1, after VERIFIER's re-check and my real-data check;
+  - then K2b with the K2 follow-up, then P2;
+  - launch pretraining once (a) and (b) hold.
+
+---
+
+## AG. ANSWERED (2026-12-15: N1 approved, low priority; seven indices from 2015; NSE index-change announcements on the approved hosts, each row with its source; automatic check of the exact member count on every date, failing dates listed and never patched; cut-off 2027-01-10, then the R-GAT ships with three edge types; recorded in KG_DESIGN) - original text follows
+- `data/constituents/` is empty. v6 L563 says these were to be assembled by hand from NSE's index-change announcements; that was never done, because Stage 5 used turnover instead.
+- **N1 proposal:**
+  - a dated table (index, symbol, ISIN, effective date, add or remove, source URL, verbatim quote), each row verified by a second person;
+  - only for the Nifty-family indices the edge uses (proposed: Nifty 50, Next 50, 100, 200, 500, Midcap 150, Smallcap 250);
+  - taken from www.nseindia.in (approved). niftyindices.com would need your separate approval.
+- Until it exists, the R-GAT runs with three edge types (your A1.2a).
+- **Question:** approve N1, and which indices? Recommendation: yes, the seven above, from 2015 on, to match the backfill.
+
+## AF. ANSWERED (2026-12-15: all approved, with your changes, in 73f7aa4: LLM adjudication rule and backfill cap (188,022 items, about 17-52 GPU h est.); KG approved, GAP-2 checked (data/constituents empty, v6 L563 says hand-assembled from NSE index-change announcements; N1 proposed below); A1 is PRISM_PREREG section 8 with the three-edge declaration; AF.6 is FORWARD_PREREG amendment 2, build task R24-6, target 24 Dec) - original text follows
+1. `docs/llm/LLM_PREREG.md` (d7094de, updated with your r = 8, seq 512, MLflow and labelling plan). It contains proposals O-1 to O-6. Key ones:
+   - O-1: the fallback is decided by resources only;
+   - O-4: the split puts all 50 double items in the locked test;
+   - O-5: macro-F1 only over classes with at least 5 test items, plus a bootstrap CI, because 100 items is small;
+   - O-6: a category pre-filter, allowed only if it keeps at least 98% of the labelled events.
+
+   **The backfill is 829,436 universe announcements, about 77-230 GPU hours (estimate, not measured).**
+2. `docs/kg/KG_DESIGN.md`:
+   - GAP-1: sector history comes from the announcements' INDUSTRY field, the only dated source on disk.
+   - **GAP-2: index-membership history is NOT on disk** (your K1 says "from data on disk"). The edge stays absent until a separate data row collects dated constituent changes. Approve row N1 for that?
+   - GAP-3: supplier and customer edges will be sparse, because the announcements are subject lines.
+3. `docs/kg/PROMOTER_GROUPS_TEMPLATE.csv` plus its guide.
+4. `docs/vanta/PRISM_PREREG_A1_PROPOSED.md` (b3f5970): the head, the R-GAT, seeds, evaluation and kill rules.
+   - The encoder is frozen; labels are exactly M4's; regime gating is left out of A1.
+   - index_comembership runs as absent (GAP-2).
+   - New kill rule 5 (validation futility).
+5. `docs/contracts/SNAPSHOT_CONTRACT.md` (b3f5970): v2 with the disclaimer in the file and an Ed25519 signature plus key id. The API still serves v1 until a reviewed task moves it.
+6. `docs/vanta/FORWARD_GOLIVE.md` (08e01dd): **risk flag 1 needs your decision by Mon 21 Dec.**
+   - As built, 4 Jan only works if the 2027 models, the calibration (about 2.2 h) and your go all happen on the evening of Fri 1 Jan before 23:59 IST.
+   - Recommended: a small pre-go-live amendment so fit-models takes the first 2027 session from the verified 2027 holiday list. Then everything is ready by 30-31 Dec.
+   - The fallback is a first entry on Mon 11 Jan.
+- Also numbers: `docs/report/NUMBERS.md` (b3f5970), compiled from the logs, for your report and paper (no new runs).
+
+## AE. ANSWERED (2026-12-15: exactly www.nseindia.in approved, with a certificate check (organisation 'National Stock Exchange of India Ltd.', seen today, DigiCert, valid to 2027-04-17) and the warm-up on that host; written into R26d. Today's holiday check on it: 2026 dates only, so the 2027 list is NOT published) - original text follows
+- Checked today, 2026-12-15. `https://www.nseindia.com/` and `https://www.nseindia.com/api/...` both answer **301 Moved Permanently** to the same path on `https://www.nseindia.in/`. The archive hosts (`nsearchives.nseindia.com`, `archives.nseindia.com`) do not redirect, so bhavcopy and the other file archives are unaffected.
+- That matches Sunday's log: the first failures at 23:06 were already on www.nseindia.in, so the move probably started that night.
+- **33 places in our code** call `https://www.nseindia.com/...`: the corporate-actions scan, announcements, FII/DII, the holiday API and others. Today they would silently follow the redirect. Under your AD.1 rule (R26d) they will all **refuse**. From then on the weekly corporate-actions scan, announcements, FII/DII and the daily holiday-list check stop working until you approve the new domain.
+- I did not fetch anything from www.nseindia.in; it is not approved.
+
+**Question:** do you approve `www.nseindia.in` as the one additional allowed host (exact host name; no wildcard, no other domain)?
+- **Recommendation: yes.** The redirect comes from NSE's own nseindia.com. The archives stay on nseindia.com.
+- R26d keeps one constant, `ALLOWED_HOSTS`. With your yes it holds both hosts, and every other redirect is still refused. Without it, the weekly scan stops cleanly with a clear "redirect to www.nseindia.in refused" error.
+- Later, in a separate task after R26d: switch the 33 call sites to the new host directly (no redirect hop).
+
+## AD. ANSWERED (2026-12-15: AD.1 yes, refuse cross-domain redirects; only www.nseindia.com is allowed unless you approve another domain. AD.2 no rotation; keep the full weekly scan with the breaker and halved requests. If R26d is not merged by Sun 2026-12-20 18:00, LEAD tells you and you disable that one Sunday run): two choices behind your order 1 (R26d, corporate-actions circuit breaker)
+What the logs show for run 20261213_220001 (`logs/corporate_actions_refresh_20261213_220143.log`):
+- The first 1,599 of 3,132 symbols were ok.
+- At 23:06 the first failures were SSLEOFError, but on host **www.nseindia.in**. Our URL is www.nseindia.com, so requests had followed a redirect to another domain.
+- Then "unreachable host", then **DNS failures for www.nseindia.com on every request (11,441 lines) until the 4 h kill**.
+- So most of it looks like a local network or DNS outage rather than NSE refusing us. DNS resolves normally today.
+- R26d stops the scan cleanly in under about 25 min in either case.
+
+1. **Redirects to another host.** R26d refuses them; it does not follow www.nseindia.com to www.nseindia.in or anywhere else. Recommendation: keep it so. A silent move to a different domain is exactly what a data pipeline should stop on. If NSE really moves, you approve the new host explicitly.
+2. **"A third of the symbols per week".** I did NOT put this in R26d. Today every symbol in the weekly scan uses one refresh-from date. With rotation, a symbol would go up to 3 weeks unchecked. An action that is announced and goes ex inside that gap, and that the daily announcement trigger misses, would then be skipped by the "dated before refresh-from" rule and lost silently.
+   - Instead, R26d reuses one NSE session per worker. That removes the homepage request made before every symbol, which halves the scan's requests (about 6,264 to about 3,132). The breaker bounds a bad night.
+   - Recommendation: no rotation for now. If you still want it, I will brief it with a per-symbol "last checked" date so nothing can be skipped.
+
+Timing: the Sunday task fires again 2026-12-20 22:00. I aim to have R26d merged before then. If it is not, I will tell you, so you can disable that one run.
+
 **2026-12-10 23:40, STOPPED FOR THE WEEK (owner).** All roles stopped; nothing uncommitted. Resume next week: see docs/team/HANDOVER.md. Open for you: none blocking. Optional: register the two Windows tasks (item Z step 4); the weekly task is re-enabled.
 <!-- data_refresh_daily 2026-12-10 -->
 ### Data refresh failed for 2026-12-10 (2026-12-10 20:37 IST)
@@ -366,3 +549,65 @@ Note for the reason-2 and reason-3 lines: several are large, liquid names (CUPID
 - Commit `scripts\jobs.json` again when I report the `--start` change (item 2).
 - Decision C stands: no paper-log backfill until row 21 is applied AND you say "run the backfill".
 - I will STOP for you after the data-corrected M3 re-run and the affected-trade count (your step 3).
+
+## 2026-12-15 23:42 — data refresh DONE (from LEAD)
+- data_refresh run 20261215_224000 succeeded (exit 0, ~62 min); history guard PASSED (history unchanged, 4 allowed); data current to 2026-12-15.
+- Item Z: ANSWERED 2026-12-16 — owner registered both daily tasks (20:30 refresh, 22:30 retry; Ready; WakeToRun True; battery False/False). LEAD reports the first scheduled run (2026-12-16 20:30) in the 2026-12-17 morning report.
+- Note: LEAD hit the usage limit at 23:42; overnight queue resumes when it resets.
+
+## 2026-12-16 — items for the owner (continuous mode)
+- **AH (review, not applied):** permission allowlist draft at LYNX-team\ALLOWLIST_DRAFT.md. It covers tests, read-only git, local merges, and run_job for jobs already in jobs.json. Nothing that deletes, rewrites history, pushes or touches secrets. Decide whether `run_job start` stays prompting.
+- **AI (information, overrulable):** N1 method. The approved hosts serve only TODAY's index lists, so the 2015 base is today's list with every dated change announcement undone. Every change cites its document; the member-count check runs on every session; failing dates are listed and never patched. Documents only on niftyindices.com will be listed for you, not fetched.
+- **AJ (information):** the merged corr_knn edges did not exclude same-sector pairs, which the frozen A1.2 requires (my K2 brief missed it). Nothing has used the edges; DEV-B fixes it in K2b as a new edge version.
+- **AK (DECISION NEEDED: a new data job): company names.**
+  - **Facts:**
+    - sec_list's daily "Security Name" (nsearchives.nseindia.com, from 2019-12-30) is the only dated name source NSE gives us, but our ingester throws it away and it is not on disk.
+    - The announcements' COMPANY_NAME is the company's CURRENT name, stamped onto its whole history: Zomato's 2021-2025 rows read "ETERNAL LIMITED", and TATAMOTORS rows from 2011 read "Tata Motors Passenger Vehicles Limited".
+  - **Coverage of the current name, by ticker or ISIN:**
+    - universe 2015-2026: 1,445 of 1,451 (99.6%; missing ABBOTINDIA, GOODYEAR, JIYAECO, SPICEJET, VISHAL, WATERBASE);
+    - universe 2026: 699 of 700 (missing ABBOTINDIA);
+    - all years 1996-2026: 2,080 of 2,333 (89.2%; announcements start in 2003).
+  - **Former names:** none in the announcements. Ticker changes ARE dated: 320 ISINs have more than one ticker.
+  - **What I am doing now (routine, within K1/L1 scope):**
+    - K1 stores the announcement name as `name_current`, marked NOT point-in-time.
+    - L1 masks the current name, plus every ticker the ISIN ever had (dated), plus the name forms found in the text.
+  - **Your decision:** may a DEV add a separate dataset `data/raw/sec_names/` (SYMBOL, SERIES, Security Name, DATE) by re-reading the daily sec_list files from 2019-12-30?
+    - About 1,730 small requests to the already-used host nsearchives.nseindia.com, run by LEAD through run_job.
+    - Existing sec_list files and the band features stay untouched; nothing is corrected.
+    - It gives dated former names from 2019. Before 2019, only the dated tickers exist.
+    - Recommendation: yes, after L1-L3 merge. It is new data, so it needs your approval.
+- **AL (DECISION NEEDED): niftyindices certificate.** Checked before any fetch, as you asked. www.niftyindices.com presents O="National Stock Exchange of India Ltd." (exact string), CN=www.nseindia.com, issuer GeoTrust TLS RSA CA G1, valid to 2027-06-27. It does NOT name "NSE Indices Limited". The hostname check passes, so the certificate also covers niftyindices. Under your condition N1 does not fetch from it. Options: (a) accept "National Stock Exchange of India Ltd." as the exact per-host string for www.niftyindices.com; (b) keep the host closed, so N1 uses nseindia hosts only and lists niftyindices documents for you. Recommendation: (a). The certificate is NSE's own and valid for the host, and an exact-match check still refuses anything else.
+- **N1 items 1-2: DONE.** nsearchives per-host string confirmed live: "NATIONAL STOCK EXCHANGE OF INDIA LIMITED". pypdf 7.4.0 installed (latest, pip-audit clean, no other packages pulled in).
+- **AM (DECISION WHEN READY): PRISM full pretraining go.** The smoke run on 2026-12-16 at 10:20 (run 20261216_102012) measured:
+  - 1,413 windows/s at batch 512, with no out-of-memory retry;
+  - peak 2,052 MiB reserved, under the 3.2 GB cap.
+  At that speed the pre-registered work (about 77 M windows) is about 15 h of GPU time: the first fold about 1.9 h, the 11 later folds about 4.2 h, the A18 from-scratch runs about 9 h. That is against the 22-53 h estimate. It runs in chunks outside 20:30-23:00, resumable every epoch.
+  Before any real fold:
+  - R27-P2 must merge (round 3: test bookkeeping, plus the fix so that only the smoke run may shrink the batch on out-of-memory);
+  - the US corpus needs SIGNALFORGE_OHLCV_DIR set (D6), or the run goes without it.
+  Nothing starts without your go.
+- **AN (DECISION NEEDED, frozen pre-registration wording): PRISM_PREREG A1.1 step 4 warm start.**
+  - **The text:** the ridge is fitted on x (z 256 + 37 inputs + missing flags, about 330 dimensions), and "its coefficients initialise the final linear layer", but that layer reads the R-GAT output h, which is 64 wide. A 330-long vector cannot initialise a 64 -> 1 layer, and identity-like layers cannot make h equal x at hidden size 64.
+  - **DEV-B's readings**, all keeping every frozen number:
+    - **(a) RECOMMENDED (DEV-B and LEAD):** score = w_ridge . x + v . h. w is initialised from the ridge and then trained; v (64 -> 1) is initialised to zero. At step 0 the scores equal the ridge exactly (a true warm start), and ListNet fine-tunes both paths. The graph can only add to the ridge, and the G0 and A14 ablations stay clean.
+    - (b) A learned 330 -> 64 projection seeded with the ridge direction. Only partly faithful, and it adds a free choice.
+    - (c) Ridge on h. Not a warm start.
+  - **Nothing real is built on either reading.** P3 is synthetic-only: DEV-B implements (a) behind a flag and waits for you.
+  - **Your choice becomes amendment A1.7 (a clarification, no number changed), committed before any fold plan.** Also recorded: "dates shuffled by seed" means the epoch order of decision dates, with one date's candidate list per gradient step.
+- **11:55 UPDATE, pretraining readiness:**
+  - Condition **(a) MET.** R27-P2 round 4 is merged: main 77fe21b, P2 merge 4e793aa, CI-equivalent 947 passed, 34 skipped (all named), 0 failed.
+  - Condition **(c) READY.** The job `prism_pretrain_fold2015` is added to the job allowlist (uncommitted, for you to commit). It runs detached and resumable, checkpoints every <= 30 min, logs throughput every <= 15 min, and the watchdog exits 75 if the 60-min mean falls below 848 windows/s.
+  - **Only (b) is left: your .env line `SIGNALFORGE_OHLCV_DIR=...`.** Then I recount the corpus through config (not a one-off variable), report it, and launch outside 20:30-23:00 with no data job running. The first fold takes about 1.7 h.
+  - Also merged: R23-2b rate limits (537cd2f) and R23-2c passkeys (77fe21b).
+- **12:40 decisions recorded. PRETRAINING RUNNING** (`prism_pretrain_fold2015`, run 20261216_123541, started 12:35 on main ae3113a).
+  - **Corpus as logged:** 3,972 series = NSE 3,132 / US 803 / indices 37.
+  - **Fold 2015:** cutoff 2014-09-29, 849,522 eligible windows (NSE 549,015 / US 300,347 / indices 160).
+  - **First readings:** 1,371-1,385 windows/s at steps 50-100; VRAM 1,860 MiB allocated, 2,052 MiB reserved. Expected end about 14:20.
+  - The 15-min and 60-min readings and the peak VRAM follow in the next update.
+  - **Later folds:** each needs the previous fold's finished folder as `--parent-dir`, so I add `prism_pretrain_fold2016` for your commit once 2015 finishes, and so on. They run after 23:00.
+- **Done on your other decisions:**
+  - PRISM_PREREG A1.7 is written: C1 the NSE count, C2 the warm start (a) with training-fold standardisation, C3 the date order. I commit it after the 60-min reading, because the commit hook's test run would load the CPU during the measurement.
+  - `LYNX-team\bin\tab-settings.proposed.json` is ready for you to copy. 25 entries. **One change from the draft:** the 3 `git -C:* ...` entries are dropped, because a wildcard is only accepted at the end of a rule.
+  - SEC-NAMES is briefed for DEV-A, after R26c. The crawl job entry comes for your commit when the code merges. It is a re-fetch: the stored sec_list files have no names.
+  - niftyindices is passed to DEV-B for N1.
+  - LLM_PREREG amendment: I draft it after measuring token counts on the real prompts, PROPOSED for you.

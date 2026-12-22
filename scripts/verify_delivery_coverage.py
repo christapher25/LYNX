@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config import DELIVERY_DIR, PROJECT_ROOT
+from data.ist_clock import today_ist
 
 MANIFEST_PATH = PROJECT_ROOT / "data" / "raw" / "_manifests" / "bhavdata.jsonl"
 FIRST_AVAILABLE = date(2019, 9, 30)  # measured in Stage 3, see DATA_NOTES.md
@@ -86,7 +87,7 @@ def main() -> None:
         print("  Manifest and disk agree exactly.")
 
     # Independent candidate count, computed fresh — not trusting any prior number
-    today = date.today()
+    today = today_ist()
     candidates = list(trading_day_candidates(FIRST_AVAILABLE, today))
     print(f"\nExpected weekday candidates, {FIRST_AVAILABLE} to {today}: {len(candidates):,}")
 

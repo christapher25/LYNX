@@ -19,6 +19,8 @@ import api.main as api_main
 from api import guards, ratelimit, server
 from api.ratelimit import Limiter, Limits, StoreDown
 
+pytestmark = pytest.mark.usefixtures("trust_test_key")                      # these tests serve the TEST-signed API fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "api" / "fixtures"
 TOKENS = {"lite": "lite-token-0123456789abcdefghijklmnopqrstuv", "pro": "pro-token-0123456789abcdefghijklmnopqrstuvw"}

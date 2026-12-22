@@ -5,7 +5,7 @@
 
 --smoke swaps the model for a tiny random one built in-process (no download, CPU) and may cap steps; nothing else changes. Without --smoke the run needs
 a pinned LLM_MODEL_REVISION, the weights on disk and VRAM headroom (LEAD's first run). Every run writes a NEW folder holding: run.json, train.log,
-metrics.jsonl, checkpoint.pt, adapter/, manifest.json. MLflow's file store is LLM_MLFLOW_URI. Gates as L1: no other job, RAM >= 3 GB, VRAM headroom."""
+metrics.jsonl, checkpoint.pt, adapter/, manifest.json. MLflow's file store is LLM_MLFLOW_URI. Gates as L1: no other job, RAM >= 3 GB, VRAM headroom; no real run starts 20:30-23:00 IST."""
 from __future__ import annotations
 
 import argparse
@@ -76,9 +76,9 @@ def main(argv=None, *, gate_fn=None, mlflow_uri=None, import_mlflow=None, on_ste
     try:
         mlflow = (import_mlflow or _import_mlflow)()
         if gate_fn is not None:
-            gate_fn(real_backend=not args.smoke)
+            gate_fn(real_backend=not args.smoke, real_training=not args.smoke)
         else:
-            gates.check_gates(real_backend=not args.smoke, jobs=lambda: gates.running_jobs(ignore=OWN_JOBS))
+            gates.check_gates(real_backend=not args.smoke, real_training=not args.smoke, jobs=lambda: gates.running_jobs(ignore=OWN_JOBS))
         if args.resume:
             folder = Path(args.resume)
             meta = json.loads((folder / "run.json").read_text(encoding="utf-8"))

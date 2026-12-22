@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch                                              # noqa: E402
 
 import config                                             # noqa: E402
+from data.ist_clock import now_ist                        # noqa: E402
 from prism import head_train as T, lineage, tracking      # noqa: E402
 
 DEFAULT_TYPES = ("same_sector", "same_promoter_group", "corr_knn")        # index_comembership is absent until N1 (A1.2a)
@@ -87,7 +88,7 @@ def _main(argv) -> int:
         print(f"refusing: {T.CUBLAS_VAR} is {os.environ[T.CUBLAS_VAR]!r}, CUDA needs {T.CUBLAS_VALUE}", file=sys.stderr)
         return 2
     tracking.require_mlflow()
-    run_id = time.strftime("%Y%m%d_%H%M%S")
+    run_id = now_ist().strftime("%Y%m%d_%H%M%S")
     out = Path(args.out_root or config.PRISM_DIR) / "head_smoke" / run_id
     out.mkdir(parents=True, exist_ok=False)
     enc = out / "encoder_synthetic.pt"

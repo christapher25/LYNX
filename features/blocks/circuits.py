@@ -46,6 +46,7 @@ from tqdm import tqdm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from data import incremental as inc
 from config import ADJUSTED_PRICES_DIR, CIRCUIT_FEATURES_CHECKPOINT, CIRCUIT_FEATURES_DIR, PRICE_BAND_HITS_DIR, SEC_LIST_DIR
 from data.trading_calendar import trading_sessions
 from features.blocks.common import prune_orphaned_symbol_files, validated_sessions
@@ -110,18 +111,20 @@ def compute_circuit_features(dates: Sequence, bands: pd.DataFrame, hits: pd.Data
 
 # ─── loaders and driver ──────────────────────────────────────────────────────────────────────────────────────────
 
-def load_band_files(directory: Path = SEC_LIST_DIR) -> pd.DataFrame:
-    """Every EQ row of every sec_list file: {SYMBOL, DATE (file date), BAND_PCT, IS_NO_BAND}."""
-    frames = [pd.read_parquet(p, columns=["DATE", "SYMBOL", "SERIES", "BAND_PCT", "IS_NO_BAND"]) for p in sorted(Path(directory).glob("*.parquet"))]
+def load_band_files(directory: Path = SEC_LIST_DIR, files: Sequence[Path] | None = None) -> pd.DataFrame:
+    """Every EQ row of every sec_list file (or of `files`): {SYMBOL, DATE (file date), BAND_PCT, IS_NO_BAND}."""
+    files = sorted(Path(directory).glob("*.parquet")) if files is None else files
+    frames = [pd.read_parquet(p, columns=["DATE", "SYMBOL", "SERIES", "BAND_PCT", "IS_NO_BAND"]) for p in files]
     if not frames:
         return pd.DataFrame(columns=["SYMBOL", "DATE", "BAND_PCT", "IS_NO_BAND"])
     both = pd.concat(frames, ignore_index=True)
     return both[both["SERIES"] == CIRCUIT_SERIES].drop(columns="SERIES")
 
 
-def load_hit_files(directory: Path = PRICE_BAND_HITS_DIR) -> tuple[pd.DataFrame, set[pd.Timestamp]]:
+def load_hit_files(directory: Path = PRICE_BAND_HITS_DIR, files: Sequence[Path] | None = None) -> tuple[pd.DataFrame, set[pd.Timestamp]]:
     """(EQ hit rows {SYMBOL, DATE, HIT}, the set of every date a bh list was published, NIL days included)."""
-    frames = [pd.read_parquet(p, columns=["DATE", "SYMBOL", "SERIES", "HIT"]) for p in sorted(Path(directory).glob("*.parquet"))]
+    files = sorted(Path(directory).glob("*.parquet")) if files is None else files
+    frames = [pd.read_parquet(p, columns=["DATE", "SYMBOL", "SERIES", "HIT"]) for p in files]
     if not frames:
         return pd.DataFrame(columns=["SYMBOL", "DATE", "HIT"]), set()
     both = pd.concat(frames, ignore_index=True)
@@ -147,6 +150,111 @@ def _save_checkpoint(completed: set[str]) -> None:
                                                        "updated_at": datetime.now(timezone.utc).isoformat()}))
 
 
+def _input_record(day) -> dict:
+    return {"bands": inc.input_hashes(SEC_LIST_DIR, day), "hits": inc.input_hashes(PRICE_BAND_HITS_DIR, day)}
+
+
+def _past_inputs_changed(recorded: dict | None, now: dict, prev: str) -> str | None:
+    """A row before D uses band files dated before `prev` (the session before D) and hit files dated up to `prev`."""
+    if recorded is None:
+        return "no record of the input files the output was built from"
+    for kind, keep in (("bands", lambda s: s < prev), ("hits", lambda s: s <= prev)):
+        old = {k: v for k, v in recorded.get(kind, {}).items() if keep(k)}
+        new = {k: v for k, v in now[kind].items() if keep(k)}
+        if old != new:
+            dates = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+            return f"a {kind} input file for a past date was added, removed or changed ({dates[0]})"
+    return None
+
+
+def run_circuits_incremental(day, changed=frozenset(), list_orphans_only: bool = True) -> dict:
+    """R26c daily path. D's row depends only on the previous session's band file and D's own hit list. FULL path (the unchanged computation) for: a changed
+    symbol, a missing or inconsistent feature file, and EVERYTHING when the watermark is not the previous session, a past input file was added, removed or
+    changed, or either of D's two files holds rows of another date."""
+    from data.ingest_common import write_parquet_atomic
+    from signals.indicators import list_universe_symbols
+
+    day = pd.Timestamp(day).normalize()
+    sessions = trading_sessions()
+    symbols = list_universe_symbols()
+    prune_orphaned_symbol_files(CIRCUIT_FEATURES_DIR, symbols, list_only=list_orphans_only)
+    out = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+    spines = {s: load_date_spine(s) for s in symbols}
+    earlier = sorted({d for sp in spines.values() for d in sp if d < day})
+    prev = earlier[-1].date() if earlier else None
+    ok, why = inc.check_watermark(CIRCUIT_FEATURES_DIR, day, prev)
+    record = _input_record(day)
+
+    position = validated_sessions(sessions).get_indexer(pd.DatetimeIndex([day]))[0]
+    band_day = pd.Timestamp(sessions[position - 1]).date().isoformat() if position >= 1 else None
+    if ok:
+        changed_past = "no previous session" if band_day is None else _past_inputs_changed(inc.read_inputs(CIRCUIT_FEATURES_DIR), record, band_day)
+        ok, why = (True, "") if changed_past is None else (False, changed_past)
+
+    empty_bands = pd.DataFrame(columns=["DATE", "BAND_PCT", "IS_NO_BAND"])
+    empty_hits = pd.DataFrame(columns=["DATE", "HIT"])
+    bands_by, hits_by, hit_days = {}, {}, set()
+    if ok:
+        band_path, hit_path = SEC_LIST_DIR / f"{band_day}.parquet", PRICE_BAND_HITS_DIR / f"{day.date().isoformat()}.parquet"
+        bands = load_band_files(files=[band_path]) if band_path.exists() else empty_bands.assign(SYMBOL=[])
+        hits, hit_days = load_hit_files(files=[hit_path]) if hit_path.exists() else (empty_hits.assign(SYMBOL=[]), set())
+        wrong = [d for d in pd.to_datetime(bands["DATE"]).dt.strftime("%Y-%m-%d").unique() if d != band_day]
+        wrong += [d.strftime("%Y-%m-%d") for d in pd.to_datetime(sorted(hit_days)) if d != day]
+        if wrong:
+            ok, why = False, f"a file for the day holds rows of another date ({sorted(wrong)[0]})"
+        else:
+            bands_by = {s: g for s, g in bands.groupby("SYMBOL", sort=False)}
+            hits_by = {s: g for s, g in hits.groupby("SYMBOL", sort=False)}
+
+    full_symbols = []
+    for symbol in symbols:
+        spine = spines[symbol]
+        path = CIRCUIT_FEATURES_DIR / f"{symbol}.parquet"
+        reason = None
+        if not ok:
+            reason = why
+        elif symbol in changed:
+            reason = "its corporate actions changed"
+        elif not path.exists():
+            reason = "no feature file yet"
+        else:
+            existing = pd.read_parquet(path)
+            have_d = bool(len(existing)) and existing["date"].iloc[-1] == day
+            base = existing.iloc[:-1] if have_d else existing
+            before = pd.DatetimeIndex(spine[spine < day])
+            if list(existing.columns) != OUTPUT_COLUMNS:
+                reason = "the feature file's columns differ"
+            elif len(base) != len(before) or not (pd.DatetimeIndex(base["date"]) == before).all():
+                reason = "the feature file's dates differ from the spine before D"
+        if reason is not None:
+            inc.log_fallback("circuits", symbol, reason)
+            out["reasons"][symbol] = reason
+            full_symbols.append(symbol)
+            continue
+        if not len(spine) or spine[-1] != day:
+            out["untouched"] += 1                                     # no D row in the spine: a full rebuild has none either
+            continue
+        new = compute_circuit_features(spine[-1:], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days, sessions)
+        new.insert(0, "symbol", symbol)
+        joined = pd.concat([base, new[OUTPUT_COLUMNS]], ignore_index=True).astype(existing.dtypes.to_dict())
+        write_parquet_atomic(joined, path)
+        out["appended"] += 1
+
+    if full_symbols:
+        all_bands = load_band_files(SEC_LIST_DIR)
+        all_hits, all_hit_days = load_hit_files(PRICE_BAND_HITS_DIR)
+        bands_by = {s: g for s, g in all_bands.groupby("SYMBOL", sort=False)}
+        hits_by = {s: g for s, g in all_hits.groupby("SYMBOL", sort=False)}
+        for symbol in full_symbols:
+            features = compute_circuit_features(spines[symbol], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), all_hit_days, sessions)
+            features.insert(0, "symbol", symbol)
+            write_parquet_atomic(features[OUTPUT_COLUMNS], CIRCUIT_FEATURES_DIR / f"{symbol}.parquet")
+            out["full"] += 1
+    inc.write_inputs(CIRCUIT_FEATURES_DIR, record)
+    inc.write_watermark(CIRCUIT_FEATURES_DIR, day)
+    return out
+
+
 def run_circuits_pipeline(resume: bool = True, inferred_by_symbol: dict[str, pd.DataFrame] | None = None,
                           list_orphans_only: bool = False) -> dict:
     """One Parquet per symbol, row-aligned to its Stage 4 rows, checkpointed after each symbol. Rerun with resume=False whenever the
@@ -157,8 +265,8 @@ def run_circuits_pipeline(resume: bool = True, inferred_by_symbol: dict[str, pd.
     sessions = trading_sessions()
     symbols = list_universe_symbols()
     prune_orphaned_symbol_files(CIRCUIT_FEATURES_DIR, symbols, list_only=list_orphans_only)
-    all_bands = load_band_files()
-    all_hits, hit_days = load_hit_files()
+    all_bands = load_band_files(SEC_LIST_DIR)
+    all_hits, hit_days = load_hit_files(PRICE_BAND_HITS_DIR)
     bands_by, hits_by = ({s: g for s, g in all_bands.groupby("SYMBOL", sort=False)}, {s: g for s, g in all_hits.groupby("SYMBOL", sort=False)})
     empty_bands = pd.DataFrame(columns=["DATE", "BAND_PCT", "IS_NO_BAND"])
     empty_hits = pd.DataFrame(columns=["DATE", "HIT"])
@@ -167,16 +275,23 @@ def run_circuits_pipeline(resume: bool = True, inferred_by_symbol: dict[str, pd.
     logger.info(f"circuits pipeline: {len(symbols):,} symbols, {len(completed):,} done, {len(remaining):,} remaining; "
                 f"{len(all_bands):,} band rows over {all_bands['DATE'].nunique():,} files, {len(all_hits):,} hit rows over {len(hit_days):,} lists")
     rows = with_band = with_hits = 0
+    market_last = None
     for symbol in tqdm(remaining, desc="circuit features"):
         features = compute_circuit_features(load_date_spine(symbol), bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits),
                                             hit_days, sessions, (inferred_by_symbol or {}).get(symbol))
         features.insert(0, "symbol", symbol)
         write_parquet_atomic(features[OUTPUT_COLUMNS], CIRCUIT_FEATURES_DIR / f"{symbol}.parquet")
+        if len(features):
+            market_last = features["date"].max() if market_last is None else max(market_last, features["date"].max())
         rows += len(features)
         with_band += int((~features["is_missing_circuit_band"]).sum())
         with_hits += int((~features["is_missing_circuit_hits"]).sum())
         completed.add(symbol)
         _save_checkpoint(completed)
+    # R26c: only a run that wrote every symbol proves which inputs the whole output was built from
+    if market_last is not None and len(remaining) == len(symbols) and not inferred_by_symbol:
+        inc.write_inputs(CIRCUIT_FEATURES_DIR, _input_record(market_last))
+        inc.write_watermark(CIRCUIT_FEATURES_DIR, market_last)
     summary = {"symbols_written": len(remaining), "rows": rows, "rows_with_band": with_band, "rows_with_hits": with_hits}
     logger.success(f"circuits pipeline complete: {summary}")
     return summary
@@ -186,5 +301,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LYNX Stage 10 — circuits feature block")
     parser.add_argument("--no-resume", action="store_true", help="ignore checkpoint, recompute all")
     parser.add_argument("--list-orphans-only", action="store_true", help="orphans are listed, not deleted; normal processing continues")
+    parser.add_argument("--incremental", action="store_true", help="R26c daily path: append --day; full path for --changed-file symbols and any failed precondition")
+    parser.add_argument("--day")
+    parser.add_argument("--changed-file")
     args = parser.parse_args()
+    if args.incremental:
+        if not args.day or not args.changed_file:
+            parser.error("--incremental needs --day and --changed-file")
+        logger.info(f"circuits incremental {args.day}: " + str(run_circuits_incremental(args.day, inc.read_changed_file(Path(args.changed_file), args.day))))
+        raise SystemExit(0)
     run_circuits_pipeline(resume=not args.no_resume, list_orphans_only=args.list_orphans_only)

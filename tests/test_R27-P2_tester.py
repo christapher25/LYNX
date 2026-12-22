@@ -218,7 +218,7 @@ def script(tmp_path, monkeypatch):
     monkeypatch.setattr(pp.tracking, "require_mlflow", lambda: None)
     monkeypatch.setattr(pp.tracking, "Tracker", _Tracker)
     stamps = iter(f"20261216_00000{i}" for i in range(10))
-    monkeypatch.setattr(pp.time, "strftime", lambda fmt: next(stamps))
+    monkeypatch.setattr(pp, "run_folder_name", lambda: next(stamps))
     base = ["--device", "cpu", "--skip-gates", "--out-root", str(tmp_path / "out"), "--mlflow-uri", (tmp_path / "ml").as_uri(), "--batch", "4"]
     return pp, base, tmp_path / "out"
 

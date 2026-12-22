@@ -75,6 +75,7 @@ from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.util import parse_url
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from data.ingest_common import get_logger, write_parquet_atomic, Manifest, DayRecord
+from data.ist_clock import now_ist, today_ist
 
 OUTPUT_DIR = PROJECT_ROOT / "data" / "raw" / "corporate_actions"
 MANIFEST_PATH = PROJECT_ROOT / "data" / "raw" / "_manifests" / "corporate_actions.jsonl"
@@ -411,7 +412,7 @@ def get_universe_from_bhavcopy() -> dict[str, tuple[int, int]]:
 
     # Pad one year either side to cover the monthly-sampling gap.
     return {
-        sym: (max(2000, first_seen[sym] - 1), min(date.today().year, last_seen[sym] + 1))
+        sym: (max(2000, first_seen[sym] - 1), min(_today().year, last_seen[sym] + 1))
         for sym in first_seen
     }
 
@@ -684,7 +685,7 @@ def parse_nse_date(s: str) -> pd.Timestamp | None:
 
 
 def _today() -> date:
-    return date.today()
+    return today_ist()
 
 
 def ingest_symbol(
@@ -767,7 +768,7 @@ def process_symbol(symbol: str, sym_start: int, sym_end: int) -> dict:
 def main(start_year: int = 2000, end_year: int | None = None) -> int:
     """Full (bootstrap) scan. Returns 0, or EXIT_NSE_UNREACHABLE when the circuit breaker stopped the run."""
     if end_year is None:
-        end_year = date.today().year
+        end_year = _today().year
 
     logger = get_logger("corporate_actions", LOG_DIR)
     manifest = Manifest(MANIFEST_PATH)
@@ -1175,7 +1176,7 @@ def cli(argv=None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
+    stamp = now_ist().strftime("%Y%m%d_%H%M%S")
     sink = log.add(LOG_DIR / f"corporate_actions_refresh_{stamp}.log", level="INFO", encoding="utf-8")      # the scan's own log
     try:
         summary = run_refresh(args.refresh_from, symbols=args.symbols)

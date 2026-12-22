@@ -316,3 +316,41 @@ PRISM_PREREG §4 rules 1 to 4 stand unchanged. A1 adds:
 - Winsorisation and median imputation use training-fold statistics only (test: changing a test-fold value changes nothing in the fitted constants).
 - A candidate with no full encoder window is absent, never zero-filled.
 - Scores are identical whether or not the LLM or KG exist (no LLM in the decision path). Event features enter only through a later amendment.
+
+### A1.7 Clarifications (owner decision 2026-12-16 12:40; no frozen value changed)
+
+**C1. NSE window count (section 2 table).**
+- The table's NSE figure counted windows without the frozen gap rule (section 1.2: a window may not span a gap over 30 calendar days) and without the prior-close row.
+- Recomputed by LEAD on 2026-12-16, on the same files, for all dates:
+
+| Count | NSE windows |
+|---|---|
+| Table's formula on all rows | 1,438,838 |
+| Without the prior-close row | 1,438,256 |
+| Series split at gaps over 30 days | 1,220,071 |
+| P1's index (`prism/windows.py`) | 1,218,852 |
+
+- The difference is the gap rule: NSE series have suspension and pre-listing gaps; US and index counts match the table exactly.
+- **The frozen 30-day gap rule governs; the table's figure was wrong.** Fold counts reported for runs are P1's.
+
+**C2. Warm start of the head (A1.1 step 4).**
+- A ridge on x (about 330 dimensions with missing flags) cannot initialise a final linear layer that reads h (64 dimensions).
+- **Reading (a), approved:** score_i = w_ridge · x_i + v · h_i.
+  - w_ridge is initialised from the ridge (alpha 10) and then trained.
+  - v (64 -> 1) is initialised to **zero**, so step-0 scores equal the ridge scores exactly.
+  - ListNet then trains both paths. The R-GAT layers keep their identity-like (residual) initialisation.
+- **Ridge features** are standardised with means and standard deviations from the **training fold only**. Missing flags are left as 0/1, unstandardised. The same constants apply at inference.
+- The G0 (no graph) and A14 (no z) ablations use the same construction with the corresponding path removed.
+
+**C3. "Shuffled by date" (A1.2 training).**
+- The epoch order of the fold's decision dates is shuffled by the run seed.
+- One decision date (its whole candidate list) is one ListNet gradient step, a batch of one date.
+
+C2 and C3 are committed before any real fold of P3 runs.
+
+### A1.8 Clarification (owner decision D-1, 2026-12-22; no frozen value changed, no real fold has run)
+
+**C4. The graph network's input is standardised too.** C2 named only the ridge features. The R-GAT reads the same features, so it uses the same standardised values.
+- One set of training-fold constants, from the training rows whose label is already known, serves both paths. The same constants apply at inference. Missing flags stay 0/1.
+- A feature that is constant in the training fold is centred and not scaled.
+- The standard deviation is the population one (ddof 0).

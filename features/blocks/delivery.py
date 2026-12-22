@@ -70,6 +70,7 @@ from config import (
     DELIVERY_FEATURES_CHECKPOINT,
     DELIVERY_FEATURES_DIR,
 )
+from data import incremental as inc
 from data.ingest_common import write_parquet_atomic
 from features.blocks.common import prune_orphaned_symbol_files
 from signals.indicators import list_universe_symbols
@@ -286,6 +287,105 @@ def _save_checkpoint(completed: set[str]) -> None:
     }))
 
 
+LOOKBACK_ROWS = 20          # the longest look-back of the four features: shift(20) and the trailing-20 window need the 20 rows before D
+MAX_WINDOW_DAYS = 90        # a symbol whose 21-row window reaches further back than this (suspended for months) takes the full path
+
+
+def run_delivery_incremental(day, changed=frozenset(), list_orphans_only: bool = True) -> dict:
+    """R26c daily path. For every symbol whose adjusted panel gained D: compute D's row from the last LOOKBACK_ROWS + 1 panel rows and the raw delivery
+    files of that window only, and append it to the existing feature file. FULL path (through the unchanged pipeline code) for: a symbol whose corporate
+    actions changed, a missing or inconsistent feature file, a window longer than MAX_WINDOW_DAYS, and EVERYTHING when the watermark is not the previous
+    session or a window file holds rows of another date (the stale-file rule: dated by rows, never by name, so the window is proven clean first)."""
+    day = pd.Timestamp(day).normalize()
+    symbols = list_universe_symbols()
+    prune_orphaned_symbol_files(DELIVERY_FEATURES_DIR, symbols, list_only=list_orphans_only)
+    out = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
+
+    panels = {s: load_price_panel(s) for s in symbols}
+    market_dates = sorted({d for p in panels.values() for d in p["date"]})
+    earlier = [d for d in market_dates if d < day]
+    prev = earlier[-1].date() if earlier else None
+    ok, why = inc.check_watermark(DELIVERY_FEATURES_DIR, day, prev)
+    window_start = None
+    todo = []
+    for symbol in symbols:
+        panel = panels[symbol]
+        reason = None
+        path = DELIVERY_FEATURES_DIR / f"{symbol}.parquet"
+        if not ok:
+            reason = why
+        elif symbol in changed:
+            reason = "its corporate actions changed"
+        elif not path.exists():
+            reason = "no feature file yet"
+        else:
+            existing = pd.read_parquet(path)
+            have_d = bool(len(existing)) and existing["date"].iloc[-1] == day
+            base = existing.iloc[:-1] if have_d else existing
+            aligned = panel[panel["date"] < day].reset_index(drop=True)
+            if list(existing.columns) != OUTPUT_COLUMNS:
+                reason = "the feature file's columns differ"
+            elif len(base) != len(aligned) or (len(base) and base["date"].iloc[-1] != aligned["date"].iloc[-1]):
+                reason = "the feature file does not end where the price panel does before D"
+        if reason is None and len(panel) and panel["date"].iloc[-1] != day:
+            out["untouched"] += 1                                     # no D row in the price panel: a full rebuild has none either
+            continue
+        if reason is None:
+            start = panel["date"].iloc[max(0, len(panel) - LOOKBACK_ROWS - 1)]
+            if (day - start).days > MAX_WINDOW_DAYS:
+                reason = f"the {LOOKBACK_ROWS + 1}-row window starts {start.date()}, more than {MAX_WINDOW_DAYS} days back"
+            else:
+                window_start = start if window_start is None else min(window_start, start)
+        if reason is not None:
+            inc.log_fallback("delivery", symbol, reason)
+            out["reasons"][symbol] = reason
+        else:
+            todo.append(symbol)
+    full_symbols = sorted(out["reasons"])
+
+    if todo:
+        files = [DELIVERY_DIR / f"{d.date().isoformat()}.parquet" for d in market_dates if window_start <= d <= day]
+        rows, unclean = [], []
+        for f in sorted(files):
+            if not f.exists():
+                continue
+            frame = read_delivery_file(f)
+            if len(frame) and frame["date"].iloc[0].strftime("%Y-%m-%d") != f.stem:
+                unclean.append(f.stem)
+            rows.append(frame)
+        # a file named later than a window date can hold that date's rows (stale re-serve): the window files must carry their own dates
+        if unclean:
+            reason = f"window file(s) {unclean} hold rows of another date"
+            inc.log_fallback("delivery", None, reason)
+            for s in todo:
+                out["reasons"][s] = reason
+            full_symbols = sorted(out["reasons"])
+            todo = []
+    if todo:
+        win = pd.concat(rows, ignore_index=True).drop(columns="source_file") if rows else pd.DataFrame(columns=["symbol", "series", "date", "deliv_qty", "deliv_per", "volume"])
+        win = _collapse_duplicate_observations(win[win["series"] == DELIVERY_SERIES]).sort_values(["symbol", "date"])
+        by = {s: g for s, g in win.groupby("symbol", sort=False)}
+        for symbol in todo:
+            panel = panels[symbol]
+            tail = panel.iloc[max(0, len(panel) - LOOKBACK_ROWS - 1):].reset_index(drop=True)
+            new = build_symbol_features(symbol, tail, by.get(symbol)).iloc[[-1]]
+            existing = pd.read_parquet(DELIVERY_FEATURES_DIR / f"{symbol}.parquet")
+            if len(existing) and existing["date"].iloc[-1] == day:
+                existing = existing.iloc[:-1]
+            joined = pd.concat([existing, new], ignore_index=True).astype(existing.dtypes.to_dict())
+            write_parquet_atomic(joined, DELIVERY_FEATURES_DIR / f"{symbol}.parquet")
+            out["appended"] += 1
+    if full_symbols:
+        delivery = load_delivery()
+        by_symbol = {s: g for s, g in delivery.groupby("symbol", sort=False)}
+        for symbol in full_symbols:
+            features = build_symbol_features(symbol, panels[symbol], by_symbol.get(symbol))
+            write_parquet_atomic(features, DELIVERY_FEATURES_DIR / f"{symbol}.parquet")
+            out["full"] += 1
+    inc.write_watermark(DELIVERY_FEATURES_DIR, day)
+    return out
+
+
 def run_delivery_pipeline(resume: bool = True, list_orphans_only: bool = False) -> dict:
     """
     Compute and write delivery features for every symbol in the historical universe, one Parquet
@@ -304,6 +404,7 @@ def run_delivery_pipeline(resume: bool = True, list_orphans_only: bool = False) 
     )
 
     rows = rows_with_delivery = rows_quarantined = 0
+    market_last = None
     unjoined_dates: Counter = Counter()
     quarantined_dates: Counter = Counter()
     no_delivery_symbols: list[str] = []
@@ -313,6 +414,8 @@ def run_delivery_pipeline(resume: bool = True, list_orphans_only: bool = False) 
         sym_delivery = by_symbol.get(symbol)
         features = build_symbol_features(symbol, panel, sym_delivery)
         write_parquet_atomic(features, DELIVERY_FEATURES_DIR / f"{symbol}.parquet")
+        if len(panel):
+            market_last = panel["date"].max() if market_last is None else max(market_last, panel["date"].max())
 
         rows += len(features)
         rows_with_delivery += int((~features["is_missing_delivery"]).sum())
@@ -336,6 +439,8 @@ def run_delivery_pipeline(resume: bool = True, list_orphans_only: bool = False) 
         "delivery_rows_off_panel_by_date": dict(unjoined_dates.most_common(12)),
         "symbols_without_any_delivery": len(no_delivery_symbols),
     }
+    if remaining and market_last is not None:
+        inc.write_watermark(DELIVERY_FEATURES_DIR, market_last)               # R26c: complete through the market's last panel date
     logger.success(f"delivery pipeline complete: {summary}")
     return summary
 
@@ -344,5 +449,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LYNX Stage 10 — delivery feature block")
     parser.add_argument("--no-resume", action="store_true", help="ignore checkpoint, recompute all")
     parser.add_argument("--list-orphans-only", action="store_true", help="orphans are listed, not deleted; normal processing continues")
+    parser.add_argument("--incremental", action="store_true", help="R26c daily path: append --day; full path for --changed-file symbols and any failed precondition")
+    parser.add_argument("--day")
+    parser.add_argument("--changed-file")
     args = parser.parse_args()
+    if args.incremental:
+        if not args.day or not args.changed_file:
+            parser.error("--incremental needs --day and --changed-file")
+        logger.info(f"delivery incremental {args.day}: " + str(run_delivery_incremental(args.day, inc.read_changed_file(Path(args.changed_file), args.day),
+                                                                                       list_orphans_only=True)))
+        raise SystemExit(0)
     run_delivery_pipeline(resume=not args.no_resume, list_orphans_only=args.list_orphans_only)

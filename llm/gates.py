@@ -1,10 +1,16 @@
 """Resource and co-residence gates (L1 item 8): refuse when another job is running (a PRISM training job or a data job; the one-job-at-a-time rule),
-when free RAM is under 3 GB, or, for the real backend, when free VRAM is under 3.2 GB."""
+when free RAM is under 3 GB, or, for the real backend, when free VRAM is under 3.2 GB. A real training run is also not started between 20:30 and
+23:00 IST."""
 from __future__ import annotations
+
+from datetime import time
+
+from data.ist_clock import IST, now_ist
 
 MIN_FREE_RAM_GB = 3.0
 MIN_FREE_VRAM_GB = 3.2
 OWN_JOB_NAMES = frozenset({"llm_extract"})
+NO_GPU_FROM, NO_GPU_UNTIL = time(20, 30), time(23, 0)      # IST: kept free for the daily refresh and the forward log
 
 
 class GateRefused(RuntimeError):
@@ -40,7 +46,9 @@ def free_vram_gb() -> float | None:
         return None
 
 
-def check_gates(*, real_backend: bool, jobs=running_jobs, ram=free_ram_gb, vram=free_vram_gb) -> None:
+def check_gates(*, real_backend: bool, real_training: bool = False, jobs=running_jobs, ram=free_ram_gb, vram=free_vram_gb, now=now_ist) -> None:
+    if real_training and NO_GPU_FROM <= now().astimezone(IST).time() < NO_GPU_UNTIL:      # a run already going is not stopped here
+        raise GateRefused(f"no real training run starts between {NO_GPU_FROM:%H:%M} and {NO_GPU_UNTIL:%H:%M} IST")
     busy = jobs()
     if busy:
         raise GateRefused(f"another job is running: {', '.join(sorted(busy))} (no extraction beside a PRISM training or data job)")

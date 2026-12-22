@@ -27,11 +27,13 @@ FNO_BHAVCOPY_DIR = RAW_DATA_DIR / "fno_bhavcopy"
 FNO_BAN_DIR = RAW_DATA_DIR / "fno_ban"
 NSDL_FPI_DIR = RAW_DATA_DIR / "nsdl_fpi"
 SEC_LIST_DIR = RAW_DATA_DIR / "sec_list"             # daily security list: the price band per security per date
+SEC_NAMES_DIR = RAW_DATA_DIR / "sec_names"           # SEC-NAMES: the company name the same list carried on each date
 PRICE_BAND_HITS_DIR = RAW_DATA_DIR / "price_band_hits"   # PR-zip bh file: securities that hit their band that day
 SHP_DIR = RAW_DATA_DIR / "shp"                       # per-symbol shareholding-pattern filings with promoter encumbrance
 FII_DII_DIR = RAW_DATA_DIR / "fii_dii"
 DELIVERY_DIR = RAW_DATA_DIR / "delivery"
 ANNOUNCEMENTS_DIR = RAW_DATA_DIR / "announcements"
+ANNOUNCEMENTS_PROVISIONAL_DIR = RAW_DATA_DIR / "_announcements_provisional"   # ANN-1: the unfinished day, read by the daily corporate-actions step only
 # R27-L0: hand-labelling samples and labels (teammates' notes; ignored by git).
 LABELING_DIR = Path(os.getenv("LYNX_LABELING_DIR") or DATA_ROOT / "labeling")
 
@@ -112,6 +114,7 @@ def _require_database_url() -> str:
 # The read-only API serves this one file and computes nothing. The token-hash file and the allowed origins come from .env, lazily
 # (below): importing config never needs them. API_TOKEN_HASHES_PATH has no default: unset -> None -> every protected endpoint 503.
 SIGNAL_SNAPSHOT_PATH = PROCESSED_DATA_DIR / "signal_snapshot" / "latest.json"
+ENROLMENT_CODE_TTL_S = 3600                          # P-ENROL: a single-use enrolment code lives this long (never over 24 h)
 
 
 def _api_token_hashes_path():
@@ -156,6 +159,22 @@ def _git_tracks_uncached(path: Path, root: Path) -> bool:
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
+
+def _snapshot_path_setting(name: str, outside_repo: bool):
+    """P-EXPORT: a path from .env with NO default (unset or blank -> None). The signing key must lie outside the repository (the error names the
+    variable, never the value). The public trusted-key file may be anywhere."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    if outside_repo:
+        try:
+            path.resolve().relative_to(PROJECT_ROOT.resolve())
+        except ValueError:
+            return path
+        raise RuntimeError(f"{name} points inside the repository; the signing key must live outside it")
+    return path
+
 
 def _api_allowed_origins() -> list[str]:
     origins = [o.strip() for o in os.getenv("API_ALLOWED_ORIGINS", "").split(",") if o.strip()]
@@ -213,6 +232,12 @@ def __getattr__(name: str):
         return _require_database_url()
     if name == "API_TOKEN_HASHES_PATH":
         return _api_token_hashes_path()
+    if name == "SNAPSHOT_SIGNING_KEY_FILE":
+        return _snapshot_path_setting("SNAPSHOT_SIGNING_KEY_FILE", outside_repo=True)
+    if name == "SNAPSHOT_TRUSTED_KEYS_PATH":
+        return _snapshot_path_setting("SNAPSHOT_TRUSTED_KEYS_PATH", outside_repo=False)
+    if name == "SNAPSHOT_KEY_ID":
+        return (os.environ.get("SNAPSHOT_KEY_ID") or "").strip() or None
     if name == "ACCOUNTING_RETENTION_YEARS":
         return _accounting_retention_years()
     if name == "LYNX_ENV":

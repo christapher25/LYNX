@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import LOG_DIR, MANIFEST_DIR, NSDL_FPI_DIR
 from data.ingest_common import DayRecord, Manifest, get_logger, write_parquet_atomic
+from data.ist_clock import today_ist
 
 URL = "https://www.fpi.nsdl.co.in/web/Reports/Archive.aspx"
 FIRST_DAILY = date(1999, 1, 1)         # 1998-12-31 is a cumulative seed row, not a day (probed 2026-09-24)
@@ -326,7 +327,7 @@ def run(start: date = FIRST_DAILY, end: date | None = None, refresh_months: int 
         refetch_start_month: bool = False) -> dict:
     """Resumable monthly backfill. A month's file is skipped once written, except the newest `refresh_months` and, with
     `refetch_start_month` (used by scripts/run_data_refresh.py, R20-11), the first month of the range."""
-    today = end or date.today()
+    today = end or today_ist()
     logger = get_logger("nsdl_fpi", LOG_DIR)
     manifest = Manifest(MANIFEST_PATH)
     NSDL_FPI_DIR.mkdir(parents=True, exist_ok=True)
