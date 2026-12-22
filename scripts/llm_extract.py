@@ -3,7 +3,8 @@
     python -m scripts.llm_extract --input announcements.parquet --symbol-master master.csv --dry-run --limit 100
     python -m scripts.llm_extract --resume <run folder>          # continue an interrupted run (same folder, same input)
 
-Input columns: id, symbol, isin, published_at (timezone-aware), text. The folder holds run.json (input hash, code commit, config hash, model),
+Input columns: id, symbol, isin, published_at (timezone-aware), text; or the labelling tool's item file (item_id, ticker, published_at in IST,
+text; the ISIN comes from the symbol master). --only test|tune takes the ids of the committed split. The folder holds run.json (input hash, code commit, config hash, model),
 ledger.jsonl (one line per item: event, non_event, dropped or refused with its reason), events.jsonl, checkpoint.json (ids done, atomic after
 every item) and, at the end, events.parquet. Gates: another running job, free RAM < 3 GB, and for the real backend free VRAM < 3.2 GB.
 --dry-run uses the deterministic fake backend and skips the resource gates (no model is loaded). The real backend is LEAD's first run."""
@@ -22,8 +23,10 @@ import pandas as pd
 
 import config
 from llm import backend as backend_mod
-from llm import gates, prompt as prompt_mod
+from llm import evaluate as ev
+from llm import gates, invariance, prompt as prompt_mod, testlock
 from llm.extract import Extractor, Item, SymbolMaster
+from scripts.llm_prompt_dev import resolve_template
 
 EXIT_OK, EXIT_REFUSED, EXIT_BAD_INPUT = 0, 2, 3
 COLUMNS = ["id", "symbol", "isin", "published_at", "text"]
@@ -61,8 +64,16 @@ def config_hash(template: str, model: dict) -> str:
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
-def load_items(path: Path) -> list[Item]:
+def load_items(path: Path, master=None) -> list[Item]:
     frame = _read_table(path)
+    if {"item_id", "ticker"} <= set(frame.columns) and master is not None:          # the labelling tool's item file
+        isins = dict(zip(master.frame["symbol"], master.frame["isin"]))
+        frame = frame.rename(columns={"item_id": "id", "ticker": "symbol"})
+        frame["isin"] = frame["symbol"].map(isins).fillna("")
+        stamps = pd.to_datetime(frame["published_at"])
+        if stamps.dt.tz is None:
+            frame["published_at"] = stamps.dt.tz_localize("Asia/Kolkata")          # NSE publishes in IST
+        frame["text"] = frame["text"].fillna("")
     if set(COLUMNS) - set(frame.columns):
         raise ValueError(f"input lacks columns {sorted(set(COLUMNS) - set(frame.columns))}")
     stamps = pd.to_datetime(frame["published_at"])
@@ -119,12 +130,13 @@ def _build_parquet(folder: Path) -> int:
     return len(frame)
 
 
-def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) -> int:
+def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, split=None, dev_log=None, ledger_dir=None, repo_root=None) -> int:
     ap = argparse.ArgumentParser(description="L1 announcement extraction batch job")
     ap.add_argument("--input")
     ap.add_argument("--symbol-master")
     ap.add_argument("--out-root", default=None)
-    ap.add_argument("--template", default="A", choices=sorted(prompt_mod.TEMPLATES))
+    ap.add_argument("--template", default="A", help="A, C, or the template file picked in the development log")
+    ap.add_argument("--only", default=None, choices=["test", "tune"])
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--resume", default=None, help="an existing run folder")
@@ -145,7 +157,8 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
         if sha256_file(input_path) != meta["input_sha256"]:
             print("refused: the input file changed since the run started", file=sys.stderr)
             return EXIT_BAD_INPUT
-        template, limit = meta["template"], meta["limit"]
+        template, limit, only = meta["template"], meta["limit"], meta.get("only")
+        template_arg = meta.get("template_file") or template
         if meta.get("symbol_master_sha256") and sha256_file(master_path) != meta["symbol_master_sha256"]:
             print("refused: the symbol master changed since the run started", file=sys.stderr)
             return EXIT_BAD_INPUT
@@ -153,11 +166,30 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
         if not args.input or not args.symbol_master:
             ap.error("--input and --symbol-master are required (or --resume)")
         input_path, master_path = Path(args.input), Path(args.symbol_master)
-        template, limit = args.template, args.limit
+        template_arg, limit, only = args.template, args.limit, args.only
         folder = None
     try:
-        items = load_items(input_path)
+        template = resolve_template(template_arg, dev_log)
+        if args.resume and meta.get("template_sha256") not in (None, invariance.template_sha(template)):
+            raise ValueError("the template changed since the run started")
         master = SymbolMaster(_read_table(master_path))
+        items = load_items(input_path, master)
+        locked = split or ev.load_split()
+        if only is None and {i.id for i in items} & locked["test"]:
+            raise ValueError("the input holds locked test items: they are read only with --only test")
+        if only == "test":
+            if args.dry_run:
+                raise ValueError("no dry run over the test items")
+            runs = testlock.runs_path(ledger_dir)
+            earlier = testlock.read_runs(runs)
+            mine = args.resume and len(earlier) == 1 and earlier[0]["run"] == Path(args.resume).resolve().name
+            if earlier and not (mine and not (Path(args.resume) / "events.parquet").exists()):
+                raise ValueError("the test items were already run: only the same unfinished run may be resumed")
+        if only:
+            wanted = locked[only]
+            items = [i for i in items if i.id in wanted]
+            if len(items) != len(wanted):
+                raise ValueError(f"the input lacks {len(wanted) - len(items)} item(s) of the split's {only} ids")
     except (ValueError, OSError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_BAD_INPUT
@@ -171,6 +203,14 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
         if have != meta["model"]:
             print(f"refused: the backend {have} is not the run's model {meta['model']}", file=sys.stderr)
             return EXIT_BAD_INPUT
+    if only == "test":
+        values = {"template_sha256": invariance.template_sha(template), "model_id": backend.model_id, "model_revision": backend.model_revision,
+                  "settings_sha256": invariance.settings_sha(backend.adapter_sha256), "symbol_master_sha256": sha256_file(master_path)}
+        try:
+            testlock.check_config(values, repo_root or config.PROJECT_ROOT)
+        except testlock.LockRefused as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return EXIT_REFUSED
     if sessions is None:
         from data.trading_calendar import trading_sessions
         sessions = trading_sessions()
@@ -185,9 +225,13 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
         folder = root / f"run_{stamp}_{input_hash[:8]}_{chash[:8]}"
         folder.mkdir()                                        # exist_ok is False: a second run never writes into the first one's folder
         _atomic_write(folder / "run.json", json.dumps({
-            "input": str(input_path), "input_sha256": input_hash, "symbol_master": str(master_path), "symbol_master_sha256": sha256_file(master_path), "template": template, "limit": limit,
+            "input": str(input_path), "input_sha256": input_hash, "only": only,
+            "template_file": None if template_arg in ("A", "C") else str(Path(template_arg).resolve()),
+            "template_sha256": invariance.template_sha(template), "settings_sha256": invariance.settings_sha(backend.adapter_sha256), "symbol_master": str(master_path), "symbol_master_sha256": sha256_file(master_path), "template": template, "limit": limit,
             "code_commit": _commit(), "config_hash": chash, "model": model, "dry_run": bool(args.dry_run),
             "started_at": datetime.now(timezone.utc).isoformat()}, indent=1, sort_keys=True))
+    if only == "test" and not args.resume:                                 # recorded before the first item is read by the model
+        testlock.record_start(testlock.runs_path(ledger_dir), folder, {**values, "input_sha256": sha256_file(input_path), "code_commit": _commit()})
     done = _done_ids(folder)
     extractor = Extractor(backend, master, sessions, template_id=template, clock=clock)
     counts = {"event": 0, "non_event": 0, "dropped": 0, "refused": 0, "answer_cut": 0}

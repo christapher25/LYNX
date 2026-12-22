@@ -44,12 +44,13 @@ class World:
         self.split, self.log, self.out = ev.load_split(split_csv, split_json), tmp_path / "log.jsonl", tmp_path / "report.json"
 
     def ledger(self, status=None):
-        return D.synthetic_ledger(self.labels, self.pred, status)
+        return D.synthetic_ledger(self.labels, self.pred, status, input_sha=self.split["hashes"]["items"])
 
     def run(self, *extra, role="test", gold=None, out=True, ledger=True):
         args = ["--gold", str(gold or self.labels), "--items", str(self.items), "--pred", str(self.pred), "--role", role, "--bootstrap", "20"]
         args += ["--out", str(self.out)] if out else []
         args += ["--ledger", ledger if isinstance(ledger, str) else self.ledger()] if ledger and role == "test" else []
+        args += ["--invariance", str(self.dir / "invariance.json")] if ledger and role == "test" else []
         return cli.main(args + [str(x) for x in extra], invariance_changes=[], log_path=self.log, split=self.split)
 
     def report(self):

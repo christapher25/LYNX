@@ -296,6 +296,7 @@ LLM_MODEL_REVISION = None                           # the repository revision ha
 LLM_WEIGHTS_DIR = Path(os.getenv("LYNX_LLM_WEIGHTS_DIR") or DATA_ROOT / "llm_weights")   # outside git; never inside the labeling folder
 LLM_OUTPUT_DIR = Path(os.getenv("LYNX_LLM_OUTPUT_DIR") or PROCESSED_DATA_DIR / "llm")    # one new versioned folder per extraction run
 LLM_MLFLOW_URI = (LLM_OUTPUT_DIR / "mlruns").as_uri()                                  # L3: local MLflow file store (OWNER AA.2); no server, nothing leaves the machine
+LLM_LEDGER_DIR = PROJECT_ROOT / "docs" / "llm" / "ledger"    # the test openings, the test run and the prompt versions: git-tracked, NO override
 
 # ── Directory creation ───────────────────────────────────────────
 def ensure_directories() -> None:

@@ -31,7 +31,7 @@ EXIT_OK, EXIT_REFUSED = 0, 2
 
 
 def default_log_path() -> Path:
-    return Path(config.LLM_OUTPUT_DIR) / "prompt_dev.jsonl"
+    return Path(config.LLM_LEDGER_DIR) / "prompt_dev.jsonl"
 
 
 def read_log(path: Path) -> list[dict]:
@@ -65,6 +65,19 @@ def load_dev(gold_path, items_path, split: dict) -> tuple[dict, dict]:
     return gold, rows
 
 
+def resolve_template(arg: str, log_path=None) -> str:
+    """The template id for `arg`: A or C as built in, or a template file, accepted only when its SHA-256 is the version picked in the development log."""
+    if arg in ("A", "C"):
+        return arg
+    text = Path(arg).read_text(encoding="utf-8")
+    best = pick(read_log(Path(log_path or default_log_path())))
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != best["template_sha256"]:
+        raise ev.EvalRefused(f"{Path(arg).name} is not the template picked in the development log (version {best['version']})")
+    template_id = f"v{best['version']}"
+    prompt_mod.TEMPLATES[template_id] = text
+    return template_id
+
+
 def refuse_item_text(template: str, items_path) -> None:
     """Every item's text is compared (none is sent anywhere): line breaks, spacing and case do not hide a copy."""
     flat = lambda t: " ".join(str(t).split()).casefold()                   # noqa: E731
@@ -75,20 +88,23 @@ def refuse_item_text(template: str, items_path) -> None:
             raise ev.EvalRefused(f"the template holds the full item text of {item_id}; examples must be invented")
 
 
-def score(extractor: Extractor, gold: dict, rows: dict, isins: dict) -> tuple[int, int]:
-    """(correct type decisions, exact source_spans)."""
+def score(extractor: Extractor, gold: dict, rows: dict, isins: dict) -> tuple[int, int, dict]:
+    """(correct type decisions, exact source_spans, {dropped, refused, answer_cut: how many})."""
     types = spans = 0
+    unanswered = dict.fromkeys(ev.UNANSWERED, 0)
     for item_id in sorted(gold):
         row, g = rows[item_id], gold[item_id]
         stamp = pd.Timestamp(row["published_at"])
         stamp = stamp.tz_localize("Asia/Kolkata") if stamp.tzinfo is None else stamp               # NSE publishes in IST
         res = extractor.extract(Item(item_id, row["ticker"], isins.get(row["ticker"], ""), stamp.to_pydatetime(), row["text"]))
+        if res.status in unanswered:
+            unanswered[res.status] += 1
         if res.status == "non_event":
             types += g["is_event"] == "no"
         elif res.status == "event":
             types += g["is_event"] == "yes" and res.row["event_type"] == g["event_type"]
             spans += g["is_event"] == "yes" and res.row["source_span"] == g["source_span"]
-    return int(types), int(spans)
+    return int(types), int(spans), unanswered
 
 
 def main(argv=None, *, backend=None, sessions=None, split=None, log_path=None, openings_path=None, gate_fn=None) -> int:
@@ -107,6 +123,8 @@ def main(argv=None, *, backend=None, sessions=None, split=None, log_path=None, o
             best = pick(entries)
             print(f"version {best['version']} (template {best['template_sha256']}): {best['correct_types']}/20 types, {best['exact_spans']} exact spans")
             return EXIT_OK
+        if openings_path is None:
+            ev.refuse_old_openings()
         opened = Path(openings_path or ev.test_openings_path())
         if opened.exists() and opened.read_text(encoding="utf-8").strip():
             raise ev.EvalRefused("the locked test was already opened: the prompt is fixed")
@@ -134,7 +152,7 @@ def main(argv=None, *, backend=None, sessions=None, split=None, log_path=None, o
         if not builtin:
             prompt_mod.TEMPLATES[template_id] = text
         try:
-            correct, exact = score(Extractor(backend, master, sessions, template_id=template_id), gold, rows,
+            correct, exact, unanswered = score(Extractor(backend, master, sessions, template_id=template_id), gold, rows,
                                    dict(zip(master.frame["symbol"], master.frame["isin"])))
         finally:
             if not builtin:
@@ -143,15 +161,17 @@ def main(argv=None, *, backend=None, sessions=None, split=None, log_path=None, o
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     entry = {"version": version, "template_sha256": digest, "template": args.template if builtin else Path(args.template).name, "n": len(gold),
-             "correct_types": correct, "exact_spans": exact, "model_id": backend.model_id, "model_revision": backend.model_revision,
+             "correct_types": correct, "exact_spans": exact, "unanswered": unanswered, "model_id": backend.model_id, "model_revision": backend.model_revision,
              "at": datetime.now(timezone.utc).isoformat()}
+    counts = ", ".join(f"{k} {v}" for k, v in unanswered.items())
     if args.dry_run:
+        print(f"unanswered: {counts}")
         print(f"dry run (fake model), nothing written: {correct}/{len(gold)} types, {exact} exact spans")
         return EXIT_OK
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, sort_keys=True) + "\n")
-    print(f"version {version}: {correct}/{len(gold)} types, {exact} exact spans")
+    print(f"version {version}: {correct}/{len(gold)} types, {exact} exact spans; unanswered: {counts}")
     return EXIT_OK
 
 

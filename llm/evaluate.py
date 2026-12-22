@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from llm.schema import EVENT_TYPES
+from llm.schema import EVENT_TYPES, HORIZONS, MAGNITUDES, POLARITY_INT
 
 NOT_EVENT, RARE = "not_event", "rare"
 CLASSES = (*EVENT_TYPES, NOT_EVENT)
@@ -229,6 +229,37 @@ def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
             "intervals": intervals}
 
 
+RUN_KEYS = ("input_sha256", "template_sha256", "settings_sha256", "model")
+
+
+def load_run(ledger_path) -> dict:
+    """What identifies the extraction run whose ledger this is: the run.json beside it."""
+    try:
+        meta = json.loads(Path(ledger_path).with_name("run.json").read_text(encoding="utf-8"))
+        return {"input_sha256": meta["input_sha256"], "template_sha256": meta["template_sha256"], "settings_sha256": meta["settings_sha256"],
+                "model": {"id": meta["model"]["id"], "revision": meta["model"]["revision"]}}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise EvalRefused("no readable run.json of the extraction run beside the ledger") from None
+
+
+def load_invariance(path, run: dict | None) -> dict:
+    """The invariance result file: at least one fixture ran, and (when the run is known) with the run's model, revision, template and settings."""
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        out = {k: d[k] for k in ("model_id", "model_revision", "template_sha256", "settings_sha256", "fixtures", "changes")}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise EvalRefused("the invariance file is missing or unreadable") from None
+    if not isinstance(out["fixtures"], int) or out["fixtures"] < 1 or not isinstance(out["changes"], list):
+        raise EvalRefused("the invariance file records no fixture run")
+    if run is not None:
+        want = {"model_id": run["model"]["id"], "model_revision": run["model"]["revision"], "template_sha256": run["template_sha256"],
+                "settings_sha256": run["settings_sha256"]}
+        other = [k for k, v in want.items() if out[k] != v]
+        if other:
+            raise EvalRefused(f"the invariance file is from another run ({', '.join(other)} differ)")
+    return out
+
+
 UNANSWERED = ("dropped", "refused", "answer_cut")          # no answer from the model: the scoring reads them as not_event
 NO_ANSWER = "no_answer"                                    # no class at all, so it earns nothing anywhere
 
@@ -287,6 +318,17 @@ SINGLE_ANNOTATOR = "single annotator, agreement not measured"
 KAPPA_NOTED_BELOW = 0.6                # reported, never a block
 
 
+def _check_labels(name, item_id, row) -> None:
+    """The second file's values must be in the schema (an empty field is left unscored); a typo would otherwise read as a disagreement."""
+    value = {k: _clean(row.get(k)) for k in ("is_event", *FIELDS)}
+    allowed = {"is_event": ("yes", "no"), "event_type": EVENT_TYPES, "polarity": tuple(POLARITY_INT), "magnitude": MAGNITUDES, "horizon": HORIZONS}
+    value["polarity"] = _norm_pol(value["polarity"])
+    allowed["polarity"] = tuple(_norm_pol(v) for v in allowed["polarity"])
+    for field, v in value.items():
+        if (v or field == "is_event") and v not in allowed[field]:
+            raise EvalRefused(f"{name} {item_id}: {field} {row.get(field)!r} is outside the schema")
+
+
 def _labels(path) -> dict:
     out = {}
     for r in _rows(path):
@@ -305,6 +347,8 @@ def human_agreement(first_path, second_path, predictions: dict) -> dict:
     the model's kappa against the FIRST file (the gold) on the same items. No adjudication: the gold is always the first file."""
     from tools.labeling import agreement
     first, second = _labels(first_path), _labels(second_path)
+    for i, r in second.items():
+        _check_labels(Path(second_path).name, i, r)
     both = sorted(first.keys() & second.keys())
     human = agreement.report(Path(first_path), Path(second_path))
     model = {i: ({"is_event": "yes", **predictions[i]} if i in predictions else {"is_event": "no"}) for i in both}
@@ -411,11 +455,21 @@ def check_against_split(gold_ids, role: str, split: dict, gold_path, items_path)
 
 def test_openings_path() -> Path:
     import config
-    return Path(config.LLM_OUTPUT_DIR) / "test_openings.jsonl"
+    return Path(config.LLM_LEDGER_DIR) / "test_openings.jsonl"
+
+
+def refuse_old_openings() -> None:
+    """Openings were once kept under LLM_OUTPUT_DIR: a record there still counts, so nothing real runs while one exists."""
+    import config
+    old = Path(config.LLM_OUTPUT_DIR) / "test_openings.jsonl"
+    if old != test_openings_path() and old.exists() and old.read_text(encoding="utf-8").strip():
+        raise EvalRefused(f"a test opening is recorded under the old place ({old})")
 
 
 def earlier_openings(path, *, log_path=None) -> list:
     """The openings already logged for this file (by path or content). Reads only."""
+    if log_path is None:
+        refuse_old_openings()
     log = Path(log_path) if log_path else test_openings_path()
     resolved = str(Path(path).resolve())
     digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
