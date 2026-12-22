@@ -25,6 +25,7 @@ from vanta import m4
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_BEFORE_M4 = "e1f1400"                 # main when R22-3 started
+M1_AFTER_R25_1 = "072e524"
 
 
 # ---------------------------------------------------------------------------------------------------------------- seeds and constants
@@ -709,13 +710,15 @@ def test_report_refuses_a_cell_whose_runs_judge_different_weeks(tree):
 
 # ---------------------------------------------------------------------------------------------------------------- M3 untouched
 def test_m3_and_shared_files_are_unchanged():
-    files = ["scripts/run_m3.py", "vanta/m3.py", "scripts/run_baselines.py", "vanta/baselines.py", "vanta/m1.py", "vanta/m2.py",
+    files = ["scripts/run_m3.py", "vanta/m3.py", "scripts/run_baselines.py", "vanta/baselines.py", "vanta/m2.py",
              "scripts/run_m1.py", "scripts/run_m1b.py", "scripts/run_m2.py", "vanta/labels.py", "scripts/run_paper_log.py",
              "scripts/m4_inputs.py"]
-    try:
-        r = subprocess.run(["git", "diff", "--quiet", MAIN_BEFORE_M4, "--", *files], cwd=ROOT, capture_output=True)
-    except FileNotFoundError:
-        pytest.skip("git not available")
-    if r.returncode not in (0, 1):
-        pytest.skip(f"git diff could not run: {r.stderr.decode()[:200]}")
-    assert r.returncode == 0, "an M3 / shared file changed"
+    # vanta/m1.py changed in the approved R25-1 (01322e6, 072e524): it is pinned to its content after 072e524, so a further change still fails
+    for base, paths in ((MAIN_BEFORE_M4, files), (M1_AFTER_R25_1, ["vanta/m1.py"])):
+        try:
+            r = subprocess.run(["git", "diff", "--quiet", base, "--", *paths], cwd=ROOT, capture_output=True)
+        except FileNotFoundError:
+            pytest.skip("git not available")
+        if r.returncode not in (0, 1):
+            pytest.skip(f"git diff could not run: {r.stderr.decode()[:200]}")
+        assert r.returncode == 0, f"an M3 / shared file changed (against {base}: {paths})"
