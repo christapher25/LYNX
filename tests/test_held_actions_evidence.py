@@ -50,10 +50,10 @@ def test_a_bonus_and_split_in_one_line_are_both_counted_and_the_same_event_twice
     assert H.feed_factor(twice) == pytest.approx(0.2)
 
 
-def test_the_factor_applied_today_comes_from_the_adjusted_file_and_a_gap_is_counted_in_sessions():
+def test_the_adjusted_file_cross_check_and_a_gap_is_counted_in_sessions():
     adjusted = _px([("2024-01-05", 100.0, 100.0, 10.0), ("2024-01-16", 11.0, 100.0, 11.0)])
-    assert H.applied_factor(adjusted, "2024-01-08", "2024-01-16") == pytest.approx(0.1)
-    assert H.applied_factor(adjusted.iloc[:1], "2024-01-08", "2024-01-16") is None
+    assert H.adjusted_ratio(adjusted, "2024-01-08", "2024-01-16") == pytest.approx(0.1)
+    assert H.adjusted_ratio(adjusted.iloc[:1], "2024-01-08", "2024-01-16") is None
     sessions = [pd.Timestamp(d) for d in ("2024-01-05", "2024-01-08", "2024-01-09", "2024-01-16")]
     assert H.gap_sessions(sessions, "2024-01-05", "2024-01-16") == 3 and H.gap_sessions(sessions, "2024-01-08", "2024-01-09") == 1
 
@@ -92,10 +92,11 @@ def _bars(rows):
     return pd.DataFrame(rows, columns=["DATE", "SERIES", "OPEN", "CLOSE", "PREV_CLOSE", "ISIN"]).assign(DATE=lambda d: pd.to_datetime(d["DATE"]))
 
 
-def _one(symbol, bars, adjusted, subject, ex_date, held_factor=None, universe=()):
+def _one(symbol, bars, adjusted, subject, ex_date, held_factor=None, universe=(), factor=None, later=()):
     windows = {symbol: [("INE000A01018", "2020-01-01", "2024-01-08"), ("INE000A01026", "2024-01-09", "2026-01-01")]}
-    empty = pd.DataFrame(columns=["ex_date", "raw_subject", "face_value"])
-    feed = pd.DataFrame([(ex_date, subject, "10")], columns=empty.columns) if subject else empty
+    empty = pd.DataFrame(columns=["ex_date", "raw_subject", "face_value", "adjustment_factor"])
+    records = ([(ex_date, subject, "10", factor)] if subject else []) + [(d, s, "10", f) for d, s, f in later]
+    feed = pd.DataFrame(records, columns=empty.columns) if records else empty
     ann = pd.DataFrame(columns=["PUBLISHED_DATE", "TICKER", "COMPANY_NAME", "CATEGORY", "TEXT", "ATTACHMENT_URL"])
     held = [] if held_factor is None else [{"symbol": symbol, "ex_date": ex_date, "combined_factor": held_factor, "new_factor": held_factor,
                                             "action_type": "split", "raw_subject": "held", "ex_session_date": None}]
@@ -118,7 +119,7 @@ def test_an_isin_change_one_session_after_the_ex_date_is_measured_on_the_ex_date
 def test_a_bonus_applied_and_a_split_held_leaves_only_the_split():
     bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-09", "EQ", 5.0, 5.1, 100.0, "INE000A01026")])
     adjusted = bars.assign(ADJ_CLOSE=bars["CLOSE"] * [0.5, 1.0])                        # the 1:1 bonus is already applied
-    table, counts = _one("BOTH", bars, adjusted, "Bonus 1:1 And Face Value Split Rs.10/- To Re.1/-", "2024-01-09", held_factor=0.05, universe=("BOTH",))
+    table, counts = _one("BOTH", bars, adjusted, "Bonus 1:1 And Face Value Split Rs.10/- To Re.1/-", "2024-01-09", held_factor=0.05, universe=("BOTH",), factor=0.5)
     row = table.iloc[0]
     assert row["applied_factor"] == pytest.approx(0.5) and row["remaining_factor"] == pytest.approx(0.1) and row["section"] == "A"
     text = H.markdown(table, counts)
@@ -130,12 +131,35 @@ def test_a_row_already_right_says_why_it_still_jumps():
                   ("2024-01-10", "BE", 14.0, 17.0, 12.0, "INE000A01026"), ("2024-01-11", "BE", 19.0, 24.0, 17.0, "INE000A01026"),
                   ("2024-01-12", "EQ", 25.0, 30.0, 24.0, "INE000A01026")])
     adjusted = bars[bars["SERIES"] == "EQ"].assign(ADJ_CLOSE=[10.0, 30.0])              # EQ rows only, factor 0.1 applied
-    table, _ = _one("SKIP", bars, adjusted, "Face Value Split Rs.10/- To Re.1/-", "2024-01-09")
+    table, _ = _one("SKIP", bars, adjusted, "Face Value Split Rs.10/- To Re.1/-", "2024-01-09", factor=0.1)
     row = table.iloc[0]
     assert row["section"] == "B" and row["remaining_factor"] == pytest.approx(1.0) and row["cause"].startswith("3 session(s) traded in BE")
     jumped = bars.assign(CLOSE=[100.0, 12.0, 40.0, 41.0, 42.0])                          # one session inside the gap really jumps
-    table, _ = _one("SKIP", jumped, jumped[jumped["SERIES"] == "EQ"].assign(ADJ_CLOSE=[10.0, 42.0]), "Face Value Split Rs.10/- To Re.1/-", "2024-01-09")
+    table, _ = _one("SKIP", jumped, jumped[jumped["SERIES"] == "EQ"].assign(ADJ_CLOSE=[10.0, 42.0]), "Face Value Split Rs.10/- To Re.1/-", "2024-01-09", factor=0.1)
     assert table.iloc[0]["cause"].startswith("NOT EXPLAINED")
+
+
+def test_a_bonus_a_few_sessions_after_the_ex_date_is_not_divided_out_of_the_held_split():
+    # the SIKKO shape: split not applied, bonus applied later, and the EQ-only adjusted file has no rows between them
+    bars = _bars([("2024-01-05", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2024-01-09", "BE", 10.0, 10.1, 100.0, "INE000A01026"),
+                  ("2024-01-17", "BE", 5.0, 5.1, 10.1, "INE000A01026"), ("2024-01-19", "EQ", 5.1, 5.2, 5.1, "INE000A01026")])
+    eq = bars[bars["SERIES"] == "EQ"]
+    adjusted = eq.assign(ADJ_CLOSE=eq["CLOSE"] * [0.5, 1.0])
+    table, counts = _one("LATER", bars, adjusted, "Face Value Split Rs.10/- To Re.1/-", "2024-01-09", held_factor=0.1,
+                         later=[("2024-01-17", "Bonus 1:1", 0.5)])
+    row = table.iloc[0]
+    assert row["applied_factor"] == pytest.approx(1.0) and row["remaining_factor"] == pytest.approx(0.1) and row["section"] == "A"
+    assert "Bonus 1:1" in row["cause"] and "2024-01-17" in row["cause"] and "Bonus 1:1" in H.markdown(table, counts)
+    unexplained, _ = _one("LATER", bars, adjusted, "Face Value Split Rs.10/- To Re.1/-", "2024-01-09", held_factor=0.1)
+    assert unexplained.iloc[0]["cause"].endswith("no other action record explains it")
+
+
+def test_a_restated_close_that_misses_the_ratio_while_the_price_fits_gets_a_plain_line_for_the_owner():
+    bars = _bars([("2025-06-24", "EQ", 9.17, 9.17, 9.17, "INE000A01018"), ("2025-07-11", "EQ", 96.28, 96.0, 9.81, "INE000A01026")])
+    table, counts = _one("CONS", bars, bars.assign(ADJ_CLOSE=bars["CLOSE"]), "Consolidation Of Equity Shares From Re 1 Per Share To Rs 10 Per Share", "2025-06-25", held_factor=10.0)
+    assert table.iloc[0]["section"] == "C" and table.iloc[0]["verdict"] == "CONTRADICTED"
+    text = H.markdown(table, counts)
+    assert "- CONS 2025-06-25: stated 10, open/last close 10.50, NSE PREV_CLOSE 9.81 against last close 9.17. The owner decides it separately." in text
 
 
 def test_no_stated_ratio_stays_held_and_the_demerger_is_listed_apart():

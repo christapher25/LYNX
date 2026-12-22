@@ -8,7 +8,6 @@ from scripts import held_actions_evidence as H
 from tests.test_held_actions_evidence import _bars, _one
 
 
-@pytest.mark.xfail(strict=True, reason="TESTER F1: a later action already applied inside a gap of the EQ file is divided out of the held one (SIKKO)")
 def test_a_later_bonus_inside_a_gap_of_the_adjusted_file_is_not_taken_off_a_held_split():
     # split 10->1 on 27 Nov (held), bonus 1:1 on 8 Dec (applied); the share trades in BE, so the EQ-only file has no row in between
     bars = _bars([("2025-10-27", "EQ", 100.0, 100.0, 100.0, "INE000A01018"), ("2025-11-27", "BE", 10.0, 11.0, 100.0, "INE000A01026"),
@@ -29,7 +28,6 @@ def test_the_output_folder_is_refused_under_data_and_logs(tmp_path, monkeypatch,
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows junctions, as in the worktrees")
-@pytest.mark.xfail(strict=True, reason="TESTER F3: in a worktree data/processed is a junction into the real data; the guard compares with the empty shell")
 def test_the_output_folder_is_refused_through_a_worktrees_junction(tmp_path, monkeypatch):
     import _winapi
     real = tmp_path / "main" / "data" / "processed"
@@ -50,6 +48,5 @@ def test_only_the_two_report_files_are_written_by_the_script():
 
 
 @pytest.mark.parametrize("subject", ["Bonus NCRPS 4:1"])
-@pytest.mark.xfail(strict=True, reason="TESTER F2: a bonus of preference shares or debentures is counted as an equity bonus")
 def test_a_bonus_that_is_not_equity_shares_has_no_factor(subject):
     assert H.feed_factor([(subject, 1)]) is None

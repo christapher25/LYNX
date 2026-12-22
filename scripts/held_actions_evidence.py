@@ -94,13 +94,34 @@ def gap_sessions(sessions: list, last_date, first_date) -> int:
     return sum(pd.Timestamp(last_date) < s <= pd.Timestamp(first_date) for s in sessions)
 
 
-def applied_factor(adjusted: pd.DataFrame, start, end) -> float | None:
-    """The price factor our adjusted file applies to dates before `start` relative to dates from `end`: 1 = nothing applied."""
+def adjusted_ratio(adjusted: pd.DataFrame, start, end) -> float | None:
+    """What the adjusted file shows between the last row before `start` and the first from `end`. It is EQ only, so the two rows can be far apart
+    and hold OTHER actions: a cross-check, never the applied factor."""
     a = adjusted[(adjusted["CLOSE"] > 0) & (adjusted["ADJ_CLOSE"] > 0)].sort_values("DATE", kind="stable")
     before, after = a[a["DATE"] < pd.Timestamp(start)], a[a["DATE"] >= pd.Timestamp(end)]
     if not len(before) or not len(after):
         return None
     return float((before["ADJ_CLOSE"].iloc[-1] / before["CLOSE"].iloc[-1]) / (after["ADJ_CLOSE"].iloc[0] / after["CLOSE"].iloc[0]))
+
+
+def recorded_factor(actions: pd.DataFrame, day) -> float:
+    """The factor our data applies for ex date `day`: the product of the non-missing factors of that date's records (1 = nothing)."""
+    ex = pd.to_datetime(actions["ex_date"])
+    return float(actions.loc[ex == pd.Timestamp(day), "adjustment_factor"].dropna().astype(float).prod())
+
+
+def cross_check(adjusted: pd.DataFrame, actions: pd.DataFrame, start, end, day, applied: float) -> str:
+    """'' if the adjusted file agrees with the records of `day`; else name the other factors between its two rows."""
+    seen = adjusted_ratio(adjusted, start, end)
+    if abs(seen / applied - 1) <= TOLERANCE:
+        return ""
+    a = adjusted[(adjusted["CLOSE"] > 0) & (adjusted["ADJ_CLOSE"] > 0)]
+    first, last = a.loc[a["DATE"] < pd.Timestamp(start), "DATE"].max(), a.loc[a["DATE"] >= pd.Timestamp(end), "DATE"].min()
+    ex = pd.to_datetime(actions["ex_date"])
+    other = actions[(ex > first) & (ex <= last) & (ex != pd.Timestamp(day)) & actions["adjustment_factor"].notna()]
+    named = "; ".join(f"{r.raw_subject} ({pd.Timestamp(r.ex_date).date()}, factor {float(r.adjustment_factor):.4g})" for r in other.itertuples())
+    return (f"adjusted file shows {seen:.4g} between {first.date()} and {last.date()}, records of this ex date {applied:.4g}: "
+            f"{named or 'no other action record explains it'}")
 
 
 def feed_factor(actions: list) -> float | None:
@@ -117,6 +138,9 @@ def feed_factor(actions: list) -> float | None:
             change = float(short[2]) / float(short[1])
         if change is not None:
             found.add(("split", round(change, 6)))
+        # a bonus of preference shares or debentures does not change the equity share count
+        if re.search(r"bonus\W+(?:\S+\W+){0,4}?(?:ncrps|preference|debentures?|ncds?)\b", subject, re.I):
+            bonus, kind = None, "other"
         if bonus:
             found.add(("bonus", round(int(bonus[2]) / (int(bonus[1]) + int(bonus[2])), 6)))
         if factor and change is None and not bonus and kind in RATIO_ACTIONS:
@@ -144,8 +168,15 @@ def isin_changes(windows: dict) -> list:
 
 def check_out_dir(out_dir: Path) -> Path:
     out_dir = Path(out_dir).resolve()
-    for banned in (ROOT / "data", ROOT / "logs", Path(config.RAW_DATA_DIR).parent):
-        if out_dir == banned.resolve() or banned.resolve() in out_dir.parents:
+    banned = [(ROOT / "data").resolve(), (ROOT / "logs").resolve(), Path(config.RAW_DATA_DIR).parent.resolve(), Path(config.PROCESSED_DATA_DIR).resolve()]
+    # in a worktree the folders inside data/ are junctions into the main checkout: ban what they resolve to, and that checkout's data/ and logs/
+    for child in (ROOT / "data").glob("*"):
+        real = child.resolve()
+        banned.append(real)
+        if real.parent.name == "data":
+            banned += [real.parent, real.parent.parent / "logs"]
+    for b in banned:
+        if out_dir == b or b in out_dir.parents:
             raise ValueError(f"the output folder may not be under data/ or logs/: {out_dir}")
     return out_dir
 
@@ -235,7 +266,10 @@ def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.D
         jump = price_evidence(bars, adjusted, day)["adj_ratio"]
         gap = None if ev["last_date"] is None or ev["resume_date"] is None else gap_sessions(sessions, ev["last_date"], ev["resume_date"])
         span = sorted(pd.Timestamp(d) for d in (day, measured))
-        applied = applied_factor(adjusted, span[0], span[1])
+        actions = actions_of(symbol)
+        # the records of the ex date say what is applied; without adjusted rows that cannot be checked, so the row stays held
+        applied = None if adjusted_ratio(adjusted, span[0], span[1]) is None else recorded_factor(actions, measured)
+        differs = "" if applied is None else cross_check(adjusted, actions, span[0], span[1], measured, applied)
         remaining = None if factor is None or not applied else factor / applied
         result = "NOT A SPLIT" if kind == "demerger/dividend/scheme" else verdict(factor, ev["implied_factor"], ev["move"], gap)
         if result == "NOT A SPLIT":
@@ -245,8 +279,9 @@ def build(held: list, windows: dict, bars_of, adjusted_of, actions_of, ann: pd.D
         elif remaining is not None and result in ("CONFIRMED BY NSE", "SUPPORTED"):
             section, cause = "A", ""
         else:
-            section, cause = "C", "no stated ratio" if factor is None else "applied factor unknown (no adjusted rows)" if remaining is None else \
+            section, cause = "C", "no stated ratio" if factor is None else "applied factor cannot be cross-checked (no adjusted rows)" if remaining is None else \
                 f"{result.lower()}: fit {'n/a' if ev['move'] is None else format(ev['move'] / factor, '.3g')}, gap {gap} session(s)"
+        cause = " | ".join(c for c in (cause, differs) if c)
         names = said["COMPANY_NAME"].dropna()
         years = sorted(y for y, syms in universe.items() if symbol in syms)
         rows.append({
@@ -293,10 +328,15 @@ def markdown(table: pd.DataFrame, counts: dict) -> str:
     for n, r in enumerate(parts["A"].itertuples(index=False), 1):
         where = f"in the universe ({r.universe_years})" if r.universe_years else "not in the universe"
         lines.append(f"{n}. {r.symbol}{f' ({r.company})' if r.company else ''}, {r.ex_date or r.measured_on}: applied today {r.applied_factor:.4g}, "
-                     f"remains {r.remaining_factor:.4g} (stated {r.stated_factor:.4g}); {r.verdict}; {where}.")
+                     f"remains {r.remaining_factor:.4g} (stated {r.stated_factor:.4g}); {r.verdict}; {where}." + (f" NOTE: {r.cause}." if r.cause else ""))
     lines += ["", "Evidence for section A:"] + block("A", parts["A"])[1:]
     lines += block("B. Already right: nothing to do (the cause column says why the adjusted price still jumps)", parts["B"])
     lines += block("C. Stays held: no evidence or contradicted (reason in the cause column)", parts["C"])
+    # contradicted only by NSE's restated close: the rule stands, the owner sees the numbers
+    c = parts["C"]
+    for r in c[(c["verdict"] == "CONTRADICTED") & c["fit"].between(FIT_LOW, FIT_HIGH)].itertuples(index=False):
+        lines += ["", f"- {r.symbol} {r.ex_date or r.measured_on}: stated {r.stated_factor:.4g}, open/last close {r.move:.2f}, "
+                      f"NSE PREV_CLOSE {r.nse_prev_close:.2f} against last close {r.last_close:.2f}. The owner decides it separately."]
     lines += block("Demergers, dividends and schemes (no factor)", parts["D"])
     return "\n".join(lines) + "\n"
 
@@ -331,7 +371,8 @@ def main(argv=None) -> int:
 
     def actions_of(symbol):
         f = Path(config.CORPORATE_ACTIONS_DIR) / f"{symbol}.parquet"
-        return pd.read_parquet(f, columns=["ex_date", "raw_subject", "face_value"]) if f.exists() else pd.DataFrame(columns=["ex_date", "raw_subject", "face_value"])
+        cols = ["ex_date", "raw_subject", "face_value", "adjustment_factor"]
+        return pd.read_parquet(f, columns=cols) if f.exists() else pd.DataFrame(columns=cols)
 
     ann = pd.concat([pq.read_table(f, columns=["PUBLISHED_DATE", "TICKER", "COMPANY_NAME", "CATEGORY", "TEXT", "ATTACHMENT_URL"],
                                    filters=[("TICKER", "in", wanted)]).to_pandas() for f in sorted(Path(config.ANNOUNCEMENTS_DIR).glob("*.parquet"))], ignore_index=True)
