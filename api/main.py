@@ -17,6 +17,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
@@ -227,6 +228,11 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     @app.exception_handler(_Unavailable)
     async def _unavailable(request: Request, exc: _Unavailable):
         return JSONResponse(status_code=503, content={"detail": exc.detail})
+
+    @app.exception_handler(RequestValidationError)
+    async def _invalid(request: Request, exc: RequestValidationError):
+        """Nothing of the request is echoed back: it may hold a secret, and a lone surrogate in it cannot be encoded."""
+        return JSONResponse(status_code=422, content={"detail": "invalid request"})
 
     @app.exception_handler(Exception)
     async def _server_error(request: Request, exc: Exception):

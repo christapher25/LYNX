@@ -46,6 +46,10 @@ def _credential_dict(credential) -> dict:
         raise AuthRefused("credential is not JSON") from None
     if not isinstance(d, dict) or not isinstance(d.get("id"), str) or not isinstance(d.get("response"), dict):
         raise AuthRefused("credential has the wrong shape")
+    try:
+        d["id"].encode("utf-8")                              # a lone surrogate would fail inside the database driver
+    except UnicodeEncodeError:
+        raise AuthRefused("credential id is not text") from None
     return d
 
 
@@ -157,6 +161,8 @@ class AuthService:
         v = self._verify_registration(d)
         try:
             with Session(self.engine) as s, s.begin():
+                # two ceremonies can be open for one user: the second waits here and then sees the first one's passkey
+                s.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update())
                 if not enrolment.may_enrol(s, user_id):
                     raise AuthRefused("enrolment refused")
                 self._store_credential(s, user_id, v, device_label)

@@ -7,7 +7,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).parent))
 import api.main as api_main  # noqa: E402
@@ -209,3 +211,58 @@ def test_the_operator_cli_prints_the_code_once_and_logs_nothing(store, engine, c
         logger.remove(sink)
     assert len(out.splitlines()) == 1 and len(out) >= 22 and out not in "".join(map(str, seen))
     assert rows(engine, "enrolment_code")[0][0] == hashlib.sha256(out.encode()).hexdigest()
+
+
+def test_finish_locks_the_user_row_then_checks_then_stores(svc, store, engine, clock, monkeypatch):
+    """Two ceremonies can be open for one user; on PostgreSQL the row lock makes the second wait and then see the first one's passkey. SQLite ignores
+    FOR UPDATE, so the statement is compiled for PostgreSQL and the order is observed."""
+    uid = make_user(store)
+    au = SoftAuthenticator()
+    opts = svc.begin_enrolment(issue(engine, clock, uid))
+    seen = []
+
+    def watch(state):
+        sql = str(state.statement.compile(dialect=postgresql.dialect()))
+        if "FOR UPDATE" in sql:
+            seen.append(("lock", "app_user" in sql))
+
+    real_check, real_store = enrolment.may_enrol, svc._store_credential
+    monkeypatch.setattr(enrolment, "may_enrol", lambda s, u: seen.append("check") or real_check(s, u))
+    monkeypatch.setattr(svc, "_store_credential", lambda *a: seen.append("store") or real_store(*a))
+    event.listen(Session, "do_orm_execute", watch)
+    try:
+        svc.finish_enrolment(au.register(opts), "Pixel")
+    finally:
+        event.remove(Session, "do_orm_execute", watch)
+    assert seen == [("lock", True), "check", "store"]
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/v1/auth/enrol/begin", b'{"code": "\\ud800"}'),
+    ("/v1/auth/enrol/begin", b'{"code": "ab\\udfffcd"}'),
+    ("/v1/auth/enrol/finish", b'{"credential": {"id": "\\ud800", "response": {"clientDataJSON": "\\ud800"}}, "device_label": "x"}'),
+])
+def test_a_lone_surrogate_is_a_client_error_never_a_server_error(svc, path, body):
+    r = client(svc).post(path, content=body, headers={"content-type": "application/json"})
+    assert 400 <= r.status_code < 500
+
+
+def test_a_lone_surrogate_as_the_device_label_is_refused(svc, store, engine, clock):
+    c, au = client(svc), SoftAuthenticator()
+    opts = c.post("/v1/auth/enrol/begin", json={"code": issue(engine, clock, make_user(store))}).text
+    body = json.dumps({"credential": au.register(opts), "device_label": "\ud800"}).encode("ascii")
+    r = c.post("/v1/auth/enrol/finish", content=body, headers={"content-type": "application/json"})
+    assert 400 <= r.status_code < 500 and not rows(engine, "passkey_credential")
+
+
+def test_an_invalid_body_is_never_echoed_back(svc):
+    r = client(svc).post("/v1/auth/enrol/begin", json={"code": "s" * 200})
+    assert r.status_code == 422 and r.json() == {"detail": "invalid request"}
+
+
+def test_a_surrogate_credential_id_at_sign_in_is_refused_not_a_server_error(svc):
+    c, au = client(svc), SoftAuthenticator()
+    cred = au.sign_in(c.post("/v1/auth/login/options").text, None)
+    cred["id"] = "\ud800"
+    r = c.post("/v1/auth/login/verify", content=json.dumps({"credential": cred}).encode("ascii"), headers={"content-type": "application/json"})
+    assert r.status_code == 401
