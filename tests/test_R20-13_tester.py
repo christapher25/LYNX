@@ -47,6 +47,14 @@ def _admitted(rep, sym):
     return [a for a in rep.allowed if f":{sym}:" in a and "reproduced exactly" in a]
 
 
+# R20-16: the adjusted unit is admitted only when reproduced too, so one new action admits exactly these three units
+UNITS = ["adjusted", "features_delivery", "features_fno"]
+
+
+def _units(lines):
+    return sorted(line.split(":", 1)[0] for line in lines)
+
+
 # ================================================================================================ Part 2: the guard rule
 def test_action_dated_exactly_on_the_cutoff_does_not_qualify(g):
     """ex == cutoff is history, not a new action: the rule must not run for it (only ex > cutoff qualifies)."""
@@ -79,7 +87,7 @@ def test_raw_change_on_a_post_cutoff_row_only_is_still_admitted(g):
     g.edit(g.adjusted / "SPLT.parquet", lambda d: d.__setitem__("CLOSE", d["CLOSE"].where(d["DATE"] != d["DATE"].max(), 1.0)))
     rep = g.verify()
     assert rep.failures == [], rep.failures
-    assert rep.kinds[NEW_DERIVED] == 2 and len(_admitted(rep, "SPLT")) == 2
+    assert rep.kinds[NEW_DERIVED] == 2 and _units(_admitted(rep, "SPLT")) == UNITS
 
 
 def test_current_adj_close_one_ulp_off_fails_although_the_adjusted_rule_exempts_it(g):
@@ -91,9 +99,12 @@ def test_current_adj_close_one_ulp_off_fails_although_the_adjusted_rule_exempts_
         d.loc[row, "ADJ_CLOSE"] = np.nextafter(d.loc[row, "ADJ_CLOSE"], np.inf)
     g.edit(g.adjusted / "SPLT.parquet", tamper)
     rep = g.verify()
-    assert any(a.startswith("adjusted:SPLT") for a in rep.allowed)          # the old rule admits the adjusted unit itself
+    own = _fails(rep, "adjusted:SPLT")                                       # R20-16: the tamper fails at the adjusted unit itself
+    assert len(own) == 1 and "(f)" in own[0], rep.failures
+    assert not [a for a in rep.allowed if ":SPLT:" in a], rep.allowed         # and no feature unit is admitted either
     hits = _fails(rep, "features_fno:SPLT") + _fails(rep, "features_delivery:SPLT")
     assert len(hits) == 2 and all("(f)" in f for f in hits), rep.failures
+    assert rep.kinds[NEW_DERIVED] == 0
 
 
 def test_no_adjusted_unit_in_the_snapshot_fails(g):
@@ -138,7 +149,7 @@ def test_reached_split_plus_future_split_built_by_new_code_is_admitted(g):
     rep = g.verify()
     assert rep.failures == [], rep.failures
     adm = _admitted(rep, "SPLT")
-    assert len(adm) == 2 and all("2026-10-05" in a and "2026-10-30" not in a for a in adm)
+    assert _units(adm) == UNITS and all("2026-10-05" in a and "2026-10-30" not in a for a in adm)
 
 
 def test_reached_split_plus_future_split_applied_by_the_old_code_fails(g):
@@ -209,7 +220,7 @@ def test_guard_and_adjust_prices_agree_once_the_date_is_reached(g):
     g.build(pd.bdate_range("2026-08-03", "2026-10-16"))                      # market reaches and passes the ex-date
     rep = g.verify()
     assert rep.failures == [], rep.failures
-    assert len(_admitted(rep, "SPLT")) == 2
+    assert _units(_admitted(rep, "SPLT")) == UNITS
 
 
 # ================================================================================================ Part 1: adjust_prices

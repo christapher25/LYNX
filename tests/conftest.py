@@ -20,3 +20,14 @@ class _NeverLimits:
 def _no_real_redis_for_the_default_limiter(monkeypatch):
     import api.ratelimit
     monkeypatch.setattr(api.ratelimit, "_default_store", lambda: _NeverLimits())
+
+
+@pytest.fixture
+def trust_test_key(monkeypatch):
+    """P-EXPORT: the committed API fixtures are signed with the published TEST key. A test (or a whole test module through pytestmark) that serves one asks
+    for this fixture; nothing else trusts the TEST key (api.snapshot.ALLOW_TEST_KEYS stays False)."""
+    import config
+    from api import snapshot as snapshot_module
+    from pathlib import Path
+    monkeypatch.setattr(snapshot_module, "ALLOW_TEST_KEYS", True)
+    monkeypatch.setattr(config, "SNAPSHOT_TRUSTED_KEYS_PATH", Path(__file__).parent / "fixtures" / "snapshots" / "TEST_PUBLIC_KEY.json", raising=False)

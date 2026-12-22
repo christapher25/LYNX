@@ -22,6 +22,8 @@ from api.privacy import crypto  # noqa: E402
 from api.privacy import userstore as U  # noqa: E402
 from webauthn_soft import SoftAuthenticator  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("trust_test_key")                      # these tests serve the TEST-signed API fixture
+
 UTC = timezone.utc
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 RP, ORIGIN = "lynx.example", "https://lynx.example"

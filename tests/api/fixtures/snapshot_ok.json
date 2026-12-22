@@ -1,63 +1,72 @@
 {
- "schema_version": 1,
- "decision_date": "2026-09-25",
- "generated_at_utc": "2026-09-26T03:00:00Z",
- "model_version": "b1-hold-fixture",
- "gate": {
-  "q": 0.3,
-  "cap": 10,
-  "arm": "a"
+ "payload": {
+  "schema_version": 2,
+  "decision_date": "2026-09-25",
+  "generated_at_utc": "2026-09-26T03:00:00Z",
+  "model_version": "b1-hold-fixture",
+  "gate": {
+   "q": 0.3,
+   "cap": 10,
+   "arm": "a"
+  },
+  "source": "test fixture (not a real run)",
+  "horizons": [
+   20,
+   60
+  ],
+  "signals": [
+   {
+    "symbol": "AAA",
+    "horizon": 20,
+    "entry_rule": "next session open",
+    "exit_rule": "close of session 20 after entry",
+    "percentile": 0.99,
+    "published": true,
+    "rank": 1
+   },
+   {
+    "symbol": "BBB",
+    "horizon": 20,
+    "entry_rule": "next session open",
+    "exit_rule": "close of session 20 after entry",
+    "percentile": 0.95,
+    "published": true,
+    "rank": 2
+   },
+   {
+    "symbol": "CCC",
+    "horizon": 20,
+    "entry_rule": "next session open",
+    "exit_rule": "close of session 20 after entry",
+    "percentile": 0.5,
+    "published": false,
+    "rank": 3
+   },
+   {
+    "symbol": "AAA",
+    "horizon": 60,
+    "entry_rule": "next session open",
+    "exit_rule": "close of session 60 after entry",
+    "percentile": 0.97,
+    "published": true,
+    "rank": 1
+   },
+   {
+    "symbol": "DDD",
+    "horizon": 60,
+    "entry_rule": "next session open",
+    "exit_rule": "close of session 60 after entry",
+    "percentile": 0.2,
+    "published": false,
+    "rank": 2
+   }
+  ],
+  "data_through": "2026-09-25",
+  "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns."
  },
- "source": "test fixture (not a real run)",
- "horizons": [
-  20,
-  60
- ],
- "signals": [
-  {
-   "symbol": "AAA",
-   "horizon": 20,
-   "entry_rule": "next session open",
-   "exit_rule": "close of session 20 after entry",
-   "percentile": 0.99,
-   "published": true,
-   "rank": 1
-  },
-  {
-   "symbol": "BBB",
-   "horizon": 20,
-   "entry_rule": "next session open",
-   "exit_rule": "close of session 20 after entry",
-   "percentile": 0.95,
-   "published": true,
-   "rank": 2
-  },
-  {
-   "symbol": "CCC",
-   "horizon": 20,
-   "entry_rule": "next session open",
-   "exit_rule": "close of session 20 after entry",
-   "percentile": 0.5,
-   "published": false,
-   "rank": 3
-  },
-  {
-   "symbol": "AAA",
-   "horizon": 60,
-   "entry_rule": "next session open",
-   "exit_rule": "close of session 60 after entry",
-   "percentile": 0.97,
-   "published": true,
-   "rank": 1
-  },
-  {
-   "symbol": "DDD",
-   "horizon": 60,
-   "entry_rule": "next session open",
-   "exit_rule": "close of session 60 after entry",
-   "percentile": 0.2,
-   "published": false,
-   "rank": 2
-  }
- ]
+ "signature": {
+  "alg": "Ed25519",
+  "key_id": "TEST-ed25519-2026-12",
+  "sig": "UG9WQl4A5i+7t+Z7IkjVrbjqsoTH0nrZEvOUusQ7oLuZmPxiNneDHnE4MhTqSWIjv4uh2ULyYsQbS2riLAwVDw=="
+ }
 }
