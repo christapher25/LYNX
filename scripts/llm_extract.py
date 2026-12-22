@@ -55,7 +55,8 @@ def _commit() -> str | None:
 
 
 def config_hash(template: str, model: dict) -> str:
-    body = {"template": template, "max_tokens": prompt_mod.MAX_TOKENS, "answer_tokens": prompt_mod.ANSWER_TOKENS, "model": model,
+    body = {"template": template, "max_tokens": prompt_mod.MAX_TOKENS, "answer_tokens": prompt_mod.ANSWER_TOKENS, "chat_tokens": prompt_mod.CHAT_TOKENS,
+            "model": model,
             "gates": [gates.MIN_FREE_RAM_GB, gates.MIN_FREE_VRAM_GB]}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
@@ -189,7 +190,7 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None) ->
             "started_at": datetime.now(timezone.utc).isoformat()}, indent=1, sort_keys=True))
     done = _done_ids(folder)
     extractor = Extractor(backend, master, sessions, template_id=template, clock=clock)
-    counts = {"event": 0, "non_event": 0, "dropped": 0, "refused": 0}
+    counts = {"event": 0, "non_event": 0, "dropped": 0, "refused": 0, "answer_cut": 0}
     for item in items:
         if item.id in done:
             continue

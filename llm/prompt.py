@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from llm.schema import EVENT_TYPES
 
 OPEN, CLOSE = "<<<ANNOUNCEMENT", "ANNOUNCEMENT>>>"
-MAX_TOKENS = 512            # template + announcement + answer room (owner)
-ANSWER_TOKENS = 64          # room kept for the JSON answer
+MAX_TOKENS = 1024           # template + announcement + chat wrapper + answer room (LLM_PREREG Amendment 1)
+ANSWER_TOKENS = 256         # room kept for the JSON answer; the backend stops there
+CHAT_TOKENS = 12            # what the chat wrapper adds around the prompt
+TRAIN_ANSWER_TOKENS = 64    # the unused QLoRA path keeps its values (512 in all, llm.train_qlora.CONFIG.max_seq)
 
 TYPE_LINES = {
     "results_beat": "profit/sales growth stated",
@@ -84,12 +86,13 @@ def truncate_to_budget(announcement: str, room_tokens: int, count) -> tuple[str,
     return announcement[:best], True
 
 
-def build_prompt(template_id: str, masked_announcement: str, count, *, max_tokens: int = MAX_TOKENS, answer_tokens: int = ANSWER_TOKENS) -> Prompt:
+def build_prompt(template_id: str, masked_announcement: str, count, *, max_tokens: int = MAX_TOKENS, answer_tokens: int = ANSWER_TOKENS,
+                 chat_tokens: int = CHAT_TOKENS) -> Prompt:
     if template_id not in TEMPLATES:
         raise PromptRefused(f"unknown template {template_id!r}")
     if OPEN in masked_announcement or CLOSE in masked_announcement:
         raise PromptRefused("the announcement contains a prompt delimiter")
-    room = max_tokens - answer_tokens - count(render(template_id, ""))
+    room = max_tokens - answer_tokens - chat_tokens - count(render(template_id, ""))
     if room <= 0:
         raise PromptRefused("the template alone fills the token budget")
     text, truncated = truncate_to_budget(masked_announcement, room, count)

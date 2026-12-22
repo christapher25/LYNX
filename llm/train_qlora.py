@@ -187,7 +187,7 @@ def build_examples(rows, master, tok, template_id: str, cfg: TrainConfig = CONFI
         sym, isin = r.get("symbol", ""), r.get("isin", "")
         m = masking.mask(r["text"], master.own_names(sym, isin), master.other_names(sym, r["text"]))
         try:
-            p = prompt_mod.build_prompt(template_id, m.text, count, max_tokens=cfg.max_seq)
+            p = prompt_mod.build_prompt(template_id, m.text, count, max_tokens=cfg.max_seq, answer_tokens=prompt_mod.TRAIN_ANSWER_TOKENS, chat_tokens=0)
         except prompt_mod.PromptRefused as exc:
             dropped[str(exc)] = dropped.get(str(exc), 0) + 1
             continue

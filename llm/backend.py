@@ -7,7 +7,7 @@ import math
 import re
 from typing import Protocol
 
-from llm.prompt import CLOSE, OPEN
+from llm.prompt import ANSWER_TOKENS, CLOSE, OPEN
 
 
 class Backend(Protocol):
@@ -15,7 +15,7 @@ class Backend(Protocol):
     model_revision: str | None
     adapter_sha256: str | None
 
-    def generate(self, prompt: str) -> str: ...
+    def generate(self, prompt: str) -> str: ...      # sets `last_cut` when the answer stopped at the token limit
     def count_tokens(self, text: str) -> int: ...
 
 
@@ -97,13 +97,14 @@ class TransformersBackend:                                   # pragma: no cover 
     """Qwen3 through transformers with bitsandbytes 4-bit NF4 (double quantisation), greedy decoding, thinking mode off. No tools, no network
     (local_files_only), no write access. Constructing it needs the weights on disk and a pinned revision."""
 
-    def __init__(self, model_name: str, revision: str | None, weights_dir, adapter_sha256: str | None = None, max_new_tokens: int = 64):
+    def __init__(self, model_name: str, revision: str | None, weights_dir, adapter_sha256: str | None = None, max_new_tokens: int | None = None):
         if not revision:
             raise RuntimeError("LLM_MODEL_REVISION is not pinned: LEAD pins it at download; nothing runs for real before")
         import torch                                          # noqa: F401 - imported here so the harness imports without them
         from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
         self.model_id, self.model_revision, self.adapter_sha256 = model_name, revision, adapter_sha256
-        self.max_new_tokens = max_new_tokens
+        self.max_new_tokens = max_new_tokens or ANSWER_TOKENS
+        self.last_cut = False
         quant = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_use_double_quant=True,
                                    bnb_4bit_compute_dtype=torch.float16)
         kwargs = dict(revision=revision, cache_dir=str(weights_dir), local_files_only=True)
@@ -118,4 +119,6 @@ class TransformersBackend:                                   # pragma: no cover 
                                             enable_thinking=False)
         ids = self.tok(chat, return_tensors="pt").to(self.model.device)
         out = self.model.generate(**ids, do_sample=False, max_new_tokens=self.max_new_tokens)
-        return self.tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+        new = out[0][ids["input_ids"].shape[1]:]
+        self.last_cut = len(new) >= self.max_new_tokens and int(new[-1]) != self.tok.eos_token_id
+        return self.tok.decode(new, skip_special_tokens=True).strip()

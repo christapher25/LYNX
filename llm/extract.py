@@ -56,7 +56,7 @@ class SymbolMaster:
 
 @dataclass
 class Result:
-    status: str                    # event | non_event | dropped | refused
+    status: str                    # event | non_event | dropped | refused | answer_cut
     reason: str | None = None
     row: dict | None = None
     ledger: dict = field(default_factory=dict)
@@ -99,6 +99,8 @@ class Extractor:
         raw = self.backend.generate(p.text)
         if scrubber.scrub(raw) != raw:
             return Result("refused", "model output holds a secret or personal-data pattern", ledger=led)
+        if getattr(self.backend, "last_cut", False):                  # half an answer is not judged, even if it happens to parse
+            return Result("answer_cut", "the answer stopped at the token limit", ledger=led)
         try:
             out = parse_output(raw)
         except SchemaRefusal as exc:
