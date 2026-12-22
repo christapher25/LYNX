@@ -208,3 +208,9 @@ def test_the_scores_at_t_do_not_change_when_later_prices_edges_and_labels_are_ap
 def test_a_directed_type_is_not_mirrored():
     e = torch.tensor([[0], [1]])
     assert torch.equal(mirrored({"corr_knn": e})["corr_knn"], e)
+
+
+def test_a_validation_year_row_with_a_wrong_early_end_date_is_still_refused():
+    lab = labels([(20, "FIRST", 20, 40, 1.0), (200, "WRONG_END", 20, 100, 1.0)])                  # the purge alone would keep it
+    kept = T.training_rows(lab, 20, train_start=TRAIN_START, val_start=VAL_START, sessions=CAL)
+    assert list(kept["symbol"]) == ["FIRST"]
