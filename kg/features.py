@@ -9,7 +9,8 @@ Features (H in 5, 20, 60 sessions; weight of an event of age a sessions is 0.5 *
   group_spill_hl<H>       mean of the valid same_promoter_group neighbours' ev_signed_mag_hl<H> on that day, never the symbol itself; NaN without a verified group
   supply_spill_hl<H>      the same over supplier / customer edges (none exist yet: NaN everywhere)
 Missing is NaN, never 0: a feature is NaN unless the symbol is covered by the extractor (kg_covered) on that day, and a decayed count or sum is a real value
-only when it was covered for the whole 5 x H session window before it. The recursion D[t] = D[t-1] * 0.5**(1/H) + x[t] looks only backwards, so a feature at t
+only when it was covered for the whole 5 x H session window before it AND the calendar passed in holds that whole window: the caller passes a warm-up calendar,
+at least 5 x the longest half-life (300 sessions) before the first session it wants, and selects its output with `start`. The recursion D[t] = D[t-1] * 0.5**(1/H) + x[t] looks only backwards, so a feature at t
 is bit-identical whether the inputs end at t or run on past it."""
 from __future__ import annotations
 
@@ -45,8 +46,11 @@ def _check_events(ev: pd.DataFrame, model_version: str | None) -> pd.DataFrame:
     missing = [c for c in EVENT_REQUIRED if c not in ev.columns]
     if missing:
         raise ValueError(f"events frame lacks columns {missing}")
-    versions = sorted(ev["model_version"].dropna().unique())
+    unversioned = ev["model_version"].isna() | (ev["model_version"].astype(str).str.strip() == "")
+    if unversioned.any():
+        raise ValueError(f"{int(unversioned.sum())} event row(s) have no model_version")
     if model_version is None:
+        versions = sorted(ev["model_version"].unique())
         if len(versions) > 1:
             raise ValueError(f"events hold several model versions {versions}: name one (a version's features never read another's rows)")
     else:
@@ -95,6 +99,25 @@ def _decay(x: np.ndarray, h: int) -> np.ndarray:
     return out
 
 
+def _stretches(coverage: pd.DataFrame) -> list:
+    """(symbol, from, to) with to = None for open-ended. Rows of one symbol that touch (covered_to = next covered_from) or overlap are one stretch."""
+    rows: dict = {}
+    for r in coverage.itertuples(index=False):
+        to = getattr(r, "covered_to", None)
+        rows.setdefault(r.symbol, []).append((pd.Timestamp(r.covered_from), None if to is None or pd.isna(to) else pd.Timestamp(to)))
+    out = []
+    for symbol, spans in rows.items():
+        merged = []
+        for lo, hi in sorted(spans, key=lambda span: span[0]):
+            if merged and (merged[-1][1] is None or lo <= merged[-1][1]):
+                last = merged[-1][1]
+                merged[-1][1] = None if last is None or hi is None else max(last, hi)
+            else:
+                merged.append([lo, hi])
+        out += [(symbol, lo, hi) for lo, hi in merged]
+    return out
+
+
 def _coverage(coverage: pd.DataFrame | None, sessions: list, symbols: list):
     """(covered_now[n,S], window_ok[h][n,S]). A symbol absent from the coverage frame is never covered."""
     n, S = len(sessions), len(symbols)
@@ -105,20 +128,19 @@ def _coverage(coverage: pd.DataFrame | None, sessions: list, symbols: list):
     pos_idx = np.arange(n)
     sdates = pd.DatetimeIndex(pd.to_datetime(sessions))
     sym_pos = {s: j for j, s in enumerate(symbols)}
-    for r in coverage.itertuples(index=False):
-        j = sym_pos.get(r.symbol)
+    for symbol, covered_from, covered_to in _stretches(coverage):
+        j = sym_pos.get(symbol)
         if j is None:
             continue
-        lo = sdates.searchsorted(pd.Timestamp(r.covered_from), side="left")
-        hi_raw = getattr(r, "covered_to", None)
-        hi = n if hi_raw is None or pd.isna(hi_raw) else sdates.searchsorted(pd.Timestamp(hi_raw), side="left")      # covered_to is exclusive
+        lo = sdates.searchsorted(covered_from, side="left")
+        hi = n if covered_to is None else sdates.searchsorted(covered_to, side="left")      # covered_to is exclusive
         if hi <= lo:
             continue
         inside = (pos_idx >= lo) & (pos_idx < hi)
         now[:, j] |= inside
         for h in HALF_LIVES:
-            start = np.maximum(0, pos_idx - WINDOW_MULT * h)                     # the window starts at the calendar's first session when it would run before it
-            win[h][:, j] |= inside & (start >= lo)
+            start = pos_idx - WINDOW_MULT * h                  # negative: the calendar does not hold the window, so nothing proves it was covered
+            win[h][:, j] |= inside & (start >= 0) & (start >= lo)
     return now, win
 
 
@@ -134,19 +156,22 @@ def _spill(signed_by_h: dict, symbols: list, edges: pd.DataFrame | None, session
     t_pos = {s: k for k, s in enumerate(targets)}
     sums = {h: np.zeros((n, len(targets))) for h in HALF_LIVES}
     cnts = {h: np.zeros((n, len(targets))) for h in HALF_LIVES}
+    joined: dict = {}                                                            # (target, neighbour) -> the days any edge row joins them
     for r in e.itertuples(index=False):
         if r.src == r.dst:
             continue                                                             # never itself
         vf = pd.Timestamp(r.valid_from)
         vt = pd.Timestamp(r.valid_to) if pd.notna(r.valid_to) else None
         active = (sdates >= vf) & (True if vt is None else sdates < vt)           # [valid_from, valid_to), the same rule as kg.edges.as_of
-        for a, b in ((r.src, r.dst), (r.dst, r.src)):
-            if a in t_pos and b in sym_pos:
-                for h in HALF_LIVES:
-                    v = signed_by_h[h][:, sym_pos[b]]
-                    ok = active & np.isfinite(v)
-                    sums[h][ok, t_pos[a]] += v[ok]
-                    cnts[h][ok, t_pos[a]] += 1
+        for x, y in ((r.src, r.dst), (r.dst, r.src)):
+            if x in t_pos and y in sym_pos:
+                joined[x, y] = joined.get((x, y), False) | active
+    for (x, y), active in joined.items():                                        # each neighbour once a day
+        for h in HALF_LIVES:
+            v = signed_by_h[h][:, sym_pos[y]]
+            ok = active & np.isfinite(v)
+            sums[h][ok, t_pos[x]] += v[ok]
+            cnts[h][ok, t_pos[x]] += 1
     for h in HALF_LIVES:
         with np.errstate(invalid="ignore", divide="ignore"):
             out[h] = np.where(cnts[h] > 0, sums[h] / np.where(cnts[h] > 0, cnts[h], 1), np.nan)
@@ -158,6 +183,8 @@ def compute_features(events: pd.DataFrame, sessions, coverage: pd.DataFrame | No
     """One row per (symbol, session in [start, end]). `coverage`: columns symbol, covered_from, optional covered_to (exclusive). `edges`: K2/K1 edge frames
     (src, dst, edge_type, valid_from, valid_to). Neighbours of a requested symbol are computed too, from the same inputs, but not returned."""
     sessions = list(sessions)
+    if not sessions:
+        raise ValueError("no sessions: pass the trading calendar, with its warm-up")
     if sessions != sorted(set(sessions)):
         raise ValueError("sessions must be strictly increasing")
     ev = _check_events(events, model_version)

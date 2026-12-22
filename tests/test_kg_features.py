@@ -17,6 +17,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 SESSIONS = [d.date() for d in pd.bdate_range("2026-01-01", "2028-12-31")]
 HOLIDAY = SESSIONS[40]                                  # removed from the calendar below
 CAL = [s for s in SESSIONS if s != HOLIDAY]
+WARM = [d.date() for d in pd.bdate_range(end="2025-12-31", periods=kf.WINDOW_MULT * max(kf.HALF_LIVES))]     # the warm-up calendar a caller passes
 
 
 def ev_row(symbol, session, etype="order_win", pol=1, mag="material", version="v1", **kw):
@@ -29,11 +30,13 @@ def events(*rows):
     return pd.DataFrame(list(rows), columns=None if rows else kf.EVENT_REQUIRED)
 
 
-def cover(*symbols, since=CAL[0], until=None):
+def cover(*symbols, since=WARM[0], until=None):
     return pd.DataFrame([{"symbol": s, "covered_from": since, **({"covered_to": until} if until else {})} for s in symbols])
 
 
 def feats(ev, syms=("A",), cov=None, edges=None, sessions=CAL, **kw):
+    sessions = WARM + list(sessions) if list(sessions) == sorted(sessions) else list(sessions)
+    kw.setdefault("start", CAL[0])
     return kf.compute_features(ev, sessions, cover(*syms) if cov is None else cov, list(syms), edges, model_version=kw.pop("model_version", "v1"), **kw)
 
 
@@ -112,9 +115,40 @@ def test_a_decayed_value_is_real_only_when_covered_for_the_whole_window():
     assert np.isnan(at(out, "A", CAL[49]).days_since_event)
 
 
-def test_coverage_that_starts_at_the_calendars_first_session_is_whole_window_from_day_one():
-    out = feats(events(ev_row("A", CAL[0])))
-    assert at(out, "A", CAL[0])["ev_count_order_win_hl60"] == 1.0
+@pytest.mark.parametrize("h", kf.HALF_LIVES)
+def test_a_window_that_runs_before_the_calendar_is_nan_however_early_coverage_starts(h):
+    w = kf.WINDOW_MULT * h
+    out = kf.compute_features(events(), CAL, cover("A", since=SESSIONS[0] - timedelta(days=900)), ["A"], model_version="v1")
+    col = f"ev_count_order_win_hl{h}"
+    assert np.isnan(at(out, "A", CAL[w - 1])[col]) and at(out, "A", CAL[w])[col] == 0.0
+    assert at(out, "A", CAL[0]).kg_covered and np.isnan(at(out, "A", CAL[0])[f"ev_signed_mag_hl{h}"])
+
+
+def test_two_adjacent_coverage_rows_of_one_symbol_are_one_stretch():
+    cov = pd.concat([cover("A", since=WARM[0], until=CAL[100]), cover("A", since=CAL[100])], ignore_index=True)
+    out = feats(events(ev_row("A", CAL[5])), cov=cov)
+    pd.testing.assert_frame_equal(out, feats(events(ev_row("A", CAL[5]))), check_exact=True)
+    gap = pd.concat([cover("A", since=WARM[0], until=CAL[99]), cover("A", since=CAL[100])], ignore_index=True)     # one session uncovered
+    assert np.isnan(at(feats(events(), cov=gap), "A", CAL[101])["ev_count_order_win_hl5"])
+
+
+def test_an_empty_session_list_is_refused_clearly():
+    with pytest.raises(ValueError, match="no sessions"):
+        kf.compute_features(events(ev_row("A", CAL[3])), [], cover("A"), ["A"], model_version="v1")
+
+
+@pytest.mark.parametrize("named", ["v1", None])
+@pytest.mark.parametrize("blank", [None, np.nan, ""])
+def test_an_event_without_a_model_version_is_refused(named, blank):
+    with pytest.raises(ValueError, match="model_version"):
+        kf.compute_features(events(ev_row("A", CAL[3]), ev_row("A", CAL[4], version=blank)), CAL, cover("A"), ["A"], model_version=named)
+
+
+def test_each_neighbour_counts_once_a_day_however_many_edge_rows_join_the_pair():
+    ev = events(ev_row("B", CAL[10], pol=1, mag="transformative"), ev_row("C", CAL[10], pol=-1, mag="minor"))
+    ed = pd.DataFrame([edge("A", "B", CAL[0]), edge("B", "A", CAL[0]), edge("A", "B", CAL[5], CAL[50]), edge("A", "C", CAL[0])])
+    out = feats(ev, syms=("A",), cov=cover("A", "B", "C"), edges=ed)
+    assert at(out, "A", CAL[10]).group_spill_hl5 == pytest.approx((3 + -1) / 2)
 
 
 def test_covered_to_is_exclusive_and_ends_every_feature():
