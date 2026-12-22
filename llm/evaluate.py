@@ -1,4 +1,5 @@
-"""L2: evaluation of the extractor against gold labels (LLM_PREREG sections 2a, 3, 4). Synthetic or labelled files in, numbers out. No model runs here.
+"""L2: evaluation of the extractor against gold labels (LLM_PREREG sections 3, 4 and Amendment 1). Synthetic or labelled files in, numbers out. No model
+runs here. One annotator's labels are the gold; a second file only measures agreement.
 
 Class of an item = its event_type, or "not_event". A prediction file holds only the events the extractor wrote (L1 writes no row for a non-event),
 so an id missing from it is predicted not_event; an id that is not in the gold file is refused."""
@@ -52,8 +53,10 @@ def _clean(v):
     return "" if v is None or (isinstance(v, float) and v != v) else str(v)
 
 
-def load_gold(path) -> dict:
-    """id -> {is_event, event_type, polarity, magnitude, horizon, source_span, text}. Refuses duplicates and anything outside the schema."""
+def load_gold(path, items_path=None) -> dict:
+    """id -> {is_event, event_type, polarity, magnitude, horizon, source_span, text}. Refuses duplicates and anything outside the schema.
+    A label file carries no announcement text: `items_path` (item_id, text) supplies it."""
+    texts = None if items_path is None else {_clean(r.get("item_id")): _clean(r.get("text")) for r in _rows(items_path)}
     out = {}
     for r in _rows(path):
         i = _clean(r.get("item_id"))
@@ -63,6 +66,10 @@ def load_gold(path) -> dict:
             raise EvalRefused(f"duplicate gold id {i}")
         row = {k: _clean(r.get(k)) for k in ("is_event", *FIELDS, "source_span", "text")}
         row["polarity"] = _norm_pol(row["polarity"])
+        if texts is not None:
+            if i not in texts:
+                raise EvalRefused(f"gold {i}: no item text")
+            row["text"] = texts[i]
         validate_gold_row(i, row)
         out[i] = row
     if not out:
@@ -212,9 +219,14 @@ def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
     kept, excluded, _, _ = pool_classes(g_cls, p_cls)
     mp, n_mat = material_precision(gold, pred)
     sv, bad = span_verbatim(pred, gold)
-    return {"items": len(ids), "macro_f1": macro_f1(g_cls, p_cls), "macro_classes": kept, "excluded_classes": excluded,
-            "per_type": per_type(g_cls, p_cls), "material_precision": mp, "material_predicted": n_mat, "span_verbatim": sv, "span_failures": bad,
-            "intervals": bootstrap(gold, pred, n=n_boot)}
+    types, intervals = per_type(g_cls, p_cls), bootstrap(gold, pred, n=n_boot)
+    small = [c for c in CLASSES if types[c]["gold"] < MIN_GOLD]
+    for c in small:                                                   # too few items to say anything: counts only
+        types[c] = {"gold": types[c]["gold"], "predicted": types[c]["predicted"], "status": "not evaluated"}
+        intervals["per_type_f1"][c] = None
+    return {"items": len(ids), "macro_f1": macro_f1(g_cls, p_cls), "macro_classes": kept, "excluded_classes": excluded, "not_evaluated": small,
+            "per_type": types, "material_precision": mp, "material_predicted": n_mat, "span_verbatim": sv, "span_failures": bad,
+            "intervals": intervals}
 
 
 def pass_bar(report: dict, invariance_changes: list | None) -> dict:
@@ -232,61 +244,43 @@ def pass_bar(report: dict, invariance_changes: list | None) -> dict:
 
 
 # ----------------------------------------------------------------------------------------------------------------- humans
-ADJ_COLUMNS = ("item_id", "is_event", *FIELDS, "source_span", "reason", "unresolved")
-COMPARED = ("is_event", *FIELDS, "source_span")
+SINGLE_ANNOTATOR = "single annotator, agreement not measured"
+KAPPA_NOTED_BELOW = 0.6                # reported, never a block
 
 
-def _label_norm(r):
-    d = {k: _clean(r.get(k)) for k in COMPARED}
-    d["polarity"] = _norm_pol(d["polarity"])
-    return d
-
-
-def load_adjudicated(path, first_rows: dict, second_rows: dict) -> dict:
-    """Refuses a row without a reason, a row for an item the two originals agree on (or one of them lacks), and a duplicate."""
+def _labels(path) -> dict:
     out = {}
     for r in _rows(path):
         i = _clean(r.get("item_id"))
         if i in out:
-            raise EvalRefused(f"duplicate adjudicated id {i}")
-        if i not in first_rows or i not in second_rows:
-            raise EvalRefused(f"adjudicated {i}: not a double item")
-        if not _clean(r.get("reason")).strip():
-            raise EvalRefused(f"adjudicated {i}: no reason")
-        if _label_norm(first_rows[i]) == _label_norm(second_rows[i]):
-            raise EvalRefused(f"adjudicated {i}: the two original labels agree; no adjudication is allowed")
-        row = _label_norm(r)
-        validate_gold_row(i, row)
-        row["unresolved"] = _clean(r.get("unresolved")).strip().lower() in {"1", "true", "yes", "y"}
-        out[i] = row
+            raise EvalRefused(f"{Path(path).name}: duplicate item_id {i}")
+        missing = [c for c in ("is_event", *FIELDS, "source_span") if c not in r]
+        if not i or missing:
+            raise EvalRefused(f"{Path(path).name}: not a label file (missing {missing or 'item_id'})")
+        out[i] = r
     return out
 
 
-def human_ceiling(first_path, second_path, adjudicated_path, predictions: dict) -> dict:
-    """Kappa per field between the two ORIGINAL label files (tools/labeling/agreement.py, not forked), and the model's kappa against the gold
-    labels (adjudicated where they differ, the agreed original otherwise) on the same double items."""
-    from tools.labeling import agreement, label
-    first = {r["item_id"]: r for r in label.read_csv(Path(first_path))[1]}
-    second = {r["item_id"]: r for r in label.read_csv(Path(second_path))[1]}
+def human_agreement(first_path, second_path, predictions: dict) -> dict:
+    """Cohen's kappa per field between the two ORIGINAL label files (tools/labeling/agreement.py, not forked) over the items both labelled, with n, and
+    the model's kappa against the FIRST file (the gold) on the same items. No adjudication: the gold is always the first file."""
+    from tools.labeling import agreement
+    first, second = _labels(first_path), _labels(second_path)
     both = sorted(first.keys() & second.keys())
     human = agreement.report(Path(first_path), Path(second_path))
-    adj = load_adjudicated(adjudicated_path, first, second)
-    missing = [i for i in both if i not in adj and _label_norm(first[i]) != _label_norm(second[i])]
-    if missing:
-        raise EvalRefused(f"{len(missing)} double item(s) where the two labellers differ have no adjudication (first: {missing[0]}); the adjudication is incomplete")
-    gold = {i: (adj[i] if i in adj else _label_norm(first[i])) for i in both}
     model = {i: ({"is_event": "yes", **predictions[i]} if i in predictions else {"is_event": "no"}) for i in both}
-    events = [i for i in both if gold[i]["is_event"] == "yes" and model[i]["is_event"] == "yes"]
-    mk = {"is_event": agreement._score([(gold[i]["is_event"], model[i]["is_event"]) for i in both])}
+    events = [i for i in both if first[i]["is_event"] == "yes" and model[i]["is_event"] == "yes"]
+    scores = {"is_event": agreement._score([(first[i]["is_event"], model[i]["is_event"]) for i in both])}
     for f in FIELDS:
-        mk[f] = agreement._score([(gold[i][f], _norm_pol(model[i][f]) if f == "polarity" else model[i][f]) for i in events])
-    lines = {}
-    for f, m in mk.items():
+        norm = _norm_pol if f == "polarity" else str
+        scores[f] = agreement._score([(norm(first[i][f]), norm(model[i][f])) for i in events])
+    fields = {}
+    for f, m in scores.items():
         h = human[f]["kappa"]
-        lines[f] = {"human_kappa": h, "model_kappa": m["kappa"], "n": m["n"],
-                    "note": "within noise" if h is not None and m["kappa"] is not None and m["kappa"] > h else ""}
-    return {"fields": lines, "double_items": len(both), "adjudicated": len(adj), "unresolved": sum(a["unresolved"] for a in adj.values()),
-            "human_below_0.6": [f for f, v in human.items() if f in mk and v["kappa"] is not None and v["kappa"] < 0.6]}
+        fields[f] = {"human_kappa": h, "n": human[f]["n"], "model_kappa": m["kappa"], "model_n": m["n"],
+                     "note": "within noise" if h is not None and m["kappa"] is not None and m["kappa"] > h else ""}
+    return {"items": len(both), "fields": fields,
+            "below_0.6": [f for f, v in fields.items() if v["human_kappa"] is not None and v["human_kappa"] < KAPPA_NOTED_BELOW]}
 
 
 # ----------------------------------------------------------------------------------------------------------------- invariance
@@ -333,9 +327,69 @@ def check_invariance(extract, items, substitutes) -> list:
 
 
 # ----------------------------------------------------------------------------------------------------------------- locked test
+# the manifest's keys, each found by a part that names no label file (the LLM code never does); "gold_dev" is only needed by the development runner
+_SPLIT_NAMES = {"split": "label_split_v1.csv", "gold_test": "(its 100 rows)", "gold_dev": "(its 20 rows)", "items": "items.csv"}
+
+
+def load_split(csv_path=None, json_path=None) -> dict:
+    """{"tune": ids, "test": ids, "hashes": {"gold_test", "gold_dev", "items"}} from the committed split (label_split_v1). A split file that is not the
+    recorded one is refused."""
+    docs = Path(__file__).resolve().parents[1] / "docs" / "llm"
+    csv_path, json_path = Path(csv_path or docs / "label_split_v1.csv"), Path(json_path or docs / "label_split_v1.json")
+    recorded = json.loads(json_path.read_text(encoding="utf-8"))["sha256"]
+    hashes = {name: next((v for k, v in recorded.items() if prefix in k), None) for name, prefix in _SPLIT_NAMES.items()}
+    missing = sorted(k for k, v in hashes.items() if v is None and k != "gold_dev")
+    if missing:
+        raise EvalRefused(f"the split manifest records no hash for {missing}")
+    hashes = {k: v for k, v in hashes.items() if v is not None}
+    body = csv_path.read_bytes().replace(b"\r\n", b"\n")                  # a Windows checkout may change line ends only
+    digest = hashlib.sha256(body).hexdigest()
+    if digest != hashes.pop("split").lower():
+        raise EvalRefused("the split file is not the recorded one")
+    out = {"tune": set(), "test": set(), "hashes": hashes, "sha256": digest}
+    for r in _rows(csv_path):
+        out[r["split"]].add(r["item_id"])
+    return out
+
+
+def check_against_split(gold_ids, role: str, split: dict, gold_path, items_path) -> None:
+    """Role `test`: exactly the locked ids, and the label and item files with the recorded hashes. Every other role: no locked id at all."""
+    if role != "test":
+        locked = sorted(set(gold_ids) & split["test"])
+        if locked:
+            raise EvalRefused(f"{len(locked)} item(s) of the locked test in a {role} run (first: {locked[0]}); they are scored only as role test")
+        return
+    if set(gold_ids) != split["test"]:
+        raise EvalRefused(f"the gold ids are not the locked test ids ({len(set(gold_ids) - split['test'])} extra, {len(split['test'] - set(gold_ids))} missing)")
+    files = {"gold_test": gold_path, "items": items_path}
+    for name in [n for n in files if n in split["hashes"]]:            # the committed split (load_split) records both
+        path = files[name]
+        if path is None:
+            raise EvalRefused("a test run needs --items (the item file)")
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != split["hashes"][name].lower():
+            raise EvalRefused(f"{Path(path).name} is not the file recorded in the split (SHA-256 differs)")
+
+
 def test_openings_path() -> Path:
     import config
     return Path(config.LLM_OUTPUT_DIR) / "test_openings.jsonl"
+
+
+def earlier_openings(path, *, log_path=None) -> list:
+    """The openings already logged for this file (by path or content). Reads only."""
+    log = Path(log_path) if log_path else test_openings_path()
+    resolved = str(Path(path).resolve())
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    found = []
+    if log.exists():
+        for line in log.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("path") == resolved or rec.get("sha256") == digest:
+                found.append(rec)
+    return found
 
 
 def open_scored_file(path, role: str, *, log_path=None, commit: str | None = None, model_id: str | None = None, clock=None, say=print) -> list:
@@ -348,15 +402,7 @@ def open_scored_file(path, role: str, *, log_path=None, commit: str | None = Non
     log = Path(log_path) if log_path else test_openings_path()
     resolved = str(Path(path).resolve())
     digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    earlier = []
-    if log.exists():
-        for line in log.read_text(encoding="utf-8").splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if rec.get("path") == resolved or rec.get("sha256") == digest:
-                earlier.append(rec)
+    earlier = earlier_openings(path, log_path=log)
     log.parent.mkdir(parents=True, exist_ok=True)
     rec = {"path": resolved, "sha256": digest, "opened_at": (clock() if clock else datetime.now(timezone.utc)).isoformat(),
            "code_commit": commit, "model_id": model_id}
