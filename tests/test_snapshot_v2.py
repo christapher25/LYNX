@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from loguru import logger
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 
@@ -90,6 +91,19 @@ def test_a_test_key_is_refused_outside_test_mode():
     with pytest.raises(S.SnapshotRefused, match="TEST-"):
         parse(raw, allow=False)
     assert S.ALLOW_TEST_KEYS is False or os.environ.get("PYTEST_CURRENT_TEST")      # the module default is off; only conftest turns it on for tests/api
+
+
+def test_the_published_test_public_key_is_the_one_in_the_fixture():
+    assert S.TEST_PUBLIC_KEY == KEYS[TEST_KEY_ID] == test_key().public_key().public_bytes_raw()
+
+
+def test_the_test_public_key_under_another_id_is_refused_outside_test_mode():
+    payload = fixture("normal_week")["payload"]
+    keys = {"prod-ed25519-2027-01": test_key().public_key().public_bytes_raw()}
+    raw = signed_bytes(payload, key_id="prod-ed25519-2027-01")
+    with pytest.raises(S.SnapshotRefused, match="TEST"):
+        parse(raw, keys, allow=False)
+    assert parse(raw, keys, allow=True).schema_version == 2
 
 
 def test_a_disclaimer_that_differs_by_one_character_fails():
@@ -336,12 +350,53 @@ def _log_with(tmp_path, f):
     return lg
 
 
-def test_a_nan_percentile_refuses_with_nothing_written(tmp_path):
-    f = frame(pct=lambda h, r, a, i: np.nan if (h, r, a, i) == (20, 0, "a", 3) else (i + 1) / 12)
+def nan_at(*cells):
+    return lambda h, r, a, i: np.nan if (h, r, a, i) in cells else (i + 1) / 12
+
+
+def test_an_unscored_unpublished_candidate_is_left_out_before_ranking_and_logged(tmp_path):
     out = tmp_path / "s.json"
-    with pytest.raises(X.ExportRefused, match="NaN"):
-        export(_log_with(tmp_path, f), out)
+    seen = []
+    sink = logger.add(lambda m: seen.append(str(m)), level="WARNING")
+    try:
+        export(_log_with(tmp_path, frame(pct=nan_at((20, 0, "a", 9)))), out)
+    finally:
+        logger.remove(sink)
+    rows = sorted((r for r in parse(out.read_bytes()).signals if r.horizon == 20), key=lambda r: r.rank)
+    assert [r.symbol for r in rows] == ["S11", "S10", "S8", "S7", "S6", "S5", "S4", "S3", "S2", "S1"]      # left out before rank and cap: S1 moves up
+    assert [r.rank for r in rows] == list(range(1, 11))
+    assert any("horizon 20" in m and "1 " in m and "S9" in m for m in seen)
+
+
+def test_an_unscored_published_candidate_refuses_with_nothing_written(tmp_path):
+    out = tmp_path / "s.json"
+    with pytest.raises(X.ExportRefused, match="published"):
+        export(_log_with(tmp_path, frame(pct=nan_at((20, 0, "a", 11)))), out)
     assert not out.exists()
+
+
+def test_a_horizon_with_every_candidate_unscored_refuses(tmp_path):
+    f = frame()
+    f.loc[f["horizon"] == 60, ["percentile", "published"]] = [np.nan, False]
+    with pytest.raises(X.ExportRefused, match="unscored"):
+        X.build_payload(f, T, model_version="m")
+
+
+@pytest.mark.parametrize("bad", ["n/a", "0.5", None, np.inf, -0.1])
+def test_bad_text_or_infinite_percentiles_refuse_and_are_never_called_unscored(bad):
+    f = frame()
+    f["percentile"] = f["percentile"].astype(object) if isinstance(bad, str) or bad is None else f["percentile"]
+    f.loc[f["symbol"] == "S3", "percentile"] = bad
+    with pytest.raises(X.ExportRefused, match="percentile"):
+        X.build_payload(f, T, model_version="m")
+
+
+@pytest.mark.parametrize("cast", [lambda b: "True" if b else "False", int, float])
+def test_a_published_column_that_is_not_boolean_refuses(cast):
+    f = frame()
+    f["published"] = f["published"].map(cast)
+    with pytest.raises(X.ExportRefused, match="boolean"):
+        X.build_payload(f, T, model_version="m")
 
 
 def test_a_percentile_outside_zero_one_refuses(tmp_path):
@@ -409,7 +464,8 @@ def test_the_signing_key_path_must_be_outside_the_repository_and_has_no_default(
 # ------------------------------------------------------------------------------------------------ the CLI
 def test_the_cli_exports_and_refuses_without_a_key(log, tmp_path, monkeypatch):
     keyfile = tmp_path / "key"
-    keyfile.write_bytes(base64.b64encode(b"\x01" * 32))
+    keyfile.write_bytes(base64.b64encode(b"\x02" * 32))                          # synthetic, not the published TEST seed
+    public = Ed25519PrivateKey.from_private_bytes(b"\x02" * 32).public_key().public_bytes_raw()
     out = tmp_path / "latest.json"
     for name, val in (("SNAPSHOT_SIGNING_KEY_FILE", None), ("SNAPSHOT_KEY_ID", None)):
         monkeypatch.delenv(name, raising=False)
@@ -420,9 +476,13 @@ def test_the_cli_exports_and_refuses_without_a_key(log, tmp_path, monkeypatch):
     assert cli.main(["--decision-date", "2027-01-08", "--out", str(out)], log=log) == 0
     with pytest.raises(S.SnapshotRefused, match="unknown key_id"):
         parse(out.read_bytes())                                               # a real key id that the test key file does not list
-    assert parse(out.read_bytes(), {"prod-ed25519-2027-01": KEYS[TEST_KEY_ID]}).decision_date == date(2027, 1, 8)
+    assert parse(out.read_bytes(), {"prod-ed25519-2027-01": public}, allow=False).decision_date == date(2027, 1, 8)
     monkeypatch.setenv("SNAPSHOT_KEY_ID", TEST_KEY_ID)
     assert cli.main(["--decision-date", "2027-01-08", "--out", str(out)], log=log) == 2                              # TEST- key outside tests
+    monkeypatch.setenv("SNAPSHOT_KEY_ID", "prod-ed25519-2027-01")
+    keyfile.write_bytes(base64.b64encode(b"\x01" * 32))                                                             # the published TEST seed
+    before = out.read_bytes()
+    assert cli.main(["--decision-date", "2027-01-08", "--out", str(out)], log=log) == 2 and out.read_bytes() == before
 
 
 def test_the_cli_source_has_no_print_and_the_module_no_decision_logic():

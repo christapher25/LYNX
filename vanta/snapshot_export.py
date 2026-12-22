@@ -4,11 +4,12 @@ READ-ONLY on the forward log: only ForwardLog.blocks() and read_decision() are c
 locks). The log's own rules guarantee that no price after the decision date was read and that stale inputs were refused; `data_through` is the
 decision week's date and the writer refuses when the caller passes a different one.
 
-Which rows: one arm and one run of the log (defaults: arm "a", run 0; the choice is the owner's, see the READY report). Per horizon, every published
+Which rows: one arm and one run of the log (defaults: arm "a", run 0; the choice is the owner's, see the READY report). A candidate with a NaN
+percentile that is not published is unscored: it is left out before ranking and the cap, and logged (never filled). Per horizon, every published
 row plus the top `cap` rows by percentile (the unpublished ones are the watchlist). Rank 1 = highest percentile (ties by symbol).
 
-The writer refuses, writing nothing, when: data_through != decision_date, a percentile is NaN or outside [0, 1], a (symbol, horizon) repeats, a key
-column is missing, the week has no decision, a key is a TEST- key outside tests, or the finished file fails the API's own verification with the
+The writer refuses, writing nothing, when: data_through != decision_date, a percentile column is not numeric or a value is infinite or outside [0, 1],
+a published candidate or every candidate of a horizon is unscored, `published` is not boolean, a (symbol, horizon) repeats, a key column is missing, the week has no decision, a key is a TEST- key outside tests, or the finished file fails the API's own verification with the
 matching public key. The signing key is a file (base64 of the 32-byte seed) whose path comes from config; it is never logged.
 """
 from __future__ import annotations
@@ -74,14 +75,25 @@ def build_payload(frame: pd.DataFrame, decision_date, *, model_version: str, dat
         g = frame[(frame["arm"] == arm) & (frame["run"] == run) & (frame["horizon"] == h)]
         if g.empty:
             raise ExportRefused(f"no rows for arm {arm!r} run {run} horizon {h}")
-        pct = pd.to_numeric(g["percentile"], errors="coerce")
-        if pct.isna().any() or not pct.between(0, 1).all():
-            raise ExportRefused(f"a percentile is NaN or outside [0, 1] at horizon {h}")
         if g["published"].isna().any() or g["symbol"].isna().any() or (g["symbol"].astype(str).str.strip() == "").any():
             raise ExportRefused(f"a symbol or published flag is missing at horizon {h}")
         if g["symbol"].duplicated().any():
             raise ExportRefused(f"duplicate (symbol, horizon) at horizon {h}")
-        g = g.assign(percentile=pct, published=g["published"].astype(bool), symbol=g["symbol"].astype(str))
+        if not pd.api.types.is_bool_dtype(g["published"]):
+            raise ExportRefused(f"the published column is not boolean at horizon {h}")      # astype(bool) would turn the text "False" into True
+        if g["percentile"].dtype.kind not in "fiu":
+            raise ExportRefused(f"the percentile column is not numeric at horizon {h}")     # never coerced: bad text is not "unscored"
+        g = g.assign(percentile=g["percentile"].astype(float), published=g["published"].astype(bool), symbol=g["symbol"].astype(str))
+        unscored = g["percentile"].isna()
+        if not g.loc[~unscored, "percentile"].between(0, 1).all():
+            raise ExportRefused(f"a percentile is outside [0, 1] at horizon {h}")
+        if (unscored & g["published"]).any():
+            raise ExportRefused(f"a published signal has a NaN percentile at horizon {h}")
+        if unscored.all():
+            raise ExportRefused(f"every candidate is unscored at horizon {h}")
+        if unscored.any():
+            logger.warning("snapshot export: horizon {}: {} unscored candidate(s) left out: {}", h, int(unscored.sum()), ", ".join(sorted(g.loc[unscored, "symbol"])))
+            g = g[~unscored]
         g = g.sort_values(["percentile", "symbol"], ascending=[False, True], kind="mergesort").reset_index(drop=True)
         keep = g[g["published"] | (g.index < cap)]
         for rank, r in enumerate(keep.itertuples(index=False), start=1):

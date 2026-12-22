@@ -17,6 +17,9 @@ def test_key() -> Ed25519PrivateKey:
     return Ed25519PrivateKey.from_private_bytes(TEST_SEED)
 
 
+test_key.__test__ = False   # a helper, not a test: modules that import it must not have it collected
+
+
 def signed_doc(payload: dict, key_id: str = TEST_KEY_ID, key=None) -> dict:
     sig = base64.b64encode((key or test_key()).sign(canonical_bytes(payload))).decode("ascii")
     return {"payload": payload, "signature": {"alg": "Ed25519", "key_id": key_id, "sig": sig}}

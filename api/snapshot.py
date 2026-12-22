@@ -27,6 +27,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Valida
 
 ENTRY_RULE = "next session open"
 ALLOW_TEST_KEYS = False       # only the test suite sets this (conftest); no production code path does. The per-call argument overrides it
+# the public half of the TEST seed, which is published in SNAPSHOT_CONTRACT.md section 5: anyone can sign with it, so no key_id makes it trusted
+TEST_PUBLIC_KEY = base64.b64decode("iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=")
 
 
 def exit_rule(horizon: int) -> str:
@@ -151,6 +153,8 @@ def parse_snapshot(raw: bytes | str, keys: dict[str, bytes], allow_test_keys: bo
         raise SnapshotRefused("a TEST- key is not trusted outside the test suite")
     if key_id not in keys:
         raise SnapshotRefused("unknown key_id")
+    if keys[key_id] == TEST_PUBLIC_KEY and not allow_test_keys:
+        raise SnapshotRefused("the published TEST public key is not trusted outside the test suite, under any key_id")
     try:
         signature = base64.b64decode(sig["sig"], validate=True)
         if len(signature) != 64:
