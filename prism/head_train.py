@@ -1,6 +1,8 @@
 """R27-P3 head training pieces (PRISM_PREREG A1.1 steps 4-5): the ridge warm start and the ListNet loss. Pure functions; no labels are read here."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 
@@ -9,7 +11,7 @@ TEMPERATURE = 1.0           # fixed (A1.1 step 5)
 
 
 def fit_ridge(X: np.ndarray, y: np.ndarray, alpha: float = RIDGE_ALPHA) -> tuple[np.ndarray, float]:
-    """Ridge of y on X with an UNPENALISED intercept, features as given (no scaling here: the caller decides, and says so). Returns (coef, intercept).
+    """Ridge of y on X with an UNPENALISED intercept, features as given (fit_warm_start standardises before calling this). Returns (coef, intercept).
     NaN anywhere is an error: imputation happens before, never inside."""
     X = np.asarray(X, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
@@ -22,6 +24,30 @@ def fit_ridge(X: np.ndarray, y: np.ndarray, alpha: float = RIDGE_ALPHA) -> tuple
     d = X.shape[1]
     coef = np.linalg.solve(Xc.T @ Xc + alpha * np.eye(d), Xc.T @ yc)
     return coef, float(ym - xm @ coef)
+
+
+@dataclass(frozen=True)
+class WarmStart:
+    """The ridge fitted on standardised features, with the constants that standardised them (A1.7 C2). All from the training fold."""
+    coef: np.ndarray
+    intercept: float
+    mean: np.ndarray
+    std: np.ndarray
+
+
+def fit_warm_start(train_dates: list, flags: np.ndarray) -> WarmStart:
+    """Standardisation constants and ridge of the gain on the standardised x, from the TRAINING fold's dates only. `flags` marks the missing-flag
+    columns (head_features.flag_mask): they keep mean 0 and std 1. A column that is constant in the training fold is centred and left unscaled."""
+    X = np.vstack([d.x.cpu().numpy() for d in train_dates]).astype(np.float64)
+    y = np.concatenate([d.gain.cpu().numpy() for d in train_dates]).astype(np.float64)
+    flags = np.asarray(flags, bool)
+    if flags.shape != (X.shape[1],):
+        raise ValueError(f"the flag mask has shape {flags.shape}, x has {X.shape[1]} columns")
+    constant = X.min(axis=0) == X.max(axis=0)                      # not std == 0: rounding leaves a tiny std on some constant columns
+    mean = np.where(flags, 0.0, X.mean(axis=0))
+    std = np.where(flags | constant, 1.0, X.std(axis=0))
+    coef, intercept = fit_ridge((X - mean) / std, y)
+    return WarmStart(coef, intercept, mean, std)
 
 
 def listnet_loss(scores: torch.Tensor, gain: torch.Tensor, temperature: float = TEMPERATURE) -> torch.Tensor:
@@ -38,7 +64,6 @@ def listnet_loss(scores: torch.Tensor, gain: torch.Tensor, temperature: float = 
 # ---- training loop (A1.1 step 6) --------------------------------------------------------------------------------
 import json  # noqa: E402
 import random  # noqa: E402
-from dataclasses import dataclass  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from prism import lineage  # noqa: E402
@@ -56,13 +81,14 @@ class DateList:
     edges: dict
 
 
-def train_model(dates: list, relations: tuple, seed: int, ridge_coef=None, ridge_intercept: float = 0.0, epochs: int = EPOCHS) -> HeadModel:
+def train_model(dates: list, relations: tuple, seed: int, warm: WarmStart | None = None, epochs: int = EPOCHS) -> HeadModel:
     """One model: AdamW (lr 1e-3, wd 1e-4), `epochs` passes, dates shuffled by `seed` each epoch, one step per date, clip 1.0, NO early stopping."""
     if not dates:
         raise ValueError("no training dates")
     torch.manual_seed(seed)
     rng = random.Random(seed)
-    model = HeadModel(dates[0].x.shape[1], tuple(relations), ridge_coef=ridge_coef, ridge_intercept=ridge_intercept)
+    start = {} if warm is None else {"ridge_coef": warm.coef, "ridge_intercept": warm.intercept, "x_mean": warm.mean, "x_std": warm.std}
+    model = HeadModel(dates[0].x.shape[1], tuple(relations), **start)
     opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     model.train()
     for _ in range(epochs):

@@ -124,3 +124,12 @@ def test_a_symbol_without_a_window_is_dropped_from_x_not_zero_filled():
     x, keep = H.build_x(z, ok, pd.DataFrame({"a": [np.nan, 5.0, 7.0]}), imp)
     assert x.shape == (2, 256 + 2) and list(keep) == [True, False, True] and np.isfinite(x).all()
     assert x[0, 256] == 2.0 and x[0, 257] == 1.0 and x[1, 256] == 7.0                    # imputed median, its flag, the real value
+
+
+def test_the_flag_mask_marks_exactly_the_missing_flag_columns_of_x():
+    panel = pd.DataFrame({"a": [1.0, np.nan], "b": [np.nan, 5.0]})
+    imp = H.fit_imputer(pd.DataFrame({"a": [2.0, 4.0], "b": [3.0, 3.0]}), ["a", "b"])
+    x, _ = H.build_x(np.full((2, 256), 0.5, np.float32), np.array([True, True]), panel, imp)
+    mask = H.flag_mask(imp)
+    assert mask.shape == (x.shape[1],) and mask.sum() == 2
+    np.testing.assert_array_equal(x[:, mask], [[0.0, 1.0], [1.0, 0.0]])

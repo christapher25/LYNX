@@ -86,18 +86,21 @@ class RGAT(nn.Module):
 
 
 class HeadModel(nn.Module):
-    """score_i = w . x_i + b + v . h_i with h = RGAT(x). w, b start from the ridge (A1.1 step 4, reading (a) of NOTE-DEV-B-20261216-p3-warmstart.md,
-    pending LEAD's confirmation) and v starts at ZERO, so the scores at step 0 are exactly the ridge scores and ListNet then fine-tunes both paths."""
+    """score_i = w . (x_i - x_mean) / x_std + b + v . h_i with h = RGAT(x) (A1.1 step 4 as clarified in A1.7 C2). w, b start from the ridge and v
+    starts at ZERO, so the scores at step 0 are the ridge scores and ListNet then fine-tunes both paths. x_mean and x_std are the training fold's
+    constants, saved with the weights; only the linear (ridge) path reads the standardised x."""
 
-    def __init__(self, in_dim: int, relations: tuple, ridge_coef=None, ridge_intercept: float = 0.0, **kw):
+    def __init__(self, in_dim: int, relations: tuple, ridge_coef=None, ridge_intercept: float = 0.0, x_mean=None, x_std=None, **kw):
         super().__init__()
         self.rgat = RGAT(in_dim, relations, **kw)
         self.linear = nn.Linear(in_dim, 1)
         self.graph_out = nn.Linear(HIDDEN, 1, bias=False)
+        self.register_buffer("x_mean", torch.zeros(in_dim) if x_mean is None else torch.as_tensor(x_mean, dtype=torch.float32).clone())
+        self.register_buffer("x_std", torch.ones(in_dim) if x_std is None else torch.as_tensor(x_std, dtype=torch.float32).clone())
         with torch.no_grad():
             self.graph_out.weight.zero_()
             self.linear.weight.zero_() if ridge_coef is None else self.linear.weight.copy_(torch.as_tensor(ridge_coef, dtype=self.linear.weight.dtype)[None])
             self.linear.bias.fill_(float(ridge_intercept))
 
     def forward(self, x: torch.Tensor, edges: dict) -> torch.Tensor:
-        return (self.linear(x) + self.graph_out(self.rgat(x, edges))).squeeze(-1)
+        return (self.linear((x - self.x_mean) / self.x_std) + self.graph_out(self.rgat(x, edges))).squeeze(-1)

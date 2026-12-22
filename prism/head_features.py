@@ -84,6 +84,13 @@ def fit_imputer(train: pd.DataFrame, columns) -> Imputer:
     return Imputer(tuple(columns), med)
 
 
+def flag_mask(imputer: Imputer, z_dim: int = 256) -> np.ndarray:
+    """True for the columns of build_x's x that are missing flags: they stay 0/1 and are never standardised (A1.7 C2)."""
+    mask = np.zeros(z_dim + 2 * len(imputer.columns), bool)
+    mask[z_dim + 1::2] = True                                                  # transform() emits (value, flag) pairs
+    return mask
+
+
 # ---- gain (O-3) -------------------------------------------------------------------------------------------
 def gain(y, atr_pct_20, h: int) -> np.ndarray:
     """y / (ATR%_20 * sqrt(h)). NaN where y or ATR% is NaN or ATR% <= 0 (never a zero or a clipped stand-in)."""

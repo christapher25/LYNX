@@ -164,3 +164,68 @@ def test_the_head_manifest_chains_to_the_encoder_manifest_and_names_the_edge_typ
     enc.write_bytes(b"tampered")
     with pytest.raises(lineage.LineageError):
         lineage.verify_chain(hm, date(2022, 1, 3), sessions)
+
+
+# ---- A1.7 C2: ridge features standardised with TRAINING-fold constants, missing flags left 0/1 --------------------
+FLAGS = np.array([False, False, False, True, False])
+
+
+def _scaled_lists(n_dates=5, n=20, seed=3):
+    """Five columns on very different scales; column 3 is a 0/1 missing flag and column 4 is constant."""
+    g = np.random.default_rng(seed)
+    out = []
+    for _ in range(n_dates):
+        x = np.column_stack([g.normal(100, 50, n), g.normal(0, 0.01, n), g.normal(-5, 3, n), g.integers(0, 2, n).astype(float), np.full(n, 7.0)])
+        y = 0.01 * x[:, 0] + 20 * x[:, 1] + 0.5 * x[:, 3] + g.normal(0, 0.1, n)
+        out.append(T.DateList(torch.from_numpy(x.astype(np.float32)), torch.from_numpy(y.astype(np.float32)),
+                              {"same_sector": torch.from_numpy(g.integers(0, n, (2, 30)))}))
+    return out
+
+
+def test_the_warm_start_standardises_every_column_but_the_flags_with_training_fold_constants():
+    ds = _scaled_lists()
+    ws = T.fit_warm_start(ds, FLAGS)
+    X = np.vstack([d.x.numpy() for d in ds]).astype(np.float64)
+    np.testing.assert_allclose(ws.mean[:3], X[:, :3].mean(0), rtol=1e-6)
+    np.testing.assert_allclose(ws.std[:3], X[:, :3].std(0), rtol=1e-6)
+    assert ws.mean[3] == 0.0 and ws.std[3] == 1.0                                   # the flag is not standardised
+    assert ws.mean[4] == 7.0 and ws.std[4] == 1.0                                   # a constant column is only centred, never divided by zero
+    y = np.concatenate([d.gain.numpy() for d in ds])
+    coef, b = T.fit_ridge((X - ws.mean) / ws.std, y)                                # the ridge itself is fitted on the standardised features
+    np.testing.assert_allclose(ws.coef, coef, rtol=1e-6)
+    assert ws.intercept == pytest.approx(b)
+
+
+def test_step_zero_scores_equal_the_standardised_ridge_scores_on_training_and_unseen_dates():
+    ds, unseen = _scaled_lists(), _scaled_lists(n_dates=1, seed=9)[0]
+    ws = T.fit_warm_start(ds, FLAGS)
+    m = T.train_model(ds, ("same_sector",), 0, warm=ws, epochs=0)
+    for d in (ds[0], unseen):
+        want = (d.x.numpy().astype(np.float64) - ws.mean) / ws.std @ ws.coef + ws.intercept
+        np.testing.assert_allclose(m(d.x, d.edges).detach().numpy(), want, rtol=1e-4, atol=1e-4)
+
+
+def test_the_constants_come_from_the_training_fold_only_and_are_saved_unchanged_with_the_weights():
+    ds, test_date = _scaled_lists(), _scaled_lists(n_dates=1, seed=9)[0]
+    ws = T.fit_warm_start(ds, FLAGS)
+    m = T.train_model(ds, ("same_sector",), 0, warm=ws, epochs=2)
+    test_date.x[0, 0] = 1e6
+    m(test_date.x, test_date.edges)                                                  # scoring a test date moves nothing
+    again = T.fit_warm_start(ds, FLAGS)
+    np.testing.assert_array_equal(again.mean, ws.mean)
+    np.testing.assert_array_equal(again.std, ws.std)
+    state = m.state_dict()
+    torch.testing.assert_close(state["x_mean"], torch.from_numpy(ws.mean).float())   # same constants at inference: they travel in the saved weights
+    torch.testing.assert_close(state["x_std"], torch.from_numpy(ws.std).float())
+    ds[0].x[0, 0] += 1000.0
+    assert T.fit_warm_start(ds, FLAGS).mean[0] != ws.mean[0]                         # and a TRAINING value does move them
+
+
+def test_only_the_linear_path_is_standardised_the_graph_path_reads_x_as_built():
+    ds = _scaled_lists(n_dates=1)
+    ws = T.fit_warm_start(ds, FLAGS)
+    m = T.train_model(ds, ("same_sector",), 0, warm=ws, epochs=0)
+    seen = []
+    m.rgat.register_forward_pre_hook(lambda mod, args: seen.append(args[0]))
+    m(ds[0].x, ds[0].edges)
+    torch.testing.assert_close(seen[0], ds[0].x, atol=0, rtol=0)
