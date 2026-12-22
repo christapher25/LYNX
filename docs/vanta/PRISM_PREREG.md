@@ -347,3 +347,10 @@ PRISM_PREREG §4 rules 1 to 4 stand unchanged. A1 adds:
 - One decision date (its whole candidate list) is one ListNet gradient step, a batch of one date.
 
 C2 and C3 are committed before any real fold of P3 runs.
+
+### A1.8 Clarification (owner decision D-1, 2026-12-22; no frozen value changed, no real fold has run)
+
+**C4. The graph network's input is standardised too.** C2 named only the ridge features. The R-GAT reads the same features, so it uses the same standardised values.
+- One set of training-fold constants, from the training rows whose label is already known, serves both paths. The same constants apply at inference. Missing flags stay 0/1.
+- A feature that is constant in the training fold is centred and not scaled.
+- The standard deviation is the population one (ddof 0).
