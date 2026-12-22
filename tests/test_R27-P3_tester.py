@@ -205,11 +205,10 @@ def test_a_date_with_one_labelled_candidate_still_trains_and_stays_finite():
     assert all(torch.isfinite(v).all() for v in model.state_dict().values())
 
 
-@pytest.mark.xfail(strict=True, reason="R27-P3 TESTER r1 F1: x keyed with another date type drops every candidate without an error")
-def test_features_keyed_with_another_date_type_are_refused_not_silently_dropped():
+def test_features_that_match_no_labelled_row_are_refused_not_silently_dropped():          # R27-P3 TESTER r1 F1
     lab = _labels([(10, "A", 20, 30, 1.0)], as_timestamp=True)
-    with pytest.raises(ValueError):
-        _lists(lab, x={(CAL[10], "A"): np.zeros(3, np.float32)})
+    with pytest.raises(ValueError, match="no feature"):
+        _lists(lab, x={(CAL[11], "A"): np.zeros(3, np.float32)})
 
 
 def test_a_matured_label_of_another_horizon_never_admits_the_same_candidate():

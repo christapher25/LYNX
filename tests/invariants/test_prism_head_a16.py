@@ -187,3 +187,43 @@ def test_a_candidate_without_a_full_window_is_absent_never_zero_filled():
     z = np.full((3, 256), np.nan, np.float32); z[0], z[2] = 1.0, 2.0
     x, keep = H.build_x(z, np.array([True, False, True]), pd.DataFrame({"a": [1.0, 2.0, 3.0]}), imp)
     assert list(keep) == [True, False, True] and x.shape[0] == 2 and np.isfinite(x).all() and (x[:, :256] != 0).all()
+
+
+# ---- TESTER r1 F1: one date type on entry, and never a silently empty training set --------------------------------
+def _retyped(key_type, labels, x, edges):
+    from datetime import datetime
+    make = {"date": lambda d: d, "datetime": lambda d: datetime(d.year, d.month, d.day), "timestamp": pd.Timestamp}[key_type]
+    lab = labels.assign(decision_date=pd.Series([make(d) for d in labels["decision_date"]], index=labels.index, dtype=object))
+    return lab, {(make(d), s): v for (d, s), v in x.items()}, {make(d): v for d, v in edges.items()}
+
+
+@pytest.mark.parametrize("labels_as", ["date", "datetime", "timestamp"])
+@pytest.mark.parametrize("keys_as", ["date", "datetime", "timestamp"])
+def test_date_datetime_and_timestamp_keys_give_identical_lists(labels_as, keys_as):
+    lab, x, edges = _date_inputs()
+    want, = _lists(lab, x, edges)
+    lab2 = _retyped(labels_as, lab, x, edges)[0]
+    _, x2, edges2 = _retyped(keys_as, lab, x, edges)
+    got, = _lists(lab2, x2, edges2)
+    torch.testing.assert_close(got.x, want.x, atol=0, rtol=0)
+    torch.testing.assert_close(got.edges["same_sector"], want.edges["same_sector"], atol=0, rtol=0)
+    assert got.mask.tolist() == want.mask.tolist() and got.gain[got.mask].tolist() == want.gain[want.mask].tolist()
+
+
+@pytest.mark.parametrize("which", ["x", "edges"])
+def test_two_keys_that_collapse_into_one_date_are_refused(which):
+    lab, x, edges = _date_inputs()
+    if which == "x":
+        x[(pd.Timestamp(CAL[10]), "A")] = x[(CAL[10], "A")]
+    else:
+        edges[pd.Timestamp(CAL[10])] = edges[CAL[10]]
+    with pytest.raises(ValueError, match="same date"):
+        _lists(lab, x, edges)
+
+
+def test_labelled_rows_that_find_no_feature_at_all_are_an_error_not_an_empty_list():
+    lab, x, edges = _date_inputs()
+    with pytest.raises(ValueError, match="no feature"):
+        _lists(lab, {(CAL[50], s): v for (_, s), v in x.items()}, edges)
+    with pytest.raises(ValueError, match="no feature"):
+        _lists(lab, {}, edges)

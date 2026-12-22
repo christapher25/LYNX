@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import pandas as pd
 import torch
 
 RIDGE_ALPHA = 10.0          # fixed, no search (A1.1 step 4)
@@ -150,14 +151,33 @@ def training_rows(labels, horizon: int, test_start, sessions, embargo: int = lin
     return purge_training_rows(labels[labels["horizon"] == horizon], test_start, embargo, sessions)
 
 
+def _one_date(d):
+    """Every decision-date key as a datetime.date, so that a date, a datetime and a pd.Timestamp of one day are the same key."""
+    return pd.Timestamp(d).date()
+
+
+def _by_date(mapping: dict, key, what: str) -> dict:
+    out = {key(k): v for k, v in mapping.items()}
+    if len(out) != len(mapping):
+        raise ValueError(f"two {what} keys are the same date: one would silently replace the other")
+    return out
+
+
 def training_lists(labels, *, horizon: int, test_start, sessions, x: dict, edges: dict, relations: tuple,
                    embargo: int = lineage.EMBARGO_SESSIONS) -> list:
     """The head's training input, one DateList per decision date. labels has one row per candidate of each date and carries `gain`; x is
     {(decision_date, symbol): features}, edges is {decision_date: {type: [(src symbol, dst symbol), ...]}}. Every candidate with features (a complete
     window) is a node with its edges, as at scoring time (A1.2): a label known only later may not change the graph at T. Only the PURGED rows with a
-    finite gain are labelled (mask); the others carry a NaN gain. A date with no labelled candidate disappears."""
+    finite gain are labelled (mask); the others carry a NaN gain. A date with no labelled candidate disappears. Decision dates of labels, x and edges
+    are read as one date type; labelled rows of which NONE finds a feature are an error (the keys do not match), never an empty result."""
+    labels = labels.assign(decision_date=pd.Series([_one_date(d) for d in labels["decision_date"]], index=labels.index, dtype=object))
+    x = _by_date(x, lambda k: (_one_date(k[0]), k[1]), "feature")
+    edges = _by_date(edges, _one_date, "edge")
     purged = training_rows(labels, horizon, test_start, sessions, embargo)
     matured = set(zip(purged["decision_date"], purged["symbol"]))
+    usable = [(d, s) for d, s, g in zip(purged["decision_date"], purged["symbol"], purged["gain"]) if np.isfinite(g)]
+    if usable and not any(k in x for k in usable):
+        raise ValueError(f"{len(usable)} labelled rows find no feature in x: the keys do not match the labels' (decision_date, symbol)")
     out = []
     for day, g in labels[labels["horizon"] == horizon].groupby("decision_date", sort=True):
         g = g[[(day, s) in x for s in g["symbol"]]].sort_values("symbol", kind="stable")
