@@ -240,3 +240,10 @@ def test_a_symbol_change_is_found_as_a_rename_when_the_entity_table_links_it():
     assert sn.renames(names) == []                                                # two symbols: nothing to link them without the table
     assert sn.renames(names, entities) == [("ZOMATO -> ETERNAL", "Zomato Limited", "Eternal Limited", S[2])]
     assert sn.name_at(names, "ETERNAL", S[1]) is None                             # the new ticker had no name before it existed
+
+
+def test_in_the_window_it_refuses_to_start_even_with_nothing_to_fetch_and_writes_nothing(tmp_path, monkeypatch):
+    at(monkeypatch, 21, 0)
+    (tmp_path / "sec_list").mkdir()
+    assert ing.run(out_dir=tmp_path / "new", sec_list_dir=tmp_path / "sec_list", session=None) == 3
+    assert not (tmp_path / "new").exists()
