@@ -34,9 +34,15 @@ def cover(*symbols, since=WARM[0], until=None):
     return pd.DataFrame([{"symbol": s, "covered_from": since, **({"covered_to": until} if until else {})} for s in symbols])
 
 
+def bars(sessions, symbols):
+    return {d: set(symbols) for d in sessions}
+
+
 def feats(ev, syms=("A",), cov=None, edges=None, sessions=CAL, **kw):
     sessions = WARM + list(sessions) if list(sessions) == sorted(sessions) else list(sessions)
     kw.setdefault("start", CAL[0])
+    if edges is not None and not edges.empty:                                    # K3b: every neighbour has a bar every day unless a test says otherwise
+        kw.setdefault("traded", bars(sessions, set(edges.src) | set(edges.dst)))
     return kf.compute_features(ev, sessions, cover(*syms) if cov is None else cov, list(syms), edges, model_version=kw.pop("model_version", "v1"), **kw)
 
 
@@ -325,3 +331,50 @@ def test_the_feature_writer_is_atomic_versioned_and_never_overwrites(tmp_path):
 def test_the_module_never_prints_and_uses_no_real_path():
     src = (Path(config.PROJECT_ROOT) / "kg" / "features.py").read_text(encoding="utf-8")
     assert "print(" not in src and "config" not in src and "LABELING" not in src
+
+
+# ---- K3b: a neighbour with no price bar on T is not in the spill mean -------------------------------------------------------------------
+def _k3b():
+    ev = events(ev_row("B", CAL[3]), ev_row("C", CAL[3], mag="transformative"))
+    ed = pd.DataFrame([edge("A", "B", CAL[0]), edge("A", "C", CAL[0])])
+    return ev, ed, cover("A", "B", "C"), WARM + list(CAL)
+
+
+def test_a_neighbour_with_no_bar_on_the_day_is_not_in_the_spill_mean():
+    ev, ed, cov, days = _k3b()
+    traded = bars(days, "ABC")
+    full = feats(ev, syms=("A",), cov=cov, edges=ed, traded=traded)
+    capped = feats(ev, syms=("A",), cov=cov, edges=ed, traded={**traded, CAL[5]: {"A", "B"}})           # C suspended on that day only
+    alone = feats(ev, syms=("A",), cov=cov, edges=pd.DataFrame([edge("A", "B", CAL[0])]))
+    assert at(capped, "A", CAL[5]).group_spill_hl5 == at(alone, "A", CAL[5]).group_spill_hl5 != at(full, "A", CAL[5]).group_spill_hl5
+    assert at(capped, "A", CAL[6]).group_spill_hl5 == at(full, "A", CAL[6]).group_spill_hl5
+
+
+def test_a_target_with_no_bar_or_a_day_with_no_entry_has_no_spill():
+    ev, ed, cov, days = _k3b()
+    out = feats(ev, syms=("A",), cov=cov, edges=ed, traded={**bars(days, "ABC"), CAL[5]: {"B", "C"}})
+    assert np.isnan(at(out, "A", CAL[5]).group_spill_hl5) and np.isfinite(at(out, "A", CAL[5]).ev_signed_mag_hl5)
+    gap = {d: v for d, v in bars(days, "ABC").items() if d != CAL[5]}
+    assert np.isnan(at(feats(ev, syms=("A",), cov=cov, edges=ed, traded=gap), "A", CAL[5]).group_spill_hl5)
+
+
+def test_a_later_bar_changes_nothing():
+    ev, ed, cov, days = _k3b()
+    before = {d: ({"A", "B"} if d <= CAL[5] else set()) for d in days}
+    after = {**before, **{d: {"A", "B", "C"} for d in days if d > CAL[5]}}
+    a, b = (feats(ev, syms=("A",), cov=cov, edges=ed, traded=t) for t in (before, after))
+    cut = lambda f: f[f.date <= pd.Timestamp(CAL[5])].reset_index(drop=True)
+    pd.testing.assert_frame_equal(cut(a), cut(b))
+
+
+def test_neighbour_edges_without_traded_are_refused():
+    ev, ed, cov, days = _k3b()
+    with pytest.raises(ValueError, match="traded"):
+        kf.compute_features(ev, days, cov, ["A"], ed, model_version="v1")
+
+
+@pytest.mark.parametrize("key", [lambda d: pd.Timestamp(d, tz="Asia/Kolkata"), lambda d: pd.Timestamp(d) + pd.Timedelta(hours=19)])
+def test_traded_keys_that_would_match_no_day_are_refused(key):
+    ev, ed, cov, days = _k3b()
+    with pytest.raises(ValueError, match="plain dates"):
+        kf.compute_features(ev, days, cov, ["A"], ed, traded={key(d): {"A", "B", "C"} for d in days}, model_version="v1")

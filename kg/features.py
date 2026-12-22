@@ -8,6 +8,8 @@ Features (H in 5, 20, 60 sessions; weight of an event of age a sessions is 0.5 *
   days_since_event / days_since_material   sessions since the last (material) event, NaN when none; has_event_history
   group_spill_hl<H>       mean of the valid same_promoter_group neighbours' ev_signed_mag_hl<H> on that day, never the symbol itself; NaN without a verified group
   supply_spill_hl<H>      the same over supplier / customer edges (none exist yet: NaN everywhere)
+Both spills are capped as kg.edges.as_of caps: an edge counts on a day only when both ends have a price bar ON that day (`traded`, required with
+such edges: {day: set of symbols}, from kg.edges.traded_on). A day with no entry trades nothing.
 Missing is NaN, never 0: a feature is NaN unless the symbol is covered by the extractor (kg_covered) on that day, and a decayed count or sum is a real value
 only when it was covered for the whole 5 x H session window before it AND the calendar passed in holds that whole window: the caller passes a warm-up calendar,
 at least 5 x the longest half-life (300 sessions) before the first session it wants, and selects its output with `start`. The recursion D[t] = D[t-1] * 0.5**(1/H) + x[t] looks only backwards, so a feature at t
@@ -144,7 +146,20 @@ def _coverage(coverage: pd.DataFrame | None, sessions: list, symbols: list):
     return now, win
 
 
-def _spill(signed_by_h: dict, symbols: list, edges: pd.DataFrame | None, sessions: list, types: tuple, targets: list):
+def _bars(traded: dict, sessions: list, symbols: list) -> np.ndarray:
+    """[n, S] True where the symbol has a price bar on that session. Each day reads its own entry only."""
+    days = pd.DatetimeIndex(pd.to_datetime(list(traded)))
+    if days.tz is not None or not days.equals(days.normalize()):
+        raise ValueError("traded: the keys must be plain dates, with no timezone and no clock time")
+    by_day = dict(zip(days, traded.values()))
+    out = np.zeros((len(sessions), len(symbols)), bool)
+    for i, d in enumerate(pd.to_datetime(sessions)):
+        have = by_day.get(d, ())
+        out[i] = [s in have for s in symbols]
+    return out
+
+
+def _spill(signed_by_h: dict, symbols: list, edges: pd.DataFrame | None, sessions: list, types: tuple, targets: list, bars: np.ndarray | None):
     """{h: [n, len(targets)]} mean of the neighbours' signed magnitude over the edges valid on each day; NaN when no neighbour has a value."""
     n = len(sessions)
     sym_pos = {s: j for j, s in enumerate(symbols)}
@@ -169,7 +184,7 @@ def _spill(signed_by_h: dict, symbols: list, edges: pd.DataFrame | None, session
     for (x, y), active in joined.items():                                        # each neighbour once a day
         for h in HALF_LIVES:
             v = signed_by_h[h][:, sym_pos[y]]
-            ok = active & np.isfinite(v)
+            ok = active & np.isfinite(v) & bars[:, sym_pos[x]] & bars[:, sym_pos[y]]
             sums[h][ok, t_pos[x]] += v[ok]
             cnts[h][ok, t_pos[x]] += 1
     for h in HALF_LIVES:
@@ -179,7 +194,7 @@ def _spill(signed_by_h: dict, symbols: list, edges: pd.DataFrame | None, session
 
 
 def compute_features(events: pd.DataFrame, sessions, coverage: pd.DataFrame | None, symbols, edges: pd.DataFrame | None = None, *, model_version: str | None = None,
-                     start=None, end=None) -> pd.DataFrame:
+                     start=None, end=None, traded: dict | None = None) -> pd.DataFrame:
     """One row per (symbol, session in [start, end]). `coverage`: columns symbol, covered_from, optional covered_to (exclusive). `edges`: K2/K1 edge frames
     (src, dst, edge_type, valid_from, valid_to). Neighbours of a requested symbol are computed too, from the same inputs, but not returned."""
     sessions = list(sessions)
@@ -190,6 +205,9 @@ def compute_features(events: pd.DataFrame, sessions, coverage: pd.DataFrame | No
     ev = _check_events(events, model_version)
     symbols = list(dict.fromkeys(symbols))
     allsyms = list(symbols)
+    neighbour_edges = edges is not None and not edges.empty and edges["edge_type"].isin(GROUP_TYPES + SUPPLY_TYPES).any()
+    if neighbour_edges and traded is None:
+        raise ValueError("pass `traded` ({day: symbols with a bar that day}): without it a suspended or delisted neighbour stays in the spill mean")
     if edges is not None and not edges.empty:
         nb = set()
         for r in edges[edges["edge_type"].isin(GROUP_TYPES + SUPPLY_TYPES)].itertuples(index=False):
@@ -208,8 +226,9 @@ def compute_features(events: pd.DataFrame, sessions, coverage: pd.DataFrame | No
         cn = _decay(counts, h)
         signed_h[h] = np.where(win[h], sm, np.nan)
         count_h[h] = np.where(win[h][:, :, None], cn, np.nan)
-    group = _spill(signed_h, allsyms, edges, sessions, GROUP_TYPES, symbols)
-    supply = _spill(signed_h, allsyms, edges, sessions, SUPPLY_TYPES, symbols)
+    bars = _bars(traded, sessions, allsyms) if neighbour_edges else None
+    group = _spill(signed_h, allsyms, edges, sessions, GROUP_TYPES, symbols, bars)
+    supply = _spill(signed_h, allsyms, edges, sessions, SUPPLY_TYPES, symbols, bars)
     lo = 0 if start is None else int(pd.DatetimeIndex(pd.to_datetime(sessions)).searchsorted(pd.Timestamp(start), side="left"))
     hi = n if end is None else int(pd.DatetimeIndex(pd.to_datetime(sessions)).searchsorted(pd.Timestamp(end), side="right"))
     frames = []
