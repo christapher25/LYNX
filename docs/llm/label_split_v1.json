@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "created_ist": "2026-12-22",
+  "authority": "owner, 2026-12-22: labelling closed at 120; 20 for prompt development, 100 for the locked test",
+  "rule": "items.csv order. Items 1-20 (the warm-up items, never double-labelled) are prompt development, written 'tune' in the CSV because the code knows that name. Items 21-120 are the locked test. No random draw and no choice based on a label.",
+  "counts": {
+    "tune": 20,
+    "test": 100
+  },
+  "double_items_in_test": 8,
+  "models_run_on_any_item_before_this_commit": "none",
+  "sha256": {
+    "data/labeling/items.csv": "1bbc9d90ddfb75d23f027a93c282ac14c387b8ec1bb2e6fc305d83aa0af8b507",
+    "data/labeling/labels_CT.csv (original, unchanged)": "2972d67d1356216d6e79303dc6a3386b2f18c43f2200d4730fd6a7bf684aa904",
+    "data/labeling/labels_dev.csv (its 20 rows)": "5191d1f16aec5f847566622ed11b1550cb9700c00ce49f95be0cd515ed5185a7",
+    "data/labeling/labels_test.csv (its 100 rows)": "0c4259edf582c8a6de35c4a0b35eefd94f0a8155697e576aa169f0e9c61b5076",
+    "docs/llm/label_split_v1.csv": "465f75d6de9632177ab858a817157015d4db488d289c7f521511d0bc4d7350a4"
+  }
+}
