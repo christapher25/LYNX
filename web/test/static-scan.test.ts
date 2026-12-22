@@ -43,6 +43,7 @@ const RULES: Array<[string, RegExp]> = [
   ["no trading words", /\b(order|orders|quantity|qty|broker|buy|sell|stop|target|price|prices|execute|trade now)\b/i],
   ["no client component", /["']use client["']/],
   ["no external font, script or image", /next\/font|next\/script|next\/image|<script|<img|@import/],
+  ["no raw HTML", /dangerouslySetInnerHTML|innerHTML/],
   ["no browser storage", /localStorage|sessionStorage|document\.cookie/],
 ];
 
