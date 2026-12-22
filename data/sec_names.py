@@ -39,7 +39,8 @@ def _one_name_per_day(rows: pd.DataFrame) -> pd.DataFrame:
     keys = ["SYMBOL", "TRADE_DATE"]
     best = rows[rows["_not_eq"] == rows.groupby(keys)["_not_eq"].transform("min")]
     best = best.drop_duplicates([*keys, "SECURITY_NAME"])
-    return best[~best.duplicated(keys, keep=False)]
+    best = best[~best.duplicated(keys, keep=False)]
+    return best[best["SECURITY_NAME"].fillna("") != ""]      # a missing name is a gap, chosen AFTER the series rule: no other series fills it
 
 
 def build_names_pit(rows: pd.DataFrame, sessions: Sequence) -> pd.DataFrame:

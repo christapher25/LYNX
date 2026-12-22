@@ -114,6 +114,9 @@ def _get(session, url: str, pacer: Pacer):
     return resp
 
 
+MAX_BLANK_SHARE = 0.01          # above this the file itself is suspect
+
+
 def parse_names(content: bytes, trade_date: date, last_modified: str | None) -> pd.DataFrame:
     """sec_list's own parser validates the file (header, bands, row shape); the name column is then taken as served."""
     try:
@@ -125,13 +128,17 @@ def parse_names(content: bytes, trade_date: date, last_modified: str | None) -> 
     if body.startswith("<") or header not in (EXPECTED_HEADER, EXTENDED_HEADER):
         raise NotAList(f"not a security list: starts {body[:60]!r}")
     checked = parse_sec_list(text, trade_date, last_modified)
-    names: dict[tuple[str, str], str] = {}
+    names: dict[tuple[str, str], str | None] = {}
     for row in [r for r in csv.reader(io.StringIO(text.lstrip("﻿"))) if r][1:]:
         symbol, series, name = (cell.strip() for cell in row[:3])
-        if not name:
-            raise ValueError(f"blank security name for {symbol} {series}")
+        name = name or None                                          # missing: never filled, never ""
         if names.setdefault((symbol, series), name) != name:
             raise ValueError(f"two names for {symbol} {series}: {names[(symbol, series)]!r} and {name!r}")
+    blank = [f"{symbol} {series}" for (symbol, series), name in names.items() if name is None]
+    if len(blank) > MAX_BLANK_SHARE * len(names):
+        raise ValueError(f"blank security name for {len(blank)} of {len(names)} securities ({', '.join(blank[:5])}): the day is refused")
+    if blank:
+        logger.warning("{}: blank security name stored as missing: {}", trade_date, ", ".join(blank))
     stamp = checked["LAST_MODIFIED_UTC"].iloc[0]
     return pd.DataFrame([(s, r, n, pd.Timestamp(trade_date), stamp) for (s, r), n in names.items()], columns=OUTPUT_COLS)
 
