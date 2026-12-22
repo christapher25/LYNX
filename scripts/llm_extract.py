@@ -29,6 +29,7 @@ from llm.extract import Extractor, Item, SymbolMaster
 from scripts.llm_prompt_dev import default_log_path, pick, read_log, resolve_template
 
 EXIT_OK, EXIT_REFUSED, EXIT_BAD_INPUT = 0, 2, 3
+EXIT_PAUSED = 75                    # stopped between items, resumable (as the pretraining job's pause)
 COLUMNS = ["id", "symbol", "isin", "published_at", "text"]
 
 
@@ -130,7 +131,7 @@ def _build_parquet(folder: Path) -> int:
     return len(frame)
 
 
-def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, split=None, dev_log=None, ledger_dir=None, repo_root=None) -> int:
+def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, split=None, dev_log=None, ledger_dir=None, repo_root=None, pause_fn=None) -> int:
     ap = argparse.ArgumentParser(description="L1 announcement extraction batch job")
     ap.add_argument("--input")
     ap.add_argument("--symbol-master")
@@ -145,7 +146,7 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, sp
     real = backend is None and not args.dry_run
     try:
         if not args.dry_run:
-            gate_fn(real_backend=real)
+            gate_fn(real_backend=real, real_training=real)          # real_training carries the 20:30-23:00 IST start refusal
     except gates.GateRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
@@ -242,9 +243,14 @@ def main(argv=None, *, backend=None, sessions=None, gate_fn=None, clock=None, sp
     done = _done_ids(folder)
     extractor = Extractor(backend, master, sessions, template_id=template, clock=clock)
     counts = {"event": 0, "non_event": 0, "dropped": 0, "refused": 0, "answer_cut": 0}
+    pause = pause_fn or (gates.pause_reason if real else None)
     for item in items:
         if item.id in done:
             continue
+        why = None if args.dry_run or pause is None else pause()
+        if why:                                                 # the checkpoint is current; no events.parquet until the run is whole
+            print(f"PAUSED: {why}; {len(done)} item(s) done. Exit {EXIT_PAUSED}; resume with --resume {folder}")
+            return EXIT_PAUSED
         result = extractor.extract(item)
         if result.row is not None:
             _append(folder / "events.jsonl", _jsonable(result.row))

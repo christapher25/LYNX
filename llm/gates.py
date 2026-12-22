@@ -1,6 +1,6 @@
 """Resource and co-residence gates (L1 item 8): refuse when another job is running (a PRISM training job or a data job; the one-job-at-a-time rule),
-when free RAM is under 3 GB, or, for the real backend, when free VRAM is under 3.2 GB. A real training run is also not started between 20:30 and
-23:00 IST."""
+when free RAM is under 3 GB, or, for the real backend, when free VRAM is under 3.2 GB. A real training or extraction run is also not started between
+20:30 and 23:00 IST, and an extraction already going stops between items then, or when another job starts (pause_reason)."""
 from __future__ import annotations
 
 from datetime import time
@@ -46,9 +46,17 @@ def free_vram_gb() -> float | None:
         return None
 
 
+def pause_reason(*, now=now_ist, jobs=running_jobs) -> str | None:
+    """Why a run already going must stop before its next item, or None."""
+    if NO_GPU_FROM <= now().astimezone(IST).time() < NO_GPU_UNTIL:
+        return f"inside {NO_GPU_FROM:%H:%M}-{NO_GPU_UNTIL:%H:%M} IST the GPU is kept free"
+    busy = jobs()
+    return f"another job is running: {', '.join(sorted(busy))}" if busy else None
+
+
 def check_gates(*, real_backend: bool, real_training: bool = False, jobs=running_jobs, ram=free_ram_gb, vram=free_vram_gb, now=now_ist) -> None:
     if real_training and NO_GPU_FROM <= now().astimezone(IST).time() < NO_GPU_UNTIL:      # a run already going is not stopped here
-        raise GateRefused(f"no real training run starts between {NO_GPU_FROM:%H:%M} and {NO_GPU_UNTIL:%H:%M} IST")
+        raise GateRefused(f"no real training run (or other GPU run) starts between {NO_GPU_FROM:%H:%M} and {NO_GPU_UNTIL:%H:%M} IST")
     busy = jobs()
     if busy:
         raise GateRefused(f"another job is running: {', '.join(sorted(busy))} (no extraction beside a PRISM training or data job)")
