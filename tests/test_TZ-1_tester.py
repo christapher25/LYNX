@@ -72,11 +72,13 @@ def test_the_helper_is_a_fixed_offset():
     assert ist_clock.IST.utcoffset(None) == timedelta(hours=5, minutes=30)
 
 
-@pytest.mark.xfail(strict=True, reason="TZ-1 TESTER F1: forms the AST checker does not see")
+_F1 = pytest.mark.xfail(strict=True, reason="TZ-1 TESTER F1: forms the AST checker does not see")
+
+
 @pytest.mark.parametrize("source", [
-    "pd.Timestamp('now')", "pd.Timestamp('today')", "pd.to_datetime('today')", "np.datetime64('today')", "date.fromtimestamp(0)",
-    "from datetime import datetime as dt\ndt.now()", "from datetime import date as D\nD.today()", "from time import localtime\nlocaltime()",
-    "time.localtime(None)",
+    "pd.Timestamp('now')", "pd.Timestamp('today')", pytest.param("pd.to_datetime('today')", marks=_F1), pytest.param("np.datetime64('today')", marks=_F1),
+    "date.fromtimestamp(0)", "from datetime import datetime as dt\ndt.now()", "from datetime import date as D\nD.today()",
+    pytest.param("from time import localtime\nlocaltime()", marks=_F1), pytest.param("time.localtime(None)", marks=_F1),
 ])
 def test_the_checker_catches_other_spellings_of_a_local_read(source):
     assert checker.local_clock_reads(source), source
