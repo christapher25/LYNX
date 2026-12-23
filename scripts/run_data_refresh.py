@@ -735,6 +735,7 @@ def _run(args) -> int:
         logger.info("excused record: {}", line)
     if args.downstream:
         rc = _run_downstream(args, start, today, timeout, rows, t0)
+        args.skipped = [name for name, status, _ in rows if status == "skipped (checkpoint)"]          # no record after a resumed run
         if rc != 0:
             return rc
         logger.info("data refresh with downstream chain complete: {} ingester step(s) and the history guard passed", len(steps))
@@ -751,7 +752,7 @@ def print_refusals() -> None:
         logger.warning("REFUSED corporate actions: unknown, the list could not be read ({})", type(exc).__name__)
 
 
-def _record_weekly() -> None:
+def _record_weekly(skipped=()) -> None:
     """A full weekly run is evidence for the newest session on disk only if no session is missing and EVERY source passes the daily run's
     check for that day (only a lost one may fail, and is written as lost). Otherwise: no record, and a notice naming what is wrong."""
     from scripts import refresh_record as rec
@@ -760,7 +761,8 @@ def _record_weekly() -> None:
     try:
         holes = rec.missing_sessions(day) if day else []
         lost, blocked = daily.day_problems(day) if day else ([], {})
-        why = ("no bhavcopy file" if not day else f"no bhavcopy for {holes[:10]}" if holes else
+        why = (f"step(s) {', '.join(skipped)} skipped from an earlier attempt (data ingested since may not be in them): run "
+               f"python -m scripts.run_data_refresh_daily --date {day}" if skipped else "no bhavcopy file" if not day else f"no bhavcopy for {holes[:10]}" if holes else
                "; ".join(f"{name}: {problem}" for name, problem in blocked.items()))
     except Exception as exc:                                       # noqa: BLE001 - a check that cannot run is no evidence
         lost, why = [], f"the sources could not be checked ({type(exc).__name__})"
@@ -810,7 +812,7 @@ def main(argv=None) -> int:
                 else:
                     daily.resolve_notice(_today(), daily._now())
                     if args.downstream and args.only is None:
-                        _record_weekly()
+                        _record_weekly(getattr(args, "skipped", ()))
             except (OSError, UnicodeError) as e:
                 logger.warning("could not write the refresh state, notice or record: {}", e)
     finally:

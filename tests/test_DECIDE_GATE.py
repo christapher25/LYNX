@@ -432,3 +432,22 @@ def test_a_weekly_run_stays_strict_after_the_next_session_has_begun(world, monke
     monkeypatch.setattr(rdr, "_run", lambda args: 0)
     assert rdr.main(["--downstream"]) == 0
     assert "no finished refresh" in why() and gone in world.owner_text()
+
+
+def test_a_weekly_rerun_that_skipped_a_step_gives_no_record_and_says_what_to_run(world, monkeypatch):
+    """It may have ingested late data and then skipped the rebuild that uses it (VERIFIER, 2026-12-23)."""
+    assert world.on(D) == 0
+    world.fail_step = {"flows": 1}
+    assert rdr.main(["--downstream"]) != 0
+    world.fail_step = {}
+    before = len(world.child)
+    assert rdr.main(["--downstream"]) == 0 and "delivery" not in world.child[before:]          # really resumed
+    assert "no finished refresh" in why()
+    said = world.owner_text().split("weekly record")[1]
+    assert "skipped" in said and "delivery" in said and f"run_data_refresh_daily --date {D}" in said
+    assert world.on(D) == 0 and why() is None
+
+
+def test_a_weekly_run_with_nothing_skipped_still_gives_the_record(world):
+    assert world.on(D) == 0
+    assert rdr.main(["--downstream"]) == 0 and rec.read()["job"] == "weekly" and why() is None
