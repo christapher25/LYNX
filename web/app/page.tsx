@@ -1,3 +1,4 @@
+import PasskeyForm from "../components/PasskeyForm.tsx";
 import { apiBaseUrl } from "../lib/api.ts";
 import { signInError } from "../lib/views.ts";
 
@@ -26,6 +27,8 @@ export default async function Home({ searchParams }: Props) {
       {error ? (
         <p className="message" role="alert" data-state="sign-in-error">{error}</p>
       ) : null}
+      <PasskeyForm />
+      <p>Or use an access token (test systems):</p>
       <form method="post" action="/api/session">
         <div className="field">
           <label htmlFor="token">Access token</label>

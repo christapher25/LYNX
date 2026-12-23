@@ -1,8 +1,16 @@
-import { handleSignOut } from "../../../../lib/session.ts";
+import { apiBaseUrl } from "../../../../lib/api.ts";
+import { COOKIE, REFRESH_COOKIE, signOutEverywhere, tokenFromCookie } from "../../../../lib/session.ts";
+import { behindProxy, createSigninLimiter, visitorAddress } from "../../../../lib/visitor.ts";
 
 export const dynamic = "force-dynamic";
 
-/** Sign out: clears the session cookie. */
+const limiter = createSigninLimiter();
+
+/** Sign out: ends the session at the API and clears the cookies. */
 export async function POST(req: Request): Promise<Response> {
-  return handleSignOut(req, { secure: process.env.NODE_ENV === "production" });
+  const cookie = (name: string) => tokenFromCookie(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`).exec(req.headers.get("cookie") ?? "")?.[1]);
+  return signOutEverywhere(req, {
+    baseUrl: apiBaseUrl(), secure: process.env.NODE_ENV === "production", token: cookie(COOKIE), refreshToken: cookie(REFRESH_COOKIE),
+    visitor: visitorAddress(req.headers, behindProxy()), limiter,
+  });
 }

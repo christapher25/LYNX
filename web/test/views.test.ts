@@ -135,7 +135,7 @@ test("stale is passed through with the decision date", () => {
   for (const page of ["summary", "signals", "watchlist"] as const) {
     const body = { summary: summaryBody, signals: signalsBody, watchlist: watchlistBody }[page]({ stale: true });
     const m = pageModel(page, ok(body));
-    if (m.kind === "message") assert.fail("stale page rendered as a message");
+    if (m.kind === "message" || m.kind === "settings") assert.fail("stale page rendered as a message");
     assert.equal(m.view.stale, true);
     assert.equal(m.view.decisionDate, "2026-09-25");
   }

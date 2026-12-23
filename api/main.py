@@ -177,6 +177,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     503 and only the static token file works. R23-2b: `limiter` is the rate limiter (default: Redis through config.REDIS_URL, built on first use); the body-size and timeout
     guards wrap the whole application."""
     scrubber.install()
+    static_tokens = config.LYNX_ENV != "production"          # an unknown value of LYNX_ENV raises here, at start
     limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -256,7 +257,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
 
     def require(tier: str):
         def dep(request: Request) -> Snapshot:
-            table = load_token_hashes(tok_path())
+            table = load_token_hashes(tok_path()) if static_tokens else None        # WEB-3: the token file is for test systems only
             if table is None and auth_svc() is None:
                 raise _Unavailable("auth not configured")
             table = table or {}

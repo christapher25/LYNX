@@ -14,7 +14,7 @@ const swc = require("next/dist/build/swc") as {
 };
 await swc.loadBindings();
 
-const STAND_IN = "data:text/javascript,export async function loadPage() { return globalThis.__lynxModel; }";
+const STAND_IN = "data:text/javascript,export async function loadPage(name) { (globalThis.__lynxAsked ??= []).push(name); return globalThis.__lynxModel; } export { loadPage as loadSettings };";
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -34,9 +34,12 @@ registerHooks({
 
 const { renderToStaticMarkup } = require("react-dom/server") as { renderToStaticMarkup(node: unknown): string };
 
-/** The signals page's HTML for an API state, through the real pageModel. */
-export async function renderSignals(state: ApiState): Promise<string> {
-  (globalThis as { __lynxModel?: unknown }).__lynxModel = pageModel("signals" as PageName, state);
-  const page = (await import("../app/signals/page.tsx" as string)) as { default: () => Promise<unknown> };
-  return renderToStaticMarkup(await page.default());
+/** A page or component file's HTML, with `model` as what the server code would have loaded. */
+export async function renderPage(path: string, model: unknown, props?: unknown): Promise<string> {
+  (globalThis as { __lynxModel?: unknown }).__lynxModel = model;
+  const page = (await import(path)) as { default: (props?: unknown) => unknown };
+  return renderToStaticMarkup(await page.default(props));
 }
+
+/** The signals page's HTML for an API state, through the real pageModel. */
+export const renderSignals = (state: ApiState): Promise<string> => renderPage("../app/signals/page.tsx", pageModel("signals" as PageName, state));

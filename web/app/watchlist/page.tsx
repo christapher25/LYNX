@@ -24,7 +24,8 @@ export default async function WatchlistPage() {
       <StaleBanner stale={view.stale} decisionDate={view.decisionDate} />
       <MetaBlock meta={view} />
       <h2>All rows</h2>
-      {view.emptyText ? <p data-state="none-published">{view.emptyText}</p> : <WatchlistTable rows={view.rows} />}
+      {view.emptyText ? <p data-state="none-published">{view.emptyText}</p> : null}
+      {view.rows.length ? <WatchlistTable rows={view.rows} /> : null}
     </>
   );
 }

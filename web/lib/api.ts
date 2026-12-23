@@ -5,6 +5,7 @@ export const ENDPOINTS = Object.freeze({
   summary: "/v1/lite/summary",
   signals: "/v1/pro/signals",
   watchlist: "/v1/max/watchlist",
+  settings: "/v1/me",
 } as const);
 
 export type ApiState =
@@ -13,6 +14,8 @@ export type ApiState =
   | { kind: "unauthorized" }
   | { kind: "forbidden" }
   | { kind: "unavailable"; detail: string }
+  | { kind: "rate_limited"; retryAfter: number | null }
+  | { kind: "try_again" }
   | { kind: "network" }
   | { kind: "not_configured" }
   | { kind: "bad_response" };
@@ -53,10 +56,37 @@ export async function callApi(path: string, token: string | undefined, opts: Cal
     }
     return { kind: "unavailable", detail };
   }
+  if (res.status === 429) {
+    const wait = res.headers.get("retry-after") ?? "";              // shown only as a whole number of seconds; never retried
+    return { kind: "rate_limited", retryAfter: /^[0-9]{1,6}$/.test(wait) ? Number(wait) : null };
+  }
+  if (res.status === 408 || res.status === 500 || res.status === 504) return { kind: "try_again" };
   if (res.status !== 200) return { kind: "bad_response" };
   try {
     return { kind: "ok", body: await res.json() };
   } catch {
     return { kind: "bad_response" };
+  }
+}
+
+/** A POST to the API (sign-in, refresh, sign-out). `status` 0 means the API was not reached. */
+export async function postApi(path: string, body: unknown, opts: CallOptions & { token?: string }): Promise<{ status: number; body: unknown }> {
+  const base = opts.baseUrl?.trim();
+  if (!base) return { status: 0, body: null };
+  const doFetch = opts.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(`${base.replace(/\/+$/, "")}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json", Accept: "application/json", ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+        ...(opts.visitor ? { "X-Forwarded-For": opts.visitor } : {}),
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      redirect: "error",
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch {
+    return { status: 0, body: null };
   }
 }

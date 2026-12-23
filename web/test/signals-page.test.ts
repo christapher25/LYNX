@@ -23,12 +23,12 @@ test("every served field of every signal, in the served order, with its disclaim
   });
 });
 
-test("nothing is filtered on the page: a row the API sends as unpublished is still shown, and says so", async () => {
+test("nothing is filtered on the page: a row the API sends as unpublished breaks the contract, and no row is shown at all", async () => {
   const body = signalsBody();
   body.signals[1]!.published = false;
   const html = await renderSignals(ok(body));
-  assert.equal(count(html, '<li class="card">'), 3);
-  assert.equal(count(html, field("Published", "no")), 1);
+  assert.equal(count(html, '<li class="card">'), 0);
+  assert.match(html, /data-state="bad_response"/);
 });
 
 test("503 says there is no valid snapshot and shows no list, table or 'none published' line", async () => {
