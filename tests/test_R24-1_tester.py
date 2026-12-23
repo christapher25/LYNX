@@ -682,8 +682,12 @@ def test_the_real_provider_calendar_with_a_filled_list_lets_decide_run_on_the_we
     assert (prov.sessions() .max()) == T                                                      # the files-only calendar is unchanged
 
 
-def test_the_committed_2027_template_makes_decide_and_go_live_refuse_and_write_nothing(tmp_path, monkeypatch):
-    prov = RealCalendarProvider(tmp_path, monkeypatch)                                       # the real config.nse_holidays_path: the TO-FILL file
+def test_a_2027_template_makes_decide_and_go_live_refuse_and_write_nothing(tmp_path, monkeypatch):
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    _holiday_file(lists, source="TO FILL")
+    monkeypatch.setattr(config, "nse_holidays_path", lambda y: lists / f"nse_holidays_{int(y)}.json")
+    prov = RealCalendarProvider(tmp_path, monkeypatch)                                       # the real provider over a synthetic TO-FILL file
     w = A.make_world(tmp_path / "w")
     before = _tree(tmp_path / "w" / "log")
     w["clock"].set("2027-01-10 12:00:00")
@@ -694,6 +698,9 @@ def test_the_committed_2027_template_makes_decide_and_go_live_refuse_and_write_n
     with pytest.raises(fl.Refused, match="TO FILL"):
         fl.decide(T, log=w["log"], provider=prov, models=w["store"], calibration=w["cal"])
     assert _tree(tmp_path / "w" / "log") == before
+    args = ["--root", str(tmp_path / "golive"), "go-live", "--date", "2027-01-11"]
+    assert rfl.main(args, provider=prov, clock=A.Clock("2027-01-10 10:00:00"), guard=None) == 2
+    assert not (tmp_path / "golive").exists()
 
 
 @pytest.mark.parametrize("bad", [

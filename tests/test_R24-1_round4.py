@@ -121,13 +121,37 @@ def test_a_missing_or_unusable_year_refuses_decide_and_writes_no_missed(tmp_path
     assert not isinstance(exc.value, fl.LateRefused) and snap(tmp_path / "log") == before
 
 
-def test_the_committed_2027_file_is_a_template_that_decide_refuses():
+def test_an_unfilled_2027_template_refuses_decide_and_go_live_and_writes_nothing(tmp_path, monkeypatch):
+    lists = tmp_path / "h"
+    lists.mkdir()
+    (lists / "nse_holidays_2027.json").write_text(json.dumps({"year": 2027, "source": "TO FILL", "holidays": [], "special_sessions": []}),
+                                                  encoding="utf-8")
+    monkeypatch.setattr(config, "nse_holidays_path", lambda y: lists / f"nse_holidays_{int(y)}.json")
+    with pytest.raises(fl.Refused, match="TO FILL"):
+        fl.extend_calendar(FILES_THROUGH_FRIDAY, pd.Timestamp("2027-01-20"), config.nse_holidays_path)
+    w = A.make_world(tmp_path / "w")
+    before = snap(tmp_path / "w" / "log")
+    with pytest.raises(fl.Refused, match="TO FILL"):
+        decide_with(w, FilesProvider(config.nse_holidays_path), "2027-01-10 20:00:00")
+    assert snap(tmp_path / "w" / "log") == before
+    cli = C._cli()
+    args = ["--root", str(tmp_path / "log"), "go-live", "--date", "2027-01-11"]
+    assert cli.main(args, provider=FilesProvider(config.nse_holidays_path), clock=A.Clock("2027-01-10 10:00:00"), guard=None) == 2
+    assert not (tmp_path / "log").exists()
+
+
+def test_the_committed_2027_file_is_filled_and_1_january_is_a_session():
     path = config.nse_holidays_path(2027)
     assert path == ROOT / "docs" / "vanta" / "nse_holidays_2027.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data == {"year": 2027, "source": "TO FILL", "holidays": [], "special_sessions": []}
-    with pytest.raises(fl.Refused, match="TO FILL"):
-        fl.extend_calendar(FILES_THROUGH_FRIDAY, pd.Timestamp("2027-01-20"), config.nse_holidays_path)
+    assert data["year"] == 2027 and data["source"].strip() and data["source"].strip().upper() != "TO FILL"
+    days = [pd.Timestamp(d) for d in data["holidays"]]
+    assert days and len(days) == len(set(days))
+    assert all(d.year == 2027 and d.weekday() < 5 for d in days), [str(d.date()) for d in days if d.weekday() >= 5]
+    holidays, special = fl.load_holidays(path)                                        # loads: not missing, malformed or unfilled
+    assert holidays == set(days) and special == {pd.Timestamp(d) for d in data["special_sessions"]}
+    calendar = fl.extend_calendar(pd.bdate_range("2026-12-28", "2026-12-31"), pd.Timestamp("2027-01-08"), config.nse_holidays_path)
+    assert pd.Timestamp("2027-01-01") in calendar
 
 
 def test_go_live_refuses_when_the_year_is_unusable_and_writes_nothing(tmp_path):
