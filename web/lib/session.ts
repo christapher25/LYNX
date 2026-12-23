@@ -2,6 +2,7 @@
 // server, and is kept only in an HttpOnly, SameSite=Strict, Path=/ session cookie (Secure in production). JavaScript in the browser never
 // sees it. A request whose Origin is not this host is refused. Nothing here logs.
 import { ENDPOINTS, callApi } from "./api.ts";
+import { type SigninLimiter, visitorBucket } from "./visitor.ts";
 
 export const COOKIE = "lynx_session";
 const MAX_TOKEN = 512;
@@ -54,10 +55,13 @@ function refused(): Response {
   return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-export type SessionDeps = { baseUrl: string | null | undefined; secure: boolean; fetchImpl?: typeof fetch };
+export type SessionDeps = {
+  baseUrl: string | null | undefined; secure: boolean; fetchImpl?: typeof fetch; visitor?: string; limiter?: SigninLimiter;
+};
 
 export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Response> {
   if (!sameOrigin(req)) return refused();
+  if (deps.limiter && !deps.limiter.allow(visitorBucket(deps.visitor))) return redirect("/?error=rate_limited");
   if (!deps.baseUrl?.trim()) return redirect("/?error=not_configured");
   let token: unknown;
   try {
@@ -66,7 +70,7 @@ export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Res
     token = null;
   }
   if (!validToken(token)) return redirect("/?error=invalid");
-  const state = await callApi(ENDPOINTS.summary, token, { baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl });
+  const state = await callApi(ENDPOINTS.summary, token, { baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl, visitor: deps.visitor });
   switch (state.kind) {
     case "ok":
       return redirect("/summary", sessionCookie(token, deps.secure));

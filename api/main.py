@@ -202,7 +202,8 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         if limit is None:
             return await call_next(request)
         bearer = parse_bearer(request.headers.get("authorization"))
-        verdict = limit.check(request.url.path, request.client.host if request.client else "unknown", bearer)
+        peer = request.client.host if request.client else "unknown"
+        verdict = limit.check(request.url.path, ratelimit.client_key(peer, request.headers.getlist("x-forwarded-for")), bearer)
         if verdict.allowed:
             return await call_next(request)
         headers = {"Retry-After": str(verdict.retry_after)}

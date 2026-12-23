@@ -17,7 +17,7 @@ export type ApiState =
   | { kind: "not_configured" }
   | { kind: "bad_response" };
 
-export type CallOptions = { baseUrl: string | null | undefined; fetchImpl?: typeof fetch };
+export type CallOptions = { baseUrl: string | null | undefined; fetchImpl?: typeof fetch; visitor?: string };
 
 /** LYNX_API_URL (server-only, no default). Unset or blank -> null, which every page shows as "API not configured". */
 export function apiBaseUrl(): string | null {
@@ -34,7 +34,7 @@ export async function callApi(path: string, token: string | undefined, opts: Cal
   try {
     res = await doFetch(`${base.replace(/\/+$/, "")}${path}`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(opts.visitor ? { "X-Forwarded-For": opts.visitor } : {}) },
       cache: "no-store",
       redirect: "error",
     });
