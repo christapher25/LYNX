@@ -399,19 +399,16 @@ def test_the_loader_runs_no_labeller_for_coverage_and_test(tmp_path):
 
 
 def test_the_history_is_read_from_the_adjusted_files_and_the_actions(tmp_path):
-    from scripts import prism_fold as P
+    from prism import fold_inputs as I
     adj, act = tmp_path / "adj", tmp_path / "act"
     adj.mkdir(), act.mkdir()
     days = pd.bdate_range("2020-01-01", periods=5)
-    cols = list(corpus.NSE_COLUMNS)
     raw_cols = {c: [1.0, 2, 3, 4, 5] for c in kg_edges.RAW_COLUMNS[1:]}
-    frame = pd.DataFrame({cols[0]: days, **{c: [10.0, 11, 12, np.nan, 14] for c in cols[1:5]}, cols[5]: [1, 2, 3, 4, 5], **raw_cols})
-    frame.to_parquet(adj / "AAA.parquet", index=False)
+    pd.DataFrame({"DATE": days, **raw_cols}).to_parquet(adj / "AAA.parquet", index=False)
     pd.DataFrame({"ex_date": [days[2]], "adjustment_factor": [0.5], "raw_subject": ["x"]}).to_parquet(act / "AAA.parquet", index=False)
-    series, actions, close, raw = P.read_history(adj, act)
-    assert list(raw["AAA"].columns) == list(kg_edges.RAW_COLUMNS)
-    assert list(series) == ["AAA"] and actions[["symbol", "adjustment_factor"]].values.tolist() == [["AAA", 0.5]]
-    assert kg_edges.traded_on(close, days[1]) == {"AAA"} and kg_edges.traded_on(close, days[3]) == set()
+    got = I.history_of(adj, act)
+    want = kg_edges.history_fingerprint(kg_edges.read_raw(adj), kg_edges.read_actions(act), pd.Timestamp("2022-01-01"))
+    assert min(got) == "2021-01-01" and got["2022-01-01"] == want
 
 
 def test_the_command_refuses_without_lead_direction_clean_tree_or_arguments(tmp_path, capsys):
@@ -420,11 +417,11 @@ def test_the_command_refuses_without_lead_direction_clean_tree_or_arguments(tmp_
     deps = dict(check_gates=lambda **k: calls.append("gates"), commit=lambda: "abc", tree=dict,
                 loader=lambda *a, **k: calls.append("load"), encoder=lambda *a: calls.append("encoder"))
     base_args = ["train-val", "--fold", "2016", "--horizon", "20", "--run", "0", "--encoder-manifest", "m.json", "--kg-version", "v1",
-                 "--device", "cpu", "--out-root", str(tmp_path)]
+                 "--device", "cpu", "--out-root", str(tmp_path), "--inputs", str(tmp_path)]
     assert P.main(base_args, **deps) == 2 and "LEAD" in capsys.readouterr().err
     assert P.main(base_args + ["--i-am-lead"], **deps) == 2 and "D-10" in capsys.readouterr().err
-    assert P.main(base_args + ["--i-am-lead", "--corr-direction", "source_to_target"], **deps) == 2 and "D-13" in capsys.readouterr().err
-    two = ["--i-am-lead", "--corr-direction", "source_to_target", "--atr-definition", "wilder20"]
+    assert P.main(base_args + ["--i-am-lead", "--corr-direction", "target_to_source"], **deps) == 2 and "D-13" in capsys.readouterr().err
+    two = ["--i-am-lead", "--corr-direction", "target_to_source", "--atr-definition", "wilder20"]
     assert P.main(base_args + two, **deps) == 2 and "D-14" in capsys.readouterr().err
     assert "load" not in calls
     assert P.main(["train-val", "--i-am-lead"], **deps) == 2 and "--fold" in capsys.readouterr().err
@@ -432,10 +429,10 @@ def test_the_command_refuses_without_lead_direction_clean_tree_or_arguments(tmp_
     def dirty():
         raise F.FoldRefusal("the working tree has changes")
 
-    decided = ["--i-am-lead", "--corr-direction", "source_to_target", "--atr-definition", "wilder20", "--empty-inputs", "missing"]
+    decided = ["--i-am-lead", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing"]
     assert P.main(base_args + decided, **{**deps, "commit": dirty}) == 2
     assert "working tree" in capsys.readouterr().err and "load" not in calls
-    assert P.main(["decide", "--i-am-lead", "--out-root", str(tmp_path)], **{**deps, "commit": dirty}) == 2
+    assert P.main(["decide", "--i-am-lead", "--out-root", str(tmp_path), "--inputs", str(tmp_path)], **{**deps, "commit": dirty}) == 2
     assert "working tree" in capsys.readouterr().err and not (tmp_path / "decision.json").exists() and "load" not in calls
 
     class Out:
@@ -452,12 +449,12 @@ def test_the_command_runs_coverage_train_val_and_passes_the_stage_its_end(tmp_pa
     _, inp, folder = base
     ends, manifest = [], _manifest(tmp_path, 2015)
 
-    def loader(kg_dir, version, **kw):
+    def loader(inputs, kg_dir, **kw):
         return lambda h, end: ends.append(end) or inp
 
     decided = ["--atr-definition", "wilder20", "--empty-inputs", "missing"]
-    args = ["--fold", "2015", "--horizon", "20", "--run", "0", "--encoder-manifest", str(manifest), "--kg-version", "v1", "--edge-types",
-            "same_sector", "--device", "cpu", "--out-root", str(tmp_path / "out"), "--i-am-lead"]
+    args = ["--fold", "2015", "--horizon", "20", "--run", "0", "--encoder-manifest", str(manifest), "--inputs", str(tmp_path), "--edge-types",
+            "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--device", "cpu", "--out-root", str(tmp_path / "out"), "--i-am-lead"]
     deps = dict(check_gates=lambda **k: None, commit=lambda: "abc", tree=dict, loader=loader, encoder=lambda *a: Encoder())
     assert P.main(["coverage", *args], **deps) == 0 and (tmp_path / "out" / "fold2015" / "h20" / "coverage.csv").is_file()     # no D-13, no D-14
     assert ends == [pd.Timestamp("2015-01-01")]

@@ -43,6 +43,9 @@ class FoldInputs:
     traded: dict                 # {date: set of symbols with a price bar that day}
     kg_dir: Path                 # where the prebuilt edge files are
     kg_version: str              # their version
+    history: dict | None = None  # frozen inputs (prism/fold_inputs.py): {"Y-01-01": fingerprint}; raw and actions are then empty
+    edge_shas: dict | None = None          # frozen inputs: {edge file name: sha256} that prepare checked against the live history
+    manifest_sha: str | None = None        # frozen inputs: sha256 of the folder's manifest; one for all runs
 
 
 @dataclass(frozen=True)
@@ -121,7 +124,12 @@ def _sha(obj) -> str:
 
 def fingerprint(inp: FoldInputs, end) -> str:
     """The raw price and corporate-action history before `end` (kg.edges.history_fingerprint, the builder's function too)."""
-    return kg_edges.history_fingerprint(inp.raw, inp.actions, end)
+    if inp.history is None:
+        return kg_edges.history_fingerprint(inp.raw, inp.actions, end)
+    key = str(_date(end))
+    if key not in inp.history:
+        raise FoldRefusal(f"the frozen inputs hold no history fingerprint for {key}")
+    return inp.history[key]
 
 
 def _window_rows(inp: FoldInputs, start, end) -> pd.DataFrame:
@@ -211,7 +219,10 @@ def stage_edges(inp: FoldInputs, relations: tuple, days, traded: dict) -> tuple[
             raise FoldRefusal(str(e)) from e
         if not len(table):
             raise FoldRefusal(f"{path.name} holds no edge: leave the type out with --edge-types, the run record then names it absent (A1.2a)")
-        if rel == "corr_knn":       # built from prices: edges from another history (before a corporate-action correction) are refused
+        if inp.edge_shas is not None:      # frozen inputs: prepare did the history check, only the files it saw are accepted (change c)
+            if inp.edge_shas.get(path.name) != sides[rel]["sha256"]:
+                raise FoldRefusal(f"{path.name} is not the file prepare checked")
+        elif rel == "corr_knn":       # built from prices: edges from another history (before a corporate-action correction) are refused
             through = pd.Timestamp(sides[rel]["data_through"]) + pd.Timedelta(days=1)
             if sides[rel]["history_fingerprint"] != fingerprint(inp, through):
                 raise FoldRefusal(f"{path.name} was built from another price or corporate-action history: build the edges again")
@@ -227,7 +238,8 @@ def _key(inp: FoldInputs, spec: Spec, end) -> dict:
             "corr_knn_direction": spec.corr_knn_direction, "epochs": spec.epochs, "code_commit": spec.code_commit,
             "encoder_manifest_sha256": lineage.sha256_file(spec.encoder_manifest),
             "edge_files": {f"{r}__{inp.kg_version}": lineage.sha256_file(Path(inp.kg_dir) / "edges" / f"{r}__{inp.kg_version}.parquet")
-                           for r in sorted(spec.relations)}, "history_fingerprint": fingerprint(inp, end)}
+                           for r in sorted(spec.relations)}, "history_fingerprint": fingerprint(inp, end),
+            "inputs_manifest_sha256": inp.manifest_sha}
 
 
 def _compared(key: dict) -> dict:
@@ -377,7 +389,8 @@ def decide(load, out_root, *, years=DECIDE_YEARS, horizons=DECIDE_HORIZONS, tree
     for h in horizons:
         per_fold = []
         for year in years:
-            per_run, history = [], fingerprint(load(h, data_end(year)), data_end(year))
+            inp = load(h, data_end(year))
+            per_run, history = [], fingerprint(inp, data_end(year))
             for r in range(head_train.RUNS):
                 folder = run_dir(out_root, year, h, r)
                 rec = _record(folder)
@@ -388,6 +401,8 @@ def decide(load, out_root, *, years=DECIDE_YEARS, horizons=DECIDE_HORIZONS, tree
                     raise FoldRefusal(f"{folder} and {weights[sha]} hold the same weights: one run was counted twice")
                 weights[sha] = folder
                 check_code(rec["code"], now, folder)
+                if rec.get("inputs_manifest_sha256") != inp.manifest_sha:
+                    raise FoldRefusal(f"{folder}: trained on another frozen input folder")
                 if rec["history_fingerprint"] != history:
                     raise FoldRefusal(f"{folder}: trained on another price or corporate-action history")
                 settings.add((tuple(rec["relations"]), rec["corr_knn_direction"], rec["epochs"], rec["kg_version"], json.dumps(rec["code"]["versions"], sort_keys=True),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -327,11 +328,12 @@ def read_edges_checked(kg_dir, edge_type: str, version: str, needed_through) -> 
     try:
         rec = json.loads(Path(str(path) + SIDECAR_SUFFIX).read_text(encoding="utf-8"))
         sha, through = rec["sha256"], _d(rec["data_through"])
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        data = path.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
     except (OSError, ValueError, KeyError) as e:
         raise ValueError(f"{path.name}: the file or its sidecar is missing or unreadable ({e!r})") from e
     if actual != sha:
         raise ValueError(f"{path.name}: the file differs from the hash in its sidecar")
     if through < _d(needed_through):
         raise ValueError(f"{path.name}: built from data through {through.date()}, {_d(needed_through).date()} is needed")
-    return pd.read_parquet(path), path, rec
+    return pd.read_parquet(io.BytesIO(data)), path, rec      # parsed from the bytes that were hashed

@@ -1,14 +1,19 @@
 """R27-FOLD: the command that runs one stage of a P3 fold (prism/fold.py). A real run is LEAD's: it needs the owner's D-10 and D-11 and a job entry.
 
-    python -m scripts.prism_fold coverage  --fold Y --horizon h --run r --encoder-manifest P --kg-version V --corr-direction D --i-am-lead
-    python -m scripts.prism_fold train-val ... the same
-    python -m scripts.prism_fold decide    --i-am-lead
+    python -m scripts.prism_fold prepare   --version N --kg-version V --i-am-lead          once; writes PRISM_DIR/inputs/N
+    python -m scripts.prism_fold coverage  --inputs F --fold Y --horizon h --run r --encoder-manifest P --edge-types same_sector corr_knn
+                                           --corr-direction target_to_source --i-am-lead
+    python -m scripts.prism_fold train-val ... the same, with --atr-definition wilder20 --empty-inputs missing
+    python -m scripts.prism_fold decide    --inputs F --i-am-lead
     python -m scripts.prism_fold test      ... as train-val
+
+Every stage after prepare reads the frozen folder, the edge files and the encoder, nothing else.
 
 coverage needs neither --atr-definition nor --empty-inputs; train-val and test need both.
 
-Candidates, labels and the 37 inputs come from B1's own functions (scripts/run_m4.py), so they are B1's. The candidates are cut at the stage's end
-BEFORE labels are simulated: no test-year decision is labelled. A late validation label reads test-year prices; it is purged before use."""
+Candidates, labels and the 37 inputs come from B1's own functions (scripts/run_m4.py), so they are B1's. prepare writes the labels in one file per
+decision year; only train-val opens them, and only for years before its test year. A late validation label reads test-year prices; it is purged
+before use. 2016-2024 labels are opened before the decision, each year being the next fold's validation year; only 2025 stays unopened."""
 from __future__ import annotations
 
 import argparse
@@ -24,23 +29,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import config  # noqa: E402
 from prism import fold as F  # noqa: E402
-from prism import gates, head_features, head_train  # noqa: E402
+from prism import fold_inputs, gates, head_features, head_train  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 EDGE_TYPES = ("same_sector", "same_promoter_group", "corr_knn")
-
-
-def read_history(adjusted_dir, actions_dir) -> tuple[dict, pd.DataFrame, pd.DataFrame, dict]:
-    """({symbol: Series}, actions, close frame of sessions x symbols, {symbol: raw frame}) from the files on disk."""
-    from kg import edges as kg_edges
-    from prism import corpus
-    series, close = {}, {}
-    for f in sorted(Path(adjusted_dir).glob("*.parquet")):
-        df = pd.read_parquet(f, columns=list(corpus.NSE_COLUMNS))
-        series[f.stem] = corpus._frame_to_series(df, corpus.NSE_COLUMNS, f.stem)
-        day = pd.to_datetime(df[corpus.NSE_COLUMNS[0]]).dt.normalize()
-        close[f.stem] = pd.Series(df[corpus.NSE_COLUMNS[4]].to_numpy(), index=day)[lambda s: ~s.index.duplicated()]
-    return series, kg_edges.read_actions(actions_dir), pd.DataFrame(close).sort_index(), kg_edges.read_raw(adjusted_dir)
+OWNER_EDGE_TYPES = ("corr_knn", "same_sector")          # A1.9 C9 (D-12): exactly these two for the first run
+OWNER_CORR_DIRECTION = "target_to_source"              # A1.9 C5 (D-10): from the picked neighbour (dst) to the stock that picked it (src)
 
 
 def read_bars(symbol: str) -> pd.DataFrame | None:
@@ -70,20 +64,10 @@ def b1_rows(horizon: int, end, b1=None, *, labels: bool = True, bars=read_bars) 
     return [s.date() for s in sessions], rows, list(cols)
 
 
-def make_loader(kg_dir, kg_version: str, *, with_rows: bool = True, labels: bool = True, history=None, b1=None):
-    """load(horizon, end) -> FoldInputs. The history is read once. `with_rows=False` (decide) reads no candidate or label at all."""
-    cache = {}
-
+def make_loader(inputs, kg_dir, *, with_rows: bool = True, labels: bool = True):
+    """load(horizon, end) -> FoldInputs, from the frozen folder `prepare` wrote and nothing else."""
     def load(horizon: int, end) -> F.FoldInputs:
-        if not cache:
-            cache["h"] = history or read_history(config.ADJUSTED_PRICES_DIR, config.CORPORATE_ACTIONS_DIR)
-        series, actions, close, raw = cache["h"]
-        sessions, rows, cols = b1_rows(horizon, end, b1, labels=labels) if with_rows else ([], pd.DataFrame(), [])
-        traded = {}
-        if with_rows:
-            from kg import edges as kg_edges
-            traded = {d.date(): kg_edges.traded_on(close, d) for d in pd.to_datetime(rows["decision_date"].unique())}
-        return F.FoldInputs(sessions, rows, cols, series, actions, raw, traded, Path(kg_dir), kg_version)
+        return fold_inputs.load(inputs, horizon, end, kg_dir=kg_dir, labels=labels, with_rows=with_rows)
 
     return load
 
@@ -115,21 +99,28 @@ def head_tree(run=subprocess.run) -> dict:
     return {path: info.split()[2] for info, path in (line.split("\t", 1) for line in out.splitlines() if "\t" in line)}
 
 
+def _check_edge_types(types) -> None:
+    if tuple(sorted(types)) != OWNER_EDGE_TYPES:
+        raise F.FoldRefusal(f"the owner decided D-12: --edge-types {' '.join(OWNER_EDGE_TYPES)}")
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stage", choices=["coverage", "train-val", "decide", "test"])
+    ap.add_argument("stage", choices=["prepare", "coverage", "train-val", "decide", "test"])
     ap.add_argument("--fold", type=int)
     ap.add_argument("--horizon", type=int, choices=[5, 20, 60])
     ap.add_argument("--run", type=int, choices=range(head_train.RUNS))
     ap.add_argument("--encoder-manifest", type=Path)
-    ap.add_argument("--kg-version")
+    ap.add_argument("--kg-version", help="prepare only: the version of the built edge files")
+    ap.add_argument("--version", help="prepare only: the name of the new frozen folder; an existing one is refused")
+    ap.add_argument("--inputs", type=Path, help="the frozen folder prepare wrote; every stage after it needs it")
     ap.add_argument("--kg-dir", type=Path, default=None, help="default: config.KG_DIR")
     ap.add_argument("--corr-direction", choices=head_train.CORR_DIRECTIONS, default=None, help="owner item D-10: no default")
     ap.add_argument("--atr-definition", choices=[head_features.ATR_DEFINITION], default=None,
                     help="owner item D-13: no default; train-val refuses without the owner's answer")
     ap.add_argument("--empty-inputs", choices=[head_features.EMPTY_AS_MISSING], default=None,
                     help="owner item D-14: no default; an input with no value in the training fold")
-    ap.add_argument("--edge-types", nargs="+", choices=EDGE_TYPES, default=list(EDGE_TYPES))
+    ap.add_argument("--edge-types", nargs="+", choices=EDGE_TYPES, default=list(OWNER_EDGE_TYPES))
     ap.add_argument("--out-root", type=Path, default=None, help="default: config.PRISM_DIR / head")
     ap.add_argument("--device", default=None, help="default: cuda when there is one")
     ap.add_argument("--i-am-lead", action="store_true", help="required: a real fold is LEAD's")
@@ -146,14 +137,32 @@ def main(argv=None, *, check_gates=gates.check_gates, commit=commit_of_clean_tre
     out_root = args.out_root or config.PRISM_DIR / "head"
     kg_dir = args.kg_dir or config.KG_DIR
     try:
+        if args.stage == "prepare":
+            head = commit()                  # change d: prepare refuses a tree with changes
+            missing = [n for n in ("version", "kg_version") if getattr(args, n) is None]
+            if missing:
+                raise F.FoldRefusal(f"prepare needs: {', '.join('--' + n.replace('_', '-') for n in missing)}")
+            _check_edge_types(args.edge_types)
+            check_gates(need_gpu=False, real_fold=True)
+            from scripts import run_m4 as b1
+            folder = fold_inputs.prepare(config.PRISM_DIR / "inputs", args.version, b1=b1, adjusted_dir=config.ADJUSTED_PRICES_DIR,
+                                         actions_dir=config.CORPORATE_ACTIONS_DIR, kg_dir=kg_dir, kg_version=args.kg_version,
+                                         relations=args.edge_types, code_commit=head, tree=tree)
+            logger.info("inputs frozen in {}", folder)
+            return 0
         if args.stage == "decide":
             head = commit()                  # first: a tree with changes is refused before anything is read
-            doc = F.decide(loader(kg_dir, "", with_rows=False), out_root, tree=tree, code_commit=head)
+            if args.inputs is None:
+                raise F.FoldRefusal("decide needs: --inputs")
+            doc = F.decide(loader(args.inputs, kg_dir, with_rows=False, labels=False), out_root, tree=tree, code_commit=head)
             logger.info("decision: {} (mean validation rank IC {})", doc["decision"], doc["mean_validation_rank_ic"])
             return 0
-        missing = [n for n in ("fold", "horizon", "run", "encoder_manifest", "kg_version") if getattr(args, n) is None]
+        missing = [n for n in ("fold", "horizon", "run", "encoder_manifest", "inputs") if getattr(args, n) is None]
         if missing:
             raise F.FoldRefusal(f"{args.stage} needs: {', '.join('--' + n.replace('_', '-') for n in missing)}")
+        _check_edge_types(args.edge_types)
+        if args.corr_direction not in (None, OWNER_CORR_DIRECTION):
+            raise F.FoldRefusal(f"the owner decided D-10: --corr-direction {OWNER_CORR_DIRECTION}")
         import torch
         device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
         check_gates(need_gpu=device.startswith("cuda"), real_fold=True)
@@ -165,7 +174,7 @@ def main(argv=None, *, check_gates=gates.check_gates, commit=commit_of_clean_tre
             F._check_atr(spec)
             F._check_empty(spec)
         end = F.data_end(args.fold) if args.stage != "test" else F.data_end(args.fold + 1)
-        inp = loader(kg_dir, args.kg_version, labels=args.stage == "train-val")(args.horizon, end)
+        inp = loader(args.inputs, kg_dir, labels=args.stage == "train-val")(args.horizon, end)
         model = encoder(args.encoder_manifest, device)
         stage = {"coverage": F.run_coverage, "train-val": F.train_val, "test": F.test_year}[args.stage]
         result = stage(inp, spec, model, out_root, device)
