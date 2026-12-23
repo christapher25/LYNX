@@ -134,3 +134,15 @@ def test_no_refusal_states_zero(env, capsys):
     refresh(env, [], [])
     capsys.readouterr()
     assert ing.cli(["--refresh-from", "2026-09-01"]) == 0 and "REFUSED corporate actions: 0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("broken", ["{not json", '{"symbol": "AAA"}', "[1]"])
+def test_an_unreadable_list_warns_is_left_alone_and_never_fails_the_refresh(env, capsys, broken):
+    import config
+    config.CORP_ACTIONS_REFUSED_PATH.write_text(broken, encoding="utf-8")
+    seed(env, "AAA", {2026: [rec(BONUS, DAY)]})
+    env.fake.records = {("AAA", 2026): [rec(BONUS, DAY), rec("Bonus 2:1", DAY)]}
+    assert ing.cli(["--refresh-from", "2026-09-01"]) == 0
+    assert config.CORP_ACTIONS_REFUSED_PATH.read_text(encoding="utf-8") == broken      # never overwritten: it may hold history
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out[-2] == "REFUSED corporate actions: 1" and "AAA 2026-10-15" in out[-1]   # this run's refusals are still stated

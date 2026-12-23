@@ -919,7 +919,11 @@ def _refusal(symbol: str, row, stored: list, reason: str) -> dict:
 def outstanding_refusals() -> list[dict]:
     """Every entry not cleared, acknowledged ones included. A refused notice may be a REAL action: its price then stays unadjusted."""
     path = Path(config.CORP_ACTIONS_REFUSED_PATH)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    entries = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    keys = {"symbol", "ex_date", "action_type", "factor", "subject", "stored", "reason"}
+    if not isinstance(entries, list) or not all(isinstance(r, dict) and keys <= r.keys() for r in entries):
+        raise ValueError(f"{path} is not a list of refusals")
+    return entries
 
 
 def _save_refusals(entries: list[dict]) -> None:
@@ -948,7 +952,12 @@ def _update_refusals(seen: dict, refresh_from: date, found: list[dict]) -> list[
     that has moved past the date, and a fetch that failed or came back empty (for the symbol, or for the entry's year), clear nothing.
     `seen`: {symbol: {(ex_date, subject)}} of this run's fetches. An acknowledged entry is kept, with its reason."""
     ident = lambda r: (r["symbol"], r["ex_date"], r["subject"])          # noqa: E731
-    entries = {ident(r): r for r in outstanding_refusals()}
+    try:
+        entries = {ident(r): r for r in outstanding_refusals()}
+    except (OSError, ValueError) as exc:             # never fails the refresh; never overwritten: the file may hold history
+        log.warning("refused corporate actions: {} cannot be read ({}) and is left as it is; only this run's refusals are stated",
+                    config.CORP_ACTIONS_REFUSED_PATH, type(exc).__name__)
+        return found
     for key, entry in list(entries.items()):
         symbol, day, subject = key
         if entry.get("acknowledged"):
