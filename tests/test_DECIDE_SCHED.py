@@ -526,3 +526,27 @@ def test_an_uncommitted_head_file_does_not_make_the_code_guard_refuse(tmp_path):
     (repo / "scripts" / "b.py").write_text("x = 2", encoding="utf-8")
     with pytest.raises(fl.Refused):          # the guard is live here: a code change is still refused
         guard.check()
+
+
+@pytest.mark.parametrize("argv", [[], ["--check-only"]])
+def test_a_chain_cut_back_behind_the_head_is_alerted_and_not_written_to(world, argv):
+    world.go_live()
+    path = world.root / "chain.jsonl"
+    short = path.read_bytes()
+    world.log()._append("decision", pd.Timestamp("2027-01-08"), None, b"stand-in", {})
+    world.head.write_text(world.log().blocks()[-1]["block_hash"] + "\n", encoding="utf-8")
+    path.write_bytes(short)                                      # an older copy put back
+    world.now = central("2027-01-15T09:45")                      # the decided week is past its deadline on this copy
+    assert sched.main(argv) == 1
+    assert world.calls == [] and path.read_bytes() == short
+    assert "shorter than the head file says" in world.owner and "Weekly decision MISSED" not in world.owner
+    assert sched.check_missed() is True and path.read_bytes() == short
+
+
+def test_a_head_older_than_the_end_of_the_chain_passes(world):
+    world.go_live()
+    world.head.write_text(world.log().blocks()[-1]["block_hash"] + "\n", encoding="utf-8")
+    world.log()._append("decision", pd.Timestamp("2027-01-08"), None, b"stand-in", {})
+    world.now = central("2027-01-11T09:00")
+    assert sched.main() == 0 and sched.main(["--check-only"]) == 0
+    assert "CANNOT run" not in world.owner

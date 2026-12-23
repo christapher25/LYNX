@@ -5,8 +5,9 @@
 
 A thin wrapper around `python -m scripts.run_forward_log decide --auto`, run unchanged as a child. It never changes a decision, a deadline or a
 refusal; it only says what happened:
-  * no go-live on record: a log line, exit 0, no alert -- unless the committed head file names a block: then the log is gone or emptied,
-    which is an alert and a non-zero end (this job never creates or repairs the chain);
+  * the committed head file names a block the chain does not hold (log gone, emptied or cut back): an alert and a non-zero end, before any
+    decide or catch-up; this job never creates or repairs the chain;
+  * no go-live on record (and no such head): a log line, exit 0, no alert;
   * the week is already decided: exit 0, the week's alert gets a `resolved` line;
   * refused or crashed: ONE alert block per week under the first line of the owner's file, rewritten by each attempt;
   * MISSED (exit 3): the alert says it is final.
@@ -276,16 +277,19 @@ def _report_missed(log: fl.ForwardLog, weeks, now: datetime) -> None:
             _missed_alert(block["week"], daily.scrub(str(block["meta"].get("reason"))), now, True)
 
 
-def _chain_lost(log: fl.ForwardLog, now: datetime) -> bool:
-    """For a chain with no go-live: True, with an alert, when the committed head file names a block. That is a missing or emptied log, not
-    'before go-live'. Nothing is created or repaired."""
+def _head_lost(log: fl.ForwardLog, now: datetime) -> bool:
+    """True, with an alert, when the head file names a block that the chain does not hold: the log is gone, emptied or cut back to an older
+    copy. Asked before any decide or catch-up, so nothing is written on a short chain. A head older than the chain's end passes. Nothing is
+    created or repaired."""
     head = _head_file()
-    if not head.exists() or not head.read_bytes().strip():
+    named = head.read_bytes().decode("utf-8", "replace").strip() if head.exists() else ""
+    if not named or any(block.get("block_hash") == named for block in log.blocks()):
         return False
     week = _key(now.date())
-    alert(week, f"Weekly decision CANNOT run: the forward log has no go-live (calendar week {week})",
-          [f"reason: {head.name} names a block, but {log.chain_path} is missing, empty or holds no go-live",
-           "restore the log from a copy; this job never creates or repairs it, and no week can be decided until then"], now)
+    state = "has no go-live" if log.go_live() is None else "is shorter than the head file says"
+    alert(week, f"Weekly decision CANNOT run: the forward log {state} (calendar week {week})",
+          [f"reason: {head.name} names a block that {log.chain_path} does not hold (the log is missing, emptied or an older copy)",
+           "restore the log from a copy before any decide, also by hand; this job never creates or repairs it"], now)
     return True
 
 
@@ -343,11 +347,13 @@ def _warn_not_decided(log: fl.ForwardLog, calendar, live: pd.Timestamp, today: p
 def check_missed() -> bool:
     """For the daily refresh and --check-only: alert every week since go-live that passed its deadline with nothing on file, warn before the
     deadline when the newest week is not decided, and resolve the alerts of decided weeks (decided by hand, say). It reads the chain and
-    writes alerts only; it never calls decide. Silent while no go-live is on record; True when the chain has none although it should."""
+    writes alerts only; it never calls decide. Silent while no go-live is on record; True when the chain lacks the block the head names."""
     log = fl.ForwardLog(_log_root(), guard=fl.CodeGuard())
+    if _head_lost(log, _now()):
+        return True
     live = log.go_live()
     if live is None:
-        return _chain_lost(log, _now())
+        return False
     now = _now()
     today = pd.Timestamp(now.astimezone(fl.IST).date())
     calendar = _calendar(today)
@@ -422,10 +428,10 @@ def main(argv=()) -> int:
         return _check_only(now)
     log = fl.ForwardLog(_log_root(), guard=fl.CodeGuard())          # read only here: every block is written by the decide command
     try:
+        if _head_lost(log, now):
+            return 1
         live = log.go_live()
         if live is None:
-            if _chain_lost(log, now):
-                return 1
             logger.info("no go-live date is on record: nothing to decide, no alert")
             return 0
         rc = _run(log, live, now)
