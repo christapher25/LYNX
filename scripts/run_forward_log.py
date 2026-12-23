@@ -78,6 +78,11 @@ class M4Provider:
         last = [pd.Timestamp(d) for d in last if pd.notna(d)]
         return max(last).normalize() if last else None
 
+    def circuit_marks_removed(self, sessions, first_week, last_due) -> dict:
+        """Forward amendment 6: how many circuit marks the no-band rule removed, for the verdict (a count; reads only)."""
+        from features.blocks.circuits import verdict_mark_counts
+        return verdict_mark_counts(sessions, first_week, last_due)
+
     def require_refresh(self, day=None, at_least: bool = False, *, newest: bool = False) -> list:
         """DECIDE-GATE: refused (nothing written, retryable) unless the refresh's own record covers `day` and every file is as it left it."""
         from scripts import refresh_record

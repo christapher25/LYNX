@@ -32,8 +32,10 @@ from loguru import logger
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import CIRCUIT_FEATURES_DIR, FNO_BAN_DIR, PRICE_BAND_HITS_DIR
+from data.trading_calendar import trading_sessions
 from gates.io import load_gate_inputs
 from gates.override_gates import BLOCK, PASS, UNAVAILABLE, GateConfig, evaluate_gates
+from scripts.verify_stage10_circuits import marks_the_rule_removes
 
 ALL = GateConfig(enabled=("upper_circuit", "lower_circuit", "fno_ban"))
 NO_LIST_DAYS = ["2007-06-01", "2008-11-28", "2014-02-19", "2014-08-25"]     # CLAUDE.md F&O ban notes, plus a pre-archive day
@@ -71,7 +73,14 @@ def raw_hit_day(day: pd.Timestamp) -> tuple[bool, set[str], set[str]]:
     if frame.empty or not (pd.to_datetime(frame["DATE"]).dt.normalize() == day).all():
         return False, set(), set()
     eq = frame[(frame["SERIES"] == "EQ") & frame["SYMBOL"].notna()]
-    return True, set(eq.loc[eq["HIT"] == "H", "SYMBOL"]), set(eq.loc[eq["HIT"] == "L", "SYMBOL"])
+    upper, lower = set(eq.loc[eq["HIT"] == "H", "SYMBOL"]), set(eq.loc[eq["HIT"] == "L", "SYMBOL"])
+    removed = removed_marks_of(day)                  # forward amendment 6: exactly these marks are no longer in the built files
+    return True, upper - removed["H"], lower - removed["L"]
+
+
+def removed_marks_of(day: pd.Timestamp) -> dict:
+    earlier = [pd.Timestamp(s) for s in trading_sessions() if pd.Timestamp(s) < day]
+    return marks_the_rule_removes(day, earlier[-1]) if earlier else {"H": frozenset(), "L": frozenset()}
 
 
 def _gate_rows(symbols, day: pd.Timestamp) -> pd.DataFrame:

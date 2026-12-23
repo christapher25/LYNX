@@ -44,7 +44,8 @@ def world(tmp_path, monkeypatch):
 def lay_out(w, upto, skip=None, no_band=(), no_hit=()):
     for s in SYMS:
         dates = [d for d in SESSIONS[: upto + 1] if d not in (skip or {}).get(s, ())]
-        pd.DataFrame({"SYMBOL": s, "DATE": [pd.Timestamp(d) for d in dates]}).to_parquet(w / "adjusted" / f"{s}.parquet")
+        pd.DataFrame({"SYMBOL": s, "DATE": [pd.Timestamp(d) for d in dates], "HIGH": 101.0, "LOW": 99.0, "PREV_CLOSE": 100.0}
+                     ).to_parquet(w / "adjusted" / f"{s}.parquet")
     for i in range(upto + 1):
         if i not in no_band and not (w / "bands" / f"{SESSIONS[i].isoformat()}.parquet").exists():
             band_file(w, i)

@@ -35,6 +35,7 @@ from config import FNO_BAN_DIR, PRICE_BAND_HITS_DIR, RAW_DATA_DIR  # noqa: E402
 from data.trading_calendar import trading_sessions  # noqa: E402
 from pitstore import store  # noqa: E402
 from pitstore.store import BLOCK_SPECS, read_as_of, truncated_loader, default_loader  # noqa: E402
+from scripts.verify_stage10_circuits import marks_the_rule_removes  # noqa: E402
 
 BLOCKS = ["delivery", "fno_oi", "fno_ban", "pledging", "circuits", "flows_fii", "flows_dii", "breadth"]
 RECENT_START = pd.Timestamp("2026-07-01")
@@ -187,6 +188,9 @@ def main() -> int:
         if path.exists():
             raw = pd.read_parquet(path)
             up = set(raw.loc[(raw["SERIES"] == "EQ") & (raw["HIT"] == "H"), "SYMBOL"])
+            before_t = [pd.Timestamp(x) for x in sessions if pd.Timestamp(x) < t]
+            if before_t:                                   # forward amendment 6: exactly these marks are no longer in the built files
+                up -= marks_the_rule_removes(t, before_t[-1])["H"]
             for _, r in out.iterrows():
                 if r["circuits_row_absent"] or r["is_missing_circuit_hits"]:
                     continue

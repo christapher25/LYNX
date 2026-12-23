@@ -1071,7 +1071,8 @@ def open_trades(log: ForwardLog, horizon: int) -> list[tuple[pd.Timestamp, str]]
 
 def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
     """The rows the verdict is computed on, per the owner's rule of 2026-12-23 04:25: {"line1", "line2" (UNRESOLVED_EXIT as a total loss),
-    "unresolved"}. Reads the log and the data, writes nothing. Refused while the verdict is not due or still waiting for open trades."""
+    "unresolved", "circuit_marks_removed" (forward amendment 6: a count beside the verdict, or why it is not available; it changes no row)}.
+    Reads the log and the data, writes nothing. Refused while the verdict is not due or still waiting for open trades."""
     log.require_clean()
     _require_refresh(provider, newest=True)          # any adjusted file at the newest date passes the date guard below: a half rebuild must not
     weeks = log.counted_weeks()[:COUNTED_WEEKS_NEEDED]
@@ -1104,7 +1105,11 @@ def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
         parts += have
     line1 = pd.concat(parts, ignore_index=True)
     lost = int((line1["exit_kind"] == UNRESOLVED_EXIT).sum()) if "exit_kind" in line1.columns else 0
-    return {"line1": line1, "line2": total_loss(line1), "unresolved": lost}
+    try:          # a count only: its failure never blocks or changes the verdict
+        removed = provider.circuit_marks_removed(sessions, weeks[0], sessions[due])
+    except Exception as exc:                                    # noqa: BLE001
+        removed = {"not_available": f"{type(exc).__name__}: {exc}"}
+    return {"line1": line1, "line2": total_loss(line1), "unresolved": lost, "circuit_marks_removed": removed}
 
 
 def both_go(line1_go: bool, line2_go: bool) -> bool:

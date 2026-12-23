@@ -1,0 +1,6 @@
+# Forward amendment 6: sessions whose circuit marks may have an unknown band status (NSE's band list of the session before is missing).
+# While such a mark is in the built circuit files the forward log refuses to write. Only the owner adds a line, one per session:
+#
+#   YYYY-MM-DD reason
+#
+# The date is the session of the marks. The line counts only once it is committed.

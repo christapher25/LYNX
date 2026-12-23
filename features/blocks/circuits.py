@@ -28,11 +28,18 @@ a session with no published list (before 2010-01-04, or a failed day) is NaN + f
 
 Circuit-band feature semantics for a "No Band" security: its only price limits are dynamic ones NSE does not publish in this file,
 so price_band_pct is NaN and is_no_band is 1.0, a KNOWN state (the flag stays False).
+
+No-band marks from 3 August 2026 (owner, 2026-12-23, forward amendment 6). From the first day of NSE's closing auction the bh file marks many
+no-band stocks that had hardly moved (that the marks come from the auction is likely, not proven). From that date a mark on a stock listed with
+no band counts only if that day's raw HIGH (upper) or raw LOW (lower) was at least 9.85% from the row's own PREV_CLOSE. An unknown band status,
+a missing price or a PREV_CLOSE not above 0 keeps the mark; fixed-band stocks and earlier dates are untouched. The prices are the raw
+(unadjusted) columns the Stage 4 file keeps.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import date, datetime, timezone
@@ -56,10 +63,16 @@ BAND_COLUMNS = ["price_band_pct", "is_no_band", "band_is_inferred"]
 HIT_COLUMNS = ["hit_upper_circuit", "hit_lower_circuit"]
 FEATURE_COLUMNS = ["date", *BAND_COLUMNS, "is_missing_circuit_band", *HIT_COLUMNS, "is_missing_circuit_hits"]
 OUTPUT_COLUMNS = ["symbol", *FEATURE_COLUMNS]
+PRICE_COLUMNS = ["HIGH", "LOW", "PREV_CLOSE"]             # raw, not ADJ_
+# Fixed by forward amendment 6; deliberately not settings.
+NO_BAND_RULE_FROM = pd.Timestamp("2026-08-03")
+NO_BAND_MIN_MOVE = 0.0985
+_MOVE_TOLERANCE = 1e-9                                    # a move of exactly 9.85% must not fall short by a rounding error
 
 
 def compute_circuit_features(dates: Sequence, bands: pd.DataFrame, hits: pd.DataFrame, hit_file_dates: Collection,
-                             sessions: Sequence[date], inferred: pd.DataFrame | None = None) -> pd.DataFrame:
+                             sessions: Sequence[date], inferred: pd.DataFrame | None = None, *,
+                             prices: pd.DataFrame | None = None) -> pd.DataFrame:
     """
     Parameters
     ----------
@@ -69,8 +82,10 @@ def compute_circuit_features(dates: Sequence, bands: pd.DataFrame, hits: pd.Data
     hit_file_dates : every date a bh list was published (including days on which nobody hit a band).
     sessions       : ascending trading-session dates (the global calendar): 'previous session' means the previous one of these.
     inferred       : optional {DATE (a ROW date), BAND_PCT} from a measured inference method, used only where no exact band exists.
+    prices         : this symbol's {DATE (a ROW date), HIGH, LOW, PREV_CLOSE}, raw. Required as soon as a row holds a no-band mark from
+                     NO_BAND_RULE_FROM (refused otherwise, so that no caller can skip the rule by leaving it out).
 
-    Causal: a row depends only on the previous session's band file and that session's own hit list.
+    Causal: a row depends only on the previous session's band file, that session's own hit list and that session's own prices.
     """
     sess = validated_sessions(sessions)
     rows = pd.DatetimeIndex(pd.to_datetime(list(dates))).normalize()
@@ -98,6 +113,20 @@ def compute_circuit_features(dates: Sequence, bands: pd.DataFrame, hits: pd.Data
     hit_days = hits.assign(DATE=pd.to_datetime(hits["DATE"]).dt.normalize())
     upper = rows.isin(pd.DatetimeIndex(hit_days.loc[hit_days["HIT"] == "H", "DATE"]))
     lower = rows.isin(pd.DatetimeIndex(hit_days.loc[hit_days["HIT"] == "L", "DATE"]))
+
+    judged = np.asarray(rows >= NO_BAND_RULE_FROM) & (no_band == 1.0)
+    if (judged & (upper | lower) & published).any():
+        if prices is None:
+            raise ValueError("a no-band mark from 3 August 2026 cannot be judged without the raw prices")
+        day_prices = prices.assign(DATE=pd.to_datetime(prices["DATE"]).dt.normalize())
+        if day_prices["DATE"].duplicated().any():
+            raise ValueError("more than one price row for the same date")
+        day_prices = day_prices.set_index("DATE")[PRICE_COLUMNS].reindex(rows).to_numpy(float)
+        high, low, prev = day_prices[:, 0], day_prices[:, 1], day_prices[:, 2]
+        prev = np.where(prev > 0, prev, np.nan)
+        # a comparison with NaN is False, so a missing price keeps the mark
+        upper = upper & ~(judged & (high / prev - 1.0 < NO_BAND_MIN_MOVE - _MOVE_TOLERANCE))
+        lower = lower & ~(judged & (1.0 - low / prev < NO_BAND_MIN_MOVE - _MOVE_TOLERANCE))
 
     out = pd.DataFrame({
         "date": rows, "price_band_pct": pct, "is_no_band": no_band, "band_is_inferred": inferred_flag,
@@ -133,9 +162,50 @@ def load_hit_files(directory: Path = PRICE_BAND_HITS_DIR, files: Sequence[Path] 
     return named, published
 
 
-def load_date_spine(symbol: str) -> pd.DatetimeIndex:
-    raw = pd.read_parquet(ADJUSTED_PRICES_DIR / f"{symbol}.parquet", columns=["DATE"])
-    return pd.DatetimeIndex(raw["DATE"].sort_values().reset_index(drop=True))
+def load_price_spine(symbol: str) -> pd.DataFrame:
+    """The symbol's Stage 4 rows by date: DATE (its date spine) and the raw HIGH, LOW, PREV_CLOSE of each."""
+    raw = pd.read_parquet(ADJUSTED_PRICES_DIR / f"{symbol}.parquet", columns=["DATE", *PRICE_COLUMNS])
+    return raw.sort_values("DATE").reset_index(drop=True)
+
+
+def _price_digest(prices: pd.DataFrame) -> str:
+    """Hash of the raw prices the no-band rule can read: the rows from NO_BAND_RULE_FROM."""
+    part = prices[pd.to_datetime(prices["DATE"]) >= NO_BAND_RULE_FROM]
+    days = pd.to_datetime(part["DATE"]).to_numpy("datetime64[D]").astype("int64")
+    return hashlib.sha256(days.tobytes() + part[PRICE_COLUMNS].to_numpy(float).tobytes()).hexdigest()
+
+
+def removed_marks(windows: dict[str, list]) -> dict[str, dict[str, int]]:
+    """For each named window (its sessions): {"upper": n, "lower": n} marks of the raw hit lists that the built files do not carry on rows of
+    no-band stocks from 3 August 2026, and "no_list": the window's sessions without a published hit list (never read as "0 removed").
+    A count only, for the verdict report: it reads and changes nothing else."""
+    days = {name: {pd.Timestamp(d).normalize() for d in w if pd.Timestamp(d) >= NO_BAND_RULE_FROM} for name, w in windows.items()}
+    wanted = set().union(*days.values()) if days else set()
+    paths = [p for p in sorted(Path(PRICE_BAND_HITS_DIR).glob("*.parquet")) if p.stem in {f"{d.date()}" for d in wanted}]
+    hits, published = load_hit_files(files=paths)
+    listed = {(s, pd.Timestamp(d).normalize(), h) for s, d, h in zip(hits["SYMBOL"], hits["DATE"], hits["HIT"])}
+    out = {name: {"upper": 0, "lower": 0, "no_list": len(w - published)} for name, w in days.items()}
+    files = sorted(Path(CIRCUIT_FEATURES_DIR).glob("*.parquet"))
+    if not files:
+        raise ValueError("there is no built circuit file to count in")
+    for path in files:
+        f = pd.read_parquet(path, columns=["symbol", "date", "is_no_band", *HIT_COLUMNS])
+        f = f[f["date"].isin(wanted) & (f["is_no_band"] == 1.0)]
+        for symbol, day, up, lo in zip(f["symbol"], f["date"], f["hit_upper_circuit"], f["hit_lower_circuit"]):
+            for name, w in days.items():
+                if day in w:
+                    out[name]["upper"] += int(up == 0.0 and (symbol, day, "H") in listed)
+                    out[name]["lower"] += int(lo == 0.0 and (symbol, day, "L") in listed)
+    return out
+
+
+def verdict_mark_counts(sessions, first_week, last_due) -> dict[str, dict[str, int]]:
+    """The two counts the verdict shows (owner and LEAD, 2026-12-23): the sessions from 3 August 2026 to the one before the first judged week
+    (the rule shapes the calibration too), and from the first judged week to the session the last judged week is due."""
+    sessions = pd.DatetimeIndex(sessions)
+    first_week, last_due = pd.Timestamp(first_week), pd.Timestamp(last_due)
+    return removed_marks({"before_first_judged_week": sessions[(sessions >= NO_BAND_RULE_FROM) & (sessions < first_week)],
+                          "judged_weeks": sessions[(sessions >= first_week) & (sessions <= last_due)]})
 
 
 def _load_checkpoint() -> set[str]:
@@ -152,6 +222,14 @@ def _save_checkpoint(completed: set[str]) -> None:
 
 def _input_record(day) -> dict:
     return {"bands": inc.input_hashes(SEC_LIST_DIR, day), "hits": inc.input_hashes(PRICE_BAND_HITS_DIR, day)}
+
+
+def _prices_changed(recorded: dict | None, symbol: str, prices: pd.DataFrame, day: pd.Timestamp) -> bool:
+    """True unless the symbol's raw prices are those the output was built from: through the day before D, or through D on a rerun. A re-served
+    bhavcopy does not mark a symbol as changed, so the block has to see it itself."""
+    was = (recorded or {}).get("prices", {}).get(symbol)
+    dates = pd.to_datetime(prices["DATE"])
+    return was not in (_price_digest(prices[dates < day]), _price_digest(prices[dates <= day]))
 
 
 def _past_inputs_changed(recorded: dict | None, now: dict, prev: str) -> str | None:
@@ -179,16 +257,19 @@ def run_circuits_incremental(day, changed=frozenset(), list_orphans_only: bool =
     symbols = list_universe_symbols()
     prune_orphaned_symbol_files(CIRCUIT_FEATURES_DIR, symbols, list_only=list_orphans_only)
     out = {"appended": 0, "full": 0, "untouched": 0, "reasons": {}}
-    spines = {s: load_date_spine(s) for s in symbols}
+    prices = {s: load_price_spine(s) for s in symbols}
+    spines = {s: pd.DatetimeIndex(p["DATE"]) for s, p in prices.items()}
     earlier = sorted({d for sp in spines.values() for d in sp if d < day})
     prev = earlier[-1].date() if earlier else None
     ok, why = inc.check_watermark(CIRCUIT_FEATURES_DIR, day, prev)
     record = _input_record(day)
+    record["prices"] = {s: _price_digest(p[pd.to_datetime(p["DATE"]) <= day]) for s, p in prices.items()}
+    built_from = inc.read_inputs(CIRCUIT_FEATURES_DIR)
 
     position = validated_sessions(sessions).get_indexer(pd.DatetimeIndex([day]))[0]
     band_day = pd.Timestamp(sessions[position - 1]).date().isoformat() if position >= 1 else None
     if ok:
-        changed_past = "no previous session" if band_day is None else _past_inputs_changed(inc.read_inputs(CIRCUIT_FEATURES_DIR), record, band_day)
+        changed_past = "no previous session" if band_day is None else _past_inputs_changed(built_from, record, band_day)
         ok, why = (True, "") if changed_past is None else (False, changed_past)
 
     empty_bands = pd.DataFrame(columns=["DATE", "BAND_PCT", "IS_NO_BAND"])
@@ -217,6 +298,8 @@ def run_circuits_incremental(day, changed=frozenset(), list_orphans_only: bool =
             reason = "its corporate actions changed"
         elif not path.exists():
             reason = "no feature file yet"
+        elif _prices_changed(built_from, symbol, prices[symbol], day):
+            reason = "its raw prices from 3 August 2026 are not those the file was built from"
         else:
             existing = pd.read_parquet(path)
             have_d = bool(len(existing)) and existing["date"].iloc[-1] == day
@@ -234,7 +317,8 @@ def run_circuits_incremental(day, changed=frozenset(), list_orphans_only: bool =
         if not len(spine) or spine[-1] != day:
             out["untouched"] += 1                                     # no D row in the spine: a full rebuild has none either
             continue
-        new = compute_circuit_features(spine[-1:], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days, sessions)
+        new = compute_circuit_features(spine[-1:], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days, sessions,
+                                       prices=prices[symbol].iloc[-1:])
         new.insert(0, "symbol", symbol)
         joined = pd.concat([base, new[OUTPUT_COLUMNS]], ignore_index=True).astype(existing.dtypes.to_dict())
         write_parquet_atomic(joined, path)
@@ -246,7 +330,8 @@ def run_circuits_incremental(day, changed=frozenset(), list_orphans_only: bool =
         bands_by = {s: g for s, g in all_bands.groupby("SYMBOL", sort=False)}
         hits_by = {s: g for s, g in all_hits.groupby("SYMBOL", sort=False)}
         for symbol in full_symbols:
-            features = compute_circuit_features(spines[symbol], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), all_hit_days, sessions)
+            features = compute_circuit_features(spines[symbol], bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), all_hit_days, sessions,
+                                                prices=prices[symbol])
             features.insert(0, "symbol", symbol)
             write_parquet_atomic(features[OUTPUT_COLUMNS], CIRCUIT_FEATURES_DIR / f"{symbol}.parquet")
             out["full"] += 1
@@ -275,10 +360,13 @@ def run_circuits_pipeline(resume: bool = True, inferred_by_symbol: dict[str, pd.
     logger.info(f"circuits pipeline: {len(symbols):,} symbols, {len(completed):,} done, {len(remaining):,} remaining; "
                 f"{len(all_bands):,} band rows over {all_bands['DATE'].nunique():,} files, {len(all_hits):,} hit rows over {len(hit_days):,} lists")
     rows = with_band = with_hits = 0
+    digests: dict[str, str] = {}
     market_last = None
     for symbol in tqdm(remaining, desc="circuit features"):
-        features = compute_circuit_features(load_date_spine(symbol), bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits),
-                                            hit_days, sessions, (inferred_by_symbol or {}).get(symbol))
+        prices = load_price_spine(symbol)
+        features = compute_circuit_features(pd.DatetimeIndex(prices["DATE"]), bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits),
+                                            hit_days, sessions, (inferred_by_symbol or {}).get(symbol), prices=prices)
+        digests[symbol] = _price_digest(prices)
         features.insert(0, "symbol", symbol)
         write_parquet_atomic(features[OUTPUT_COLUMNS], CIRCUIT_FEATURES_DIR / f"{symbol}.parquet")
         if len(features):
@@ -290,7 +378,7 @@ def run_circuits_pipeline(resume: bool = True, inferred_by_symbol: dict[str, pd.
         _save_checkpoint(completed)
     # R26c: only a run that wrote every symbol proves which inputs the whole output was built from
     if market_last is not None and len(remaining) == len(symbols) and not inferred_by_symbol:
-        inc.write_inputs(CIRCUIT_FEATURES_DIR, _input_record(market_last))
+        inc.write_inputs(CIRCUIT_FEATURES_DIR, {**_input_record(market_last), "prices": digests})
         inc.write_watermark(CIRCUIT_FEATURES_DIR, market_last)
     summary = {"symbols_written": len(remaining), "rows": rows, "rows_with_band": with_band, "rows_with_hits": with_hits}
     logger.success(f"circuits pipeline complete: {summary}")

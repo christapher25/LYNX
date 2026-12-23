@@ -34,7 +34,11 @@ class Gated(World):
             self.built += 1
             folder = self.state_dir / rec.OUTPUT_DIRS[name]
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / "AAA.parquet").write_bytes(f"{name} {self.day} {self.built}".encode())
+            if name == "circuits":          # forward amendment 6: problem() reads these two marks and the band flag
+                pd.DataFrame({"date": [pd.Timestamp(self.day)], "hit_upper_circuit": [0.0], "hit_lower_circuit": [0.0],
+                              "is_missing_circuit_band": [False], "built": [f"{name} {self.day} {self.built}"]}).to_parquet(folder / "AAA.parquet")
+            else:
+                (folder / "AAA.parquet").write_bytes(f"{name} {self.day} {self.built}".encode())
         elif rc == 0 and name in ("adjust_prices", "universe"):
             folder = self.state_dir / rec.INPUT_DIRS["adjusted" if name == "adjust_prices" else "universe"]
             folder.mkdir(exist_ok=True)

@@ -23,7 +23,8 @@ REAL function on a truncated real session spine.
   5. Point-in-time HITS: the hit flag on session t comes from the bh file dated t itself; a session with no published
      list is NaN + flagged, never a look-ahead to the next list.
   6. Independent recompute: both sub-blocks rebuilt from the raw files with this script's own dict-lookup code and
-     compared to the stored output, every universe symbol, every row.
+     compared to the stored output, every universe symbol, every row. It applies forward amendment 6 itself (from
+     3 August 2026 a mark on a no-band stock counts only after a move of 9.85% or more), from the bhavcopy's prices.
   7. No zero-fill / no stale carry: a flagged row never carries a value in any column; a real 0.0 (published list
      naming other symbols but not this one) exists and survives into the output unflagged.
   8. The core circuits.py docstring claim, checked on real data: the band that reproduces a real hit's exact limit
@@ -46,6 +47,7 @@ from __future__ import annotations
 
 import random
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -62,6 +64,7 @@ INFERENCE_CSV = SEC_LIST_DIR / "_inference_measurement.csv"
 # An illustrative bar an inferred band would need to clear before being treated as equivalent to a real one. Nothing in
 # the pipeline reads this constant -- the point is to make a shortfall visible, never to gate production on it silently.
 INFERENCE_TRUST_BAR = {"coverage": 0.95, "accuracy": 0.97}
+NO_BAND_FROM = pd.Timestamp("2026-08-03")          # forward amendment 6, written here again on purpose (not imported from the block)
 failures: list[str] = []
 
 
@@ -95,13 +98,36 @@ def load_raw_hits() -> tuple[pd.DataFrame, set]:
     return named, published
 
 
+@lru_cache(maxsize=None)
+def marks_the_rule_removes(day: pd.Timestamp, previous_session: pd.Timestamp) -> dict[str, frozenset]:
+    """{"H": symbols, "L": symbols} whose raw mark of `day` must not be in the built files: listed with no band the session before, and a raw
+    high (low) under 9.85% from the bhavcopy's previous close. An unknown band or a missing price removes nothing."""
+    none = {"H": frozenset(), "L": frozenset()}
+    listing = Path(SEC_LIST_DIR) / f"{previous_session:%Y-%m-%d}.parquet"
+    prices = Path(BHAVCOPY_DIR) / f"{day:%Y-%m-%d}.parquet"
+    if day < NO_BAND_FROM or not listing.exists() or not prices.exists():
+        return none
+    bands = pd.read_parquet(listing, columns=["SYMBOL", "SERIES", "IS_NO_BAND"])
+    no_band = set(bands.loc[(bands["SERIES"] == CIRCUIT_SERIES) & (bands["IS_NO_BAND"] == True), "SYMBOL"])  # noqa: E712
+    px = pd.read_parquet(prices, columns=["SYMBOL", "SERIES", "PREV_CLOSE", "HIGH", "LOW"])
+    px = px[(px["SERIES"] == CIRCUIT_SERIES) & px["SYMBOL"].isin(no_band) & (px["PREV_CLOSE"] > 0)]
+    # in ten-thousandths of the previous close: high < 1.0985 x prev, low > 0.9015 x prev
+    up = px[px["HIGH"] * 10_000 < px["PREV_CLOSE"] * 10_985 - 1e-6]
+    down = px[px["LOW"] * 10_000 > px["PREV_CLOSE"] * 9_015 + 1e-6]
+    return {"H": frozenset(up["SYMBOL"]), "L": frozenset(down["SYMBOL"])}
+
+
+def load_prices(symbol: str) -> pd.DataFrame:
+    return pd.read_parquet(ADJUSTED_PRICES_DIR / f"{symbol}.parquet", columns=["DATE", "HIGH", "LOW", "PREV_CLOSE"])
+
+
 def load_panel(symbol: str) -> pd.DatetimeIndex:
     raw = pd.read_parquet(ADJUSTED_PRICES_DIR / f"{symbol}.parquet", columns=["DATE"])
     return pd.DatetimeIndex(raw["DATE"].sort_values().reset_index(drop=True))
 
 
 def independent_expected(symbol_bands: pd.DataFrame, symbol_hits: pd.DataFrame, hit_days: set, sessions: pd.DatetimeIndex,
-                         rows: pd.DatetimeIndex) -> pd.DataFrame:
+                         rows: pd.DatetimeIndex, symbol: str) -> pd.DataFrame:
     """One symbol's circuit features rebuilt from raw files with plain dict lookups -- a separate code path from
     circuits.compute_circuit_features's numpy reindex/searchsorted implementation."""
     session_list = list(sessions)
@@ -126,8 +152,12 @@ def independent_expected(symbol_bands: pd.DataFrame, symbol_hits: pd.DataFrame, 
             out["band_is_inferred"].append(np.nan)
             out["is_missing_circuit_band"].append(True)
         if row_date in hit_days:
-            out["hit_upper_circuit"].append(float(row_date in up_days))
-            out["hit_lower_circuit"].append(float(row_date in lo_days))
+            upper, lower = row_date in up_days, row_date in lo_days
+            if (upper or lower) and row_date >= NO_BAND_FROM and i is not None and i >= 1:
+                removed = marks_the_rule_removes(row_date, session_list[i - 1])
+                upper, lower = upper and symbol not in removed["H"], lower and symbol not in removed["L"]
+            out["hit_upper_circuit"].append(float(upper))
+            out["hit_lower_circuit"].append(float(lower))
             out["is_missing_circuit_hits"].append(False)
         else:
             out["hit_upper_circuit"].append(np.nan)
@@ -292,14 +322,15 @@ def check_truncation(bands_by: dict, hits_by: dict, hit_days: set, sessions: pd.
     for symbol in sample:
         panel = load_panel(symbol)
         b, h = bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits)
-        full = compute_circuit_features(panel, b, h, hit_days, sessions)
+        px = load_prices(symbol)
+        full = compute_circuit_features(panel, b, h, hit_days, sessions, prices=px)
         for frac in (0.3, 0.6, 0.9):
             cut = sessions[int(len(sessions) * frac)]
             part_panel = panel[panel <= cut]
             part_sessions = sessions[sessions <= cut]
             if len(part_panel) < 2:
                 continue
-            part = compute_circuit_features(part_panel, b, h, hit_days, part_sessions)
+            part = compute_circuit_features(part_panel, b, h, hit_days, part_sessions, prices=px[px["DATE"] <= cut])
             a = full[full["date"] <= cut].reset_index(drop=True)
             c = part[part["date"] <= cut].reset_index(drop=True)
             if recompute_violations(a, c) > 0:
@@ -359,7 +390,7 @@ def main() -> int:
     n_real_zero_hits = 0
     for symbol, feats in loaded.items():
         expected = independent_expected(bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days,
-                                        sessions, pd.DatetimeIndex(feats["date"]))
+                                        sessions, pd.DatetimeIndex(feats["date"]), symbol)
         recompute_total += recompute_violations(feats, expected)
         n_real_zero_hits += int(((~feats["is_missing_circuit_hits"]) & (feats["hit_upper_circuit"] == 0.0)).sum())
     check(recompute_total == 0, "independent recompute (band from the previous session's file, hits from the same-day list) "
@@ -382,7 +413,8 @@ def main() -> int:
     logger.info("--- injected bugs (in-memory copies of real output; each must be caught) ---")
     symbol = next(s for s in sorted(loaded) if (~loaded[s]["is_missing_circuit_band"]).sum() > 30 and (~loaded[s]["is_missing_circuit_hits"]).any())
     feats = loaded[symbol]
-    expected = independent_expected(bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days, sessions, pd.DatetimeIndex(feats["date"]))
+    expected = independent_expected(bands_by.get(symbol, empty_bands), hits_by.get(symbol, empty_hits), hit_days, sessions, pd.DatetimeIndex(feats["date"]),
+                                    symbol)
 
     same_day = feats.copy()
     same_day[BAND_COLUMNS] = same_day[BAND_COLUMNS].shift(-1)          # tomorrow's row's band pulled back = today reads its OWN file
@@ -409,6 +441,23 @@ def main() -> int:
     if len(missing_idx):
         unflagged.loc[missing_idx[-1], "is_missing_circuit_band"] = False
         expect_caught("missing band flag cleared on a NaN row", structure_violations(unflagged))
+
+    # forward amendment 6: a mark the rule removes, put back, must be caught
+    for name, frame in loaded.items():
+        raw_hits = hits_by.get(name, empty_hits)
+        recent = raw_hits[pd.to_datetime(raw_hits["DATE"]) >= NO_BAND_FROM]
+        dates = pd.DatetimeIndex(frame["date"])
+        kept_out = [(r.DATE, r.HIT) for r in recent.itertuples()
+                    if ((frame["date"] == r.DATE) & (frame["hit_upper_circuit" if r.HIT == "H" else "hit_lower_circuit"] == 0.0)).any()]
+        if kept_out:
+            day, side = kept_out[0]
+            restored = frame.copy()
+            restored.loc[restored["date"] == day, "hit_upper_circuit" if side == "H" else "hit_lower_circuit"] = 1.0
+            expect_caught("a no-band mark without a 9.85% move put back", recompute_violations(restored, independent_expected(
+                bands_by.get(name, empty_bands), raw_hits, hit_days, sessions, dates, name)))
+            break
+    else:
+        logger.info("no removed no-band mark in the output: that injected bug had nothing to act on")
 
     # 11. inference measurement
     report_inference_measurement()

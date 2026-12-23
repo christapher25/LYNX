@@ -2,16 +2,23 @@
 
 A run that starts writing removes the record; only a run that finished (history guard passed) writes it, last and atomically, with a hash
 of every file the forward log's inputs are built from. So a half-finished chain, a failed or killed later run, or any later change to a
-block leaves no usable evidence. Holiday runs write nothing."""
+block leaves no usable evidence. Holiday runs write nothing.
+
+Forward amendment 6 (owner, 2026-12-23) adds one question to it: no circuit mark of a session from 3 August 2026 may have an unknown band
+status in the built files, because the no-band rule keeps such a mark and false ones could come back unseen. The owner acknowledges a day by
+name in a committed line of scripts/band_list_acknowledged.txt. Go-live and the recording of a missed week never ask."""
 from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 
+from features.blocks.circuits import NO_BAND_RULE_FROM
 from scripts import run_data_refresh as rdr
 
 RECORD_NAME = "data_refresh_record.json"
@@ -20,6 +27,8 @@ DAILY_CHECKPOINT = "data_refresh_daily_checkpoint.json"
 OUTPUT_DIRS = {"delivery": "features/delivery", "pledging": "features/pledging", "circuits": "features/circuits", "fno": "features/fno",
                "flows": "features/flows", "breadth": "features/breadth"}
 INPUT_DIRS = {"adjusted": "adjusted", "universe": "universe", **OUTPUT_DIRS}
+ROOT = Path(__file__).resolve().parents[1]
+ACKNOWLEDGED = "scripts/band_list_acknowledged.txt"
 
 
 def _hashes(folder: Path) -> dict:
@@ -81,6 +90,25 @@ def missing_sessions(upto: date) -> list[date]:
     return [d.date() for d in calendar if str(d.date()) not in have]
 
 
+def unknown_band_mark_days() -> list[str]:
+    """Sessions from 3 August 2026 whose built circuit files hold a mark (upper or lower) with an unknown band status."""
+    days: set = set()
+    for f in sorted((rdr.state_dir() / OUTPUT_DIRS["circuits"]).glob("*.parquet")):
+        x = pd.read_parquet(f, columns=["date", "hit_upper_circuit", "hit_lower_circuit", "is_missing_circuit_band"],
+                            filters=[("date", ">=", NO_BAND_RULE_FROM)])
+        marked = (x["hit_upper_circuit"] == 1.0) | (x["hit_lower_circuit"] == 1.0)
+        days.update(x.loc[marked & x["is_missing_circuit_band"], "date"])
+    return sorted(str(pd.Timestamp(d).date()) for d in days)
+
+
+def acknowledged_days() -> set[str]:
+    """The days the owner has acknowledged: lines "YYYY-MM-DD reason" of the file AS COMMITTED. An uncommitted line counts for nothing."""
+    out = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{ACKNOWLEDGED}"], capture_output=True, encoding="utf-8-sig", errors="replace")
+    if out.returncode != 0:
+        return set()
+    return set(re.findall(r"(?m)^(\d{4}-\d{2}-\d{2})[ \t]+\S", out.stdout))
+
+
 def problem(day=None, at_least: bool = False) -> tuple[str | None, list]:
     """(why the data must not be read, or None; the sources recorded as lost). `day`: the decision session, whose own refresh must be on
     record (`at_least`: that day's or a later one). Without a day any finished, intact record will do."""
@@ -108,7 +136,15 @@ def problem(day=None, at_least: bool = False) -> tuple[str | None, list]:
         if now[name] != was:
             changed = sorted(set(now[name].items()) ^ set(was.items()))
             return f"{name}: files changed after the finished refresh ({', '.join(sorted({f for f, _ in changed})[:5])})", []
-    return None, list(r.get("lost") or [])
+    try:
+        unknown = unknown_band_mark_days()
+        open_ = sorted(set(unknown) - acknowledged_days()) if unknown else []
+    except Exception as exc:                                    # noqa: BLE001 - what cannot be checked is a refusal, never a pass
+        return f"the circuit files cannot be checked for marks of unknown band status: {exc}", []
+    if open_:
+        return (f"circuit mark(s) with an unknown band status on {', '.join(open_[:10])}: rebuild the circuit files once NSE's band list of "
+                f"the session before is on disk, or the owner commits a line 'YYYY-MM-DD reason' for the day in {ACKNOWLEDGED}"), []
+    return None, list(r.get("lost") or []) + [f"band list unknown {d}" for d in unknown]
 
 
 def intact(day: date) -> bool:
