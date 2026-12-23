@@ -1,0 +1,12 @@
+#!/bin/sh
+# DRAFT nightly backup. Not run. Needs: age (or gpg), a recipient public key whose private half is NOT on the server, an off-server target.
+set -eu
+umask 077
+day=$(date +%F)
+work=$(mktemp -d)
+trap 'rm -r "$work"' EXIT
+docker compose -f /opt/lynx/compose.yml exec -T postgres pg_dump -U lynx -Fc lynx > "$work/db.dump"
+cp /var/lib/lynx/keys.json /var/lib/lynx/token_hashes.json /etc/lynx/trusted_keys.json "$work/"   # never the master key
+tar -C "$work" -cf - . | age -r "CHANGE-ME-recipient" > "/var/backups/lynx/$day.tar.age"
+# copy off the server here (CHANGE-ME), then delete backups older than 30 days
+find /var/backups/lynx -name '*.tar.age' -mtime +29 -delete

@@ -1,0 +1,17 @@
+# DRAFT systemd unit.
+[Unit]
+Description=LYNX API
+After=network-online.target docker.service
+[Service]
+User=lynx
+WorkingDirectory=/opt/lynx/current
+EnvironmentFile=/etc/lynx/api.env
+ExecStart=/opt/lynx/current/.venv/bin/python -m api.server
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/lynx /opt/lynx/current/logs
+[Install]
+WantedBy=multi-user.target

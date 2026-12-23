@@ -1,0 +1,7 @@
+# DRAFT. Rename to Caddyfile only after filling in real names.
+web.example.invalid {
+    reverse_proxy 127.0.0.1:3000
+}
+api.example.invalid {
+    reverse_proxy 127.0.0.1:8000
+}

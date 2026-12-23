@@ -1,0 +1,20 @@
+# DRAFT systemd unit. The web gets the API address only: no database, no keys.
+[Unit]
+Description=LYNX website
+After=lynx-api.service
+[Service]
+User=lynxweb
+WorkingDirectory=/opt/lynx/current/web
+Environment=NODE_ENV=production
+# SEC-FIX-1: Caddy is in front and replaces X-Forwarded-For
+Environment=LYNX_WEB_BEHIND_PROXY=1
+Environment=LYNX_API_URL=http://127.0.0.1:8000
+ExecStart=/usr/bin/npm start -- -p 3000
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/lynx/current/web/.next
+[Install]
+WantedBy=multi-user.target
