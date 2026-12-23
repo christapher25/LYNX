@@ -1,7 +1,7 @@
 """R24-2: rehearsal of the forward log on real data, with a fixed clock, in a folder that can never be the real log.
 
     python -m scripts.rehearse_forward_log [--out-base DIR] [--weeks 4] [--window-start 2026-09-01] [--window-end 2026-10-31]
-                                           [--calibration-from 2026-01-02] [--calibration-to 2026-01-30] [--check-determinism]
+                                           [--calibration-from 2026-01-02] [--calibration-to 2026-02-01] [--check-determinism]
 
 Everything goes through `run_forward_log.main(argv, clock=..., provider=...)` in-process, with `--root` set to a new timestamped subfolder of
 config.FORWARD_LOG_REHEARSAL_DIR. The real CodeGuard stays on (main's default): there is no flag that disables it and no argument that names the
@@ -302,10 +302,22 @@ def preflight_problems(weeks, sessions, model_year: int) -> list[str]:
     return out
 
 
+def calibration_problems(provider, start: str, end: str) -> list[str]:
+    """(c) calibrate would refuse these dates: its own check, run before fit-models (which takes most of an hour) instead of after it."""
+    weeks_of = getattr(provider, "calibration_weeks", None)
+    if weeks_of is None:          # a stand-in provider without a week rule of its own: calibrate still checks
+        return []
+    try:
+        rfl.assert_calibration_reaches(provider, weeks_of(start, end), end)
+    except fl.Refused as exc:
+        return [f"calibrate would refuse: {exc}"]
+    return []
+
+
 def write_refusal_report(sub: Path, started: str, weeks, problems: list[str]) -> Path:
     L = ["# Forward-log rehearsal report", "", f"Folder: `{sub}`", f"Started: {started}", "Weeks: " + ", ".join(str(w[0].date()) for w in weeks), "",
          "## Steps", "", "| # | step | exit | wall s | peak RSS MB (sampled) | OS peak working set so far (MB) |", "|---|---|---|---|---|---|",
-         f"| 0 | preflight (model year) | {EXIT_REFUSED} | 0.0 | 0 | n/a |", "", "**REFUSED at step 0 (preflight): no step ran, fit-models included.**", ""]
+         f"| 0 | preflight | {EXIT_REFUSED} | 0.0 | 0 | n/a |", "", "**REFUSED at step 0 (preflight): no step ran, fit-models included.**", ""]
     L += [f"- {p}" for p in problems] + [""]
     path = sub / "rehearsal_report.md"
     path.write_text("\n".join(L) + "\n", encoding="utf-8")
@@ -453,7 +465,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--window-start", default="2026-09-01")
     p.add_argument("--window-end", default="2026-10-31")
     p.add_argument("--calibration-from", default="2026-01-02")
-    p.add_argument("--calibration-to", default="2026-01-30")
+    p.add_argument("--calibration-to", default="2026-02-01")           # Sunday 1 Feb 2026 had a session, so it (not 30 Jan) ends that week
     p.add_argument("--model-year", type=int, default=None, help="the year of the models (default: the year of the chosen weeks; decide() loads the models of the decision date's year)")
     p.add_argument("--check-determinism", action="store_true", help="fit the models a second time into models_b and compare the PREDICTIONS of every saved model on a fixed probe matrix")
     return p
@@ -479,6 +491,7 @@ def main(argv=None, *, provider_factory=None, real_root=None, now=None, m4_rows=
     if args.model_year is None:
         args.model_year = weeks[0][0].year                                  # a week list that spans a year end is then refused below (the later weeks)
     problems = preflight_problems(weeks, provider.sessions(), args.model_year)
+    problems += calibration_problems(provider, args.calibration_from, args.calibration_to)
     if problems:
         msg = "; ".join(problems)
         logger.error("refused: {}", msg)
