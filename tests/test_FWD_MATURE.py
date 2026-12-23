@@ -58,6 +58,8 @@ def write_symbol(adjusted, circuits, name, last):
 
 @pytest.fixture
 def world(tmp_path, monkeypatch):
+    # synthetic folders have no refresh record; the record gate has its own tests (tests/test_DECIDE_GATE.py)
+    monkeypatch.setattr(rfl.M4Provider, "require_refresh", lambda self, *a, **k: [])
     adjusted, circuits, universe = (tmp_path / n for n in ("adjusted", "circuits", "universe"))
     for d in (adjusted, circuits, universe):
         d.mkdir()

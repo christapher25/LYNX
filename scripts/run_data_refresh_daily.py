@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from config import ANNOUNCEMENTS_PROVISIONAL_DIR, CORPORATE_ACTIONS_DIR, OWNER_FILE, nse_holidays_path  # noqa: E402
 from data import incremental as inc  # noqa: E402
+from scripts import refresh_record as rec  # noqa: E402
 from scripts import run_data_refresh as rdr  # noqa: E402
 from vanta import forward_log as fl  # noqa: E402
 
@@ -59,6 +60,10 @@ BUYBACK_TERMS = ("buyback", "buy-back", "buy back")
 HOLIDAY_RECORD_OK: frozenset = frozenset()       # sources whose manifest may legitimately say `holiday` on a session (none known; evidence is logged)
 PASS_STATUS = {"ok"}
 FAIL_PREFIX = "ingest:"
+READERS = ("decide", "calibrate", "mature", "mature-calibration", "recheck")          # forward-log commands: they read under the lock
+READER_WAIT_SECONDS = 3600
+LOSABLE = ("fii_dii",)          # owner, 2026-12-23: only a lost FII/DII capture may pass (M4 accepts a missing value)
+_sleep = time.sleep
 
 
 def _now() -> datetime:
@@ -73,6 +78,7 @@ class RefreshLock:
     def __init__(self, job: str, day: str | None = None):
         self.job, self.day = job, day
         self.held = False
+        self.holder: dict | None = None          # who held it when acquire said no
         self.path = rdr.state_dir() / rdr.LOCK_NAME
 
     def acquire(self, stale_seconds: float) -> bool:
@@ -85,8 +91,12 @@ class RefreshLock:
                 try:
                     age = time.time() - self.path.stat().st_mtime
                     try:
-                        info = json.loads(self.path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
+                        seen = self.path.read_bytes()
+                    except OSError:
+                        seen = b""
+                    try:
+                        info = json.loads(seen.decode("utf-8"))
+                    except ValueError:
                         info = {}
                 except FileNotFoundError:
                     continue
@@ -94,13 +104,13 @@ class RefreshLock:
                 alive = pid_alive(info.get("pid"))
                 young_unreadable = not info and age < 5          # a lock its owner is still writing
                 if (alive and age <= stale_seconds) or young_unreadable:
-                    logger.info("data refresh: already running (lock {}: {}); exiting 0", self.path.name, info)
+                    logger.info("data refresh: already running (lock {}: {})", self.path.name, info)
+                    self.holder = info
                     return False
                 logger.warning("data refresh: breaking a stale lock {} (owner pid {} {}, untouched for {:.0f}s, limit {:.0f}s): {}",
                                self.path.name, info.get("pid"), "alive" if alive else "gone", age, stale_seconds, info)
-                try:
-                    self.path.unlink()
-                except OSError:
+                if not self._break_stale(seen):
+                    self.holder = info
                     return False
                 continue
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -109,6 +119,31 @@ class RefreshLock:
             self.held = True
             return True
         return False
+
+    def _break_stale(self, seen: bytes) -> bool:
+        """Remove the lock judged stale. Only the holder of the guard file may, and only if the lock still holds what was judged, so a
+        lock another run has just taken is never removed. False: another run is doing it."""
+        guard = self.path.with_name(self.path.name + ".breaking")
+        try:
+            os.close(os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            try:
+                if time.time() - guard.stat().st_mtime <= 60:
+                    return False
+                os.remove(guard)                      # left by a crash
+            except OSError:
+                return False
+            return True
+        try:
+            if self.path.read_bytes() == seen:
+                self.path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
+        finally:
+            os.remove(guard)
+        return True
 
     def touch(self) -> None:
         try:
@@ -127,6 +162,17 @@ class RefreshLock:
                 self.path.unlink()
         except (OSError, ValueError):
             pass
+
+
+def wait_for(lock: RefreshLock, stale_seconds: float) -> bool:
+    """Take the lock, waiting while a forward-log command (a reader) holds it."""
+    waited = 0
+    while not lock.acquire(stale_seconds):
+        if (lock.holder or {}).get("job") not in READERS or waited >= READER_WAIT_SECONDS:
+            return False
+        _sleep(60)
+        waited += 60
+    return True
 
 
 # ------------------------------------------------------------------------------------------ scrubbing
@@ -496,13 +542,16 @@ def _run_daily(args, day: date, tail) -> int:
         rdr.update_state(last_complete_day=str(day), in_progress=None)
         return 0
 
+    rec.invalidate(f"the daily run for {day} started")
     key = {"daily": str(day)}
-    cp = rdr.state_dir() / "data_refresh_daily_checkpoint.json"          # its own file: a weekly run's checkpoint is never touched
+    cp = rdr.state_dir() / rec.DAILY_CHECKPOINT          # its own file: a weekly run's checkpoint is never touched
     completed = rdr._read_checkpoint(key, cp)
     if completed:
         logger.info("daily checkpoint found for {}: completed {}", day, completed)
     rows: list = []
     t0 = time.monotonic()
+
+    lost: list = []
 
     def step_done(name):
         completed.append(name)
@@ -527,13 +576,18 @@ def _run_daily(args, day: date, tail) -> int:
             try:
                 rc = subprocess.run(cmd, cwd=str(rdr.REPO_ROOT), timeout=timeout).returncode
             except subprocess.TimeoutExpired:
-                logger.error("step {} FAILED: timed out after {}s", step.name, timeout)
-                return _fail(day, step.name, 124, tail, final)
+                logger.error("step {}: timed out after {}s", step.name, timeout)
+                rc = 124
+            problem = ingest_problem(step, day) if rc == 0 else f"exit code {rc}"
+            # a capture that can no longer be had (the last attempt of the day, or a later day) is recorded as lost, not waited for
+            if problem and step.name in LOSABLE and (final or day < _now().date()):
+                logger.warning("LOST SOURCE {} for {}: {}; the run goes on without it and records the loss", step.name, day, problem)
+                lost.append(step.name)
+                rows.append((name, "LOST", time.monotonic() - began))
+                continue
             if rc != 0:
                 logger.error("step {} FAILED with exit code {}: {}", step.name, rc, " ".join(cmd[1:]))
                 return _fail(day, step.name, rc, tail, final)
-        if not step.range_chunks:
-            problem = ingest_problem(step, day)
         if problem:
             logger.error("step {} FAILED: {}", step.name, problem)
             return _fail(day, step.name, 1, tail, final)
@@ -542,6 +596,13 @@ def _run_daily(args, day: date, tail) -> int:
             rdr._check_fii_dii(day)
         rows.append((name, "ok", time.monotonic() - began))
         step_done(name)
+
+    holes = [d for d in rec.missing_sessions(day) if d < day]          # never append over a skipped session (F5)
+    if holes:
+        msg = (f"no bhavcopy on disk for session(s) {', '.join(map(str, holes[:10]))}: nothing is rebuilt. Run "
+               f"python -m scripts.run_data_refresh_daily --date <each missing day>, oldest first, then this day again")
+        logger.error(msg)
+        return _fail(day, "missing_bhavcopy", 1, [msg], final)
 
     if "corporate_actions" not in completed:
         rdr.update_state(in_progress={"day": str(day), "step": "corporate_actions"})
@@ -575,8 +636,27 @@ def _run_daily(args, day: date, tail) -> int:
         return _fail(day, failed, rc, tail, final)
     rdr.update_state(last_complete_day=str(day), in_progress=None)
     resolve_notice(day, _now())
-    logger.info("data refresh daily complete for {}: ten ingesters, corporate actions, downstream chain and the history guard passed", day)
+    rec.write(day, "daily", lost)          # last, and atomically: the forward log's evidence
+    logger.info("data refresh daily complete for {}: ten ingesters, corporate actions, downstream chain and the history guard passed{}", day,
+                f"; LOST: {', '.join(lost)}" if lost else "")
     return 0
+
+
+def _held(holder: dict | None, day: date, final: bool) -> int:
+    """The lock could not be had. Another refresh: exit 0 as before (it is working; a day it skips is caught by the missing-bhavcopy check).
+    A forward-log command that never let go: the day would be skipped silently, so say so."""
+    if (holder or {}).get("job") not in READERS:
+        return 0
+    try:
+        if not is_session(day):
+            return 0
+    except fl.Refused:
+        pass
+    if rec.intact(day):
+        return 0
+    logger.error("data refresh daily for {} did NOT run: the data lock is held by {}", day, holder)
+    write_notice(day, "lock", 1, [f"the daily refresh did not run: the data lock is held by {holder}"], final, _now())
+    return 1
 
 
 def main(argv=None) -> int:
@@ -596,11 +676,13 @@ def main(argv=None) -> int:
     tail = _Tail(live, frozen)
     lock = RefreshLock("daily", str(day))
     try:
-        if not lock.acquire(args.step_timeout_hours * 3600):
-            return 0
-        if rdr.read_state().get("last_complete_day") == str(day):
+        if not wait_for(lock, args.step_timeout_hours * 3600):
+            return _held(lock.holder, day, args.final_attempt)
+        if rdr.read_state().get("last_complete_day") == str(day) and rec.intact(day):          # done, and its evidence still holds
             logger.info("data refresh daily: {} is already complete; exiting 0", day)
             return 0
+        if rec.read().get("day") == str(day) and not rec.intact(day):          # it was complete, then files changed: every rebuild runs again
+            rec.drop_daily_checkpoint()
         try:
             return _run_daily(args, day, tail)
         except KeyboardInterrupt:

@@ -450,7 +450,7 @@ class ForwardLog:
             raise WeekClosed(f"week {_day(week)} is already on file ({self.week_block(week)['kind']}); it can never be written again")
 
     def append_decision(self, week, frame: pd.DataFrame, next_session, *, model_hash: str, calibration_hash: str,
-                        calibration_outcomes_head: str = "") -> dict:
+                        calibration_outcomes_head: str = "", lost_sources=()) -> dict:
         week = pd.Timestamp(week).normalize()
         self._check_open(week)
         bad = [c for c in frame.columns if c in OUTCOME_WORDS or "outcome" in c.lower()]
@@ -471,6 +471,8 @@ class ForwardLog:
         pub_runs = {f"{a}|{h}": int(n) for (a, h), n in pub.groupby(["arm", "horizon"])["run"].nunique().items()}
         meta = dict(complete=bool(complete), n_rows=int(len(frame)), n_runs_horizons=len(have), pub_rows=pub_rows, pub_run_weeks=pub_runs,
                     calibration_outcomes_head=calibration_outcomes_head)
+        if lost_sources:          # owner, 2026-12-23: a lost source is written into the record
+            meta["lost_sources"] = list(lost_sources)
         return self._append("decision", week, None, _parquet_bytes(frame), meta, model_hash, calibration_hash)
 
     def record_missed(self, week, next_session, reason: str) -> dict:
@@ -863,6 +865,13 @@ def _refuse_inputs(X: pd.DataFrame, cols) -> None:
         raise Refused(f"inputs empty over the candidates: {empty}")
 
 
+def _require_refresh(provider, day=None, at_least: bool = False) -> list:
+    """DECIDE-GATE: the data side proves that a finished refresh with a passed history guard stands behind what is about to be read (raises
+    Refused otherwise; returns the sources recorded as lost). The real provider always has it; synthetic ones have no refresh to prove."""
+    gate = getattr(provider, "require_refresh", None)
+    return gate(day, at_least) if gate else []
+
+
 def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Calibration) -> dict:
     """The weekly decision for decision date T (the last session of the week), on the published-by rule. `provider` supplies the data
     side (sessions(upto), last_price_date, inputs_fresh, universe_available, features(T, h), regime(T, h)); see scripts/run_forward_log.py for
@@ -890,6 +899,7 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
     last = pd.Timestamp(provider.last_price_date()).normalize()
     if last > T:
         raise Refused(f"prices after T are on disk (last price date {last.date()} > {T.date()})")
+    lost = _require_refresh(provider, T)          # after the deadline check, so a refusal before it can simply be retried
     if last < T or not provider.inputs_fresh(T):
         raise Refused(f"stale input: last price date {last.date()}, decision date {T.date()}")
     year = T.year
@@ -936,7 +946,7 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
                 out.append(f)
     frame = pd.concat(out, ignore_index=True)
     return log.append_decision(T, frame, nxt, model_hash=models.model_hash(year), calibration_hash=calibration.hash(),
-                               calibration_outcomes_head=calibration.outcomes_head())
+                               calibration_outcomes_head=calibration.outcomes_head(), lost_sources=lost)
 
 
 # ------------------------------------------------------------------------------------------------------------------ calibrate, mature
@@ -946,6 +956,7 @@ def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_ye
     the log. Computes no FDR, return or publication figure."""
     if guard is not None:
         guard.check()
+    _require_refresh(provider, max(weeks) if len(weeks) else None, True)
     if cal.manifest_path.exists() or cal.scores_path.exists():
         raise Refused("the calibration file already exists; it is never rebuilt")
     if not models.exists(model_year):
@@ -973,6 +984,7 @@ def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = 
     """Append the calibration weeks' outcomes as they mature (never revised): one batch per (week, horizon) the data can give now."""
     if guard is not None:
         guard.check()
+    _require_refresh(provider)
     s = pd.read_parquet(cal.scores_path, columns=["decision_date", "horizon"]).drop_duplicates()
     have = cal._existing_keys()
     done = {(pd.Timestamp(d), str(x), int(h)) for d, x, h in zip(have["decision_date"], have["symbol"], have["horizon"])}
@@ -1014,6 +1026,7 @@ def mature(log: ForwardLog, provider) -> dict:
     """Write each decided week's outcome rows as they resolve, from the data the provider reads now. Never rewrites one, never asks about a
     MISSED week. `waiting` names every row that could not be written and since how many sessions."""
     log.require_clean()
+    _require_refresh(provider)
     out = {"written": 0, "not_yet": 0, "already": 0}
     waiting: list = []
     for b in log._of("decision"):
@@ -1060,6 +1073,7 @@ def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
     """The rows the verdict is computed on, per the owner's rule of 2026-12-23 04:25: {"line1", "line2" (UNRESOLVED_EXIT as a total loss),
     "unresolved"}. Reads the log and the data, writes nothing. Refused while the verdict is not due or still waiting for open trades."""
     log.require_clean()
+    _require_refresh(provider)          # any adjusted file at the newest date passes the date guard below: a half rebuild must not
     weeks = log.counted_weeks()[:COUNTED_WEEKS_NEEDED]
     if len(weeks) < COUNTED_WEEKS_NEEDED:
         raise Refused(f"h{horizon}: {len(weeks)} of {COUNTED_WEEKS_NEEDED} counted weeks on file; no verdict before that")

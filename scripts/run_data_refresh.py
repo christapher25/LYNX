@@ -44,6 +44,7 @@ LOG_DIR/data_refresh_<timestamp>.log so a detached run leaves a record.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 import os
 import re
@@ -141,6 +142,16 @@ def read_state() -> dict:
 
 
 def update_state(**changes) -> dict:
+    path = state_dir() / STATE_NAME
+    if path.exists():
+        try:
+            if not isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                raise ValueError("not an object")
+        except ValueError:                                     # zeros after a power cut, junk: keep it, never write over it silently
+            aside = path.with_name(f"{path.name}.bad-{datetime.now(IST):%Y%m%d%H%M%S%f}")
+            os.replace(path, aside)
+            logger.warning("the refresh state file is unreadable; kept as {} (a pending corporate-actions date in it is lost until the "
+                           "Sunday full scan)", aside.name)
     state = read_state()
     state.update(changes)
     atomic_write_text(state_dir() / STATE_NAME, json.dumps(state, indent=2, sort_keys=True, default=str))
@@ -738,16 +749,36 @@ def print_refusals() -> None:
         logger.warning("REFUSED corporate actions: unknown, the list could not be read ({})", type(exc).__name__)
 
 
+def _record_weekly() -> None:
+    """A full weekly run rebuilt the blocks and passed the guard: it is evidence for the newest session on disk, if no session is missing."""
+    from scripts import refresh_record as rec
+    day = newest_on_disk(DATA_DIRS["bhavcopy"])
+    holes = rec.missing_sessions(day) if day else []
+    if day and not holes:
+        rec.write(day, "weekly")
+    else:
+        logger.warning("no refresh record written: {}", f"no bhavcopy for {holes[:10]}" if holes else "no bhavcopy file")
+
+
 def main(argv=None) -> int:
     args = _parse(argv)
     Path(LOG_DIR).mkdir(parents=True, exist_ok=True)
     log_path = Path(LOG_DIR) / f"data_refresh_{datetime.now(IST):%Y%m%d_%H%M%S}.log"
     sink = logger.add(log_path, level="INFO", encoding="utf-8")
-    from scripts.run_data_refresh_daily import RefreshLock          # the lock lives in the daily module: this module deletes nothing
-    lock = RefreshLock("weekly")
+    from scripts import refresh_record as rec
+    from scripts import run_data_refresh_daily as daily             # the lock lives in the daily module: this module deletes nothing
+    lock = daily.RefreshLock("weekly")
+    tail: deque = deque(maxlen=60)
+    keep = logger.add(lambda m: tail.append(str(m).rstrip()), level="INFO", format="{message}")
     try:
-        if not lock.acquire(args.step_timeout_hours * 3600):
-            return 0
+        if not daily.wait_for(lock, args.step_timeout_hours * 3600):
+            holder = lock.holder
+            if (holder or {}).get("job") not in daily.READERS:
+                return 0
+            daily.write_notice(_today(), "lock", 1, [f"the weekly refresh did not run: the data lock is held by {holder}"], True, daily._now())
+            return 1
+        rec.invalidate(f"the weekly run of {_today()} started")
+        rec.drop_daily_checkpoint()
         update_state(in_progress={"job": "weekly", "day": _today().isoformat(), "step": "running"})
         rc = 1
         try:
@@ -763,11 +794,18 @@ def main(argv=None) -> int:
                 changes["last_failure"] = {"job": "weekly", "day": _today().isoformat(), "rc": rc}
             try:
                 update_state(**changes)
-            except OSError as e:
-                logger.warning("could not write the refresh state file: {}", e)
+                if rc != 0:
+                    daily.write_notice(_today(), "weekly refresh", rc, list(tail), True, daily._now())
+                else:
+                    daily.resolve_notice(_today(), daily._now())
+                    if args.downstream and args.only is None:
+                        _record_weekly()
+            except (OSError, UnicodeError) as e:
+                logger.warning("could not write the refresh state, notice or record: {}", e)
     finally:
         print_refusals()
         lock.release()
+        logger.remove(keep)
         logger.remove(sink)
 
 

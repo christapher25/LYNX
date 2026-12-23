@@ -543,11 +543,10 @@ def test_the_job_is_not_in_the_job_list_and_the_weekly_module_names_no_daily_fun
 
 
 @pytest.mark.parametrize("content", ['{"pid": "x"}', '{"pid": [1]}'])
-def test_KNOWN_GAP_a_lock_whose_pid_is_not_a_number_crashes_acquire_with_a_type_error(world, content):
-    """INFO: the lock is only ever written by this code, so a malformed pid needs a hand edit; pid_alive() does not guard the type."""
+def test_a_lock_whose_pid_is_not_a_number_is_treated_as_dead_and_broken(world, content):
+    """Was a known gap (TypeError on every start); fixed with DECIDE-GATE: pid_alive() is False for a non-number."""
     (world.state_dir / rdr.LOCK_NAME).write_text(content, encoding="utf-8")
-    with pytest.raises(TypeError):
-        world.run()
+    assert world.run() == 0 and world.calls
 
 
 def test_a_lock_with_a_null_pid_is_treated_as_dead_and_broken_at_once(world):

@@ -27,6 +27,9 @@ class Provider(rfl.M4Provider):
         super().__init__(work_dir=Path("unused"))
         self._sessions = pd.DatetimeIndex(sessions)
 
+    def require_refresh(self, *a, **k):          # synthetic folders have no refresh record; the gate: tests/test_DECIDE_GATE.py
+        return []
+
     def features(self, T, h):
         return A.FakeProvider().features(T, h)
 

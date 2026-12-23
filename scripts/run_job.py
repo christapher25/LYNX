@@ -96,7 +96,7 @@ def write_state(name: str, state: dict) -> None:
 
 def pid_alive(pid: int | None) -> bool:
     """True if the process exists. Never signals it (os.kill(pid, 0) KILLS on Windows)."""
-    if not pid or pid <= 0:
+    if not isinstance(pid, int) or pid <= 0:          # a damaged lock file may hold text
         return False
     if os.name == "nt":
         import ctypes

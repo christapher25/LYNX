@@ -71,6 +71,15 @@ class M4Provider:
         last = [pd.Timestamp(d) for d in last if pd.notna(d)]
         return max(last).normalize() if last else None
 
+    def require_refresh(self, day=None, at_least: bool = False) -> list:
+        """DECIDE-GATE: refused (nothing written, retryable) unless the refresh's own record covers `day` and every file is as it left it."""
+        from scripts import refresh_record
+        reason, lost = refresh_record.problem(day, at_least)
+        if reason:
+            raise fl.Refused(f"{reason} (nothing was written; run python -m scripts.run_data_refresh_daily"
+                             f"{'' if day is None else f' --date {pd.Timestamp(day).date()}'} and try again)")
+        return lost
+
     def universe_available(self, year: int) -> bool:
         return (config.UNIVERSE_DIR / f"{int(year)}.parquet").exists()
 
@@ -313,6 +322,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 _REAL_GUARD = object()
+READING = {"calibrate", "mature-calibration", "decide", "mature", "recheck"}          # they read the data: under the refresh lock
 WRITING = {"go-live", "fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}
 
 
@@ -336,7 +346,15 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
     models = fl.ModelStore(Path(args.models) if args.models else root / "models", cols=cols, loader=loader)
     cal = fl.Calibration(Path(args.calibration) if args.calibration else root / "calibration", clock=clock)
     cmd = args.command
+    lock = None
     try:
+        if cmd in READING:          # no refresh may start or be running while the data is read
+            from scripts import run_data_refresh as rdr
+            from scripts.run_data_refresh_daily import RefreshLock
+            held = RefreshLock(cmd)
+            if not held.acquire(rdr.DEFAULT_STEP_TIMEOUT_HOURS * 3600):
+                raise fl.Refused(f"a data refresh or another reader holds the lock ({held.holder}); nothing was written, try again after it")
+            lock = held
         if cmd == "verify-chain":
             head = Path(args.head) if args.head else None
             problems, warnings = log.verify_chain_report(head_file=head, calibration=cal)
@@ -379,6 +397,8 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             T = fl.last_completed_week_session(provider.sessions(upto=pd.Timestamp(log.now().date()) + pd.Timedelta(days=14)), log.now().date()) if args.auto else pd.Timestamp(args.date)
             b = fl.decide(T, log=log, provider=provider, models=models, calibration=cal)
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
+            if b["meta"].get("lost_sources"):
+                print(f"LOST SOURCES in this week's data (recorded in the block): {', '.join(b['meta']['lost_sources'])}")
         elif cmd == "mature":
             print(fl.mature(log, provider))
             print(f"open trades in the judged weeks per horizon: {({h: len(fl.open_trades(log, h)) for h in fl.HORIZONS})}")
@@ -393,6 +413,9 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
         logger.error("refused: {}", exc)
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == "__main__":
