@@ -143,11 +143,11 @@ test("loadSession: stored JSON with extra or wrong-typed fields", async () => {
 });
 
 // ------------------------------------------------------------------------------------------------ views
-test("views: a 503 detail equal to an inherited name gives the generic text with the detail", () => {
+test("views: a 503 detail equal to an inherited name gives the fixed generic text", () => {
   for (const detail of ["__proto__", "constructor", "toString"]) {
     const m = pageModel("summary", { kind: "unavailable", detail });
     assert.equal(m.kind, "message");
-    if (m.kind === "message") assert.ok(typeof m.text === "string" && m.text.startsWith(MESSAGES.unavailable.text) && m.text.includes(detail));
+    if (m.kind === "message") assert.equal(m.text, MESSAGES.unavailable.text);          // an unknown text is never shown (SEC-FIX-2b)
   }
 });
 

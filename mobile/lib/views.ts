@@ -200,7 +200,7 @@ export function pageModel(page: PageName, state: ApiState): PageModel {
         throw e;
       }
     case "unavailable":
-      return message("unavailable", own(UNAVAILABLE_TEXT, state.detail) ?? `${MESSAGES.unavailable.text} (${state.detail})`);
+      return message("unavailable", own(UNAVAILABLE_TEXT, state.detail));
     case "rate_limited":
       return message("rate_limited", state.retryAfter === null ? undefined
         : `The LYNX API is refusing requests for a moment. Refresh again in ${state.retryAfter} seconds.`);

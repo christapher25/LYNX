@@ -16,12 +16,12 @@ test("signInError: every inherited Object.prototype name gives no text", () => {
   assert.equal(typeof signInError("invalid"), "string");
 });
 
-test("a 503 detail equal to an inherited name gets the generic text with the detail, never an object", () => {
+test("a 503 detail equal to an inherited name gets the fixed generic text, never an object", () => {
   for (const detail of ["__proto__", "constructor", "valueOf", "hasOwnProperty"]) {
     const m = pageModel("summary", { kind: "unavailable", detail });
     assert.equal(m.kind, "message");
     if (m.kind === "message") assert.equal(typeof m.text, "string") ;
-    if (m.kind === "message") assert.ok(m.text.startsWith(MESSAGES.unavailable.text) && m.text.includes(detail), m.text);
+    if (m.kind === "message") assert.equal(m.text, MESSAGES.unavailable.text);          // an unknown text is never shown (SEC-FIX-2b)
   }
 });
 
