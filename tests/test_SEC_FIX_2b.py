@@ -6,7 +6,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 import api.main as api_main
-import config
 from api import ratelimit
 from api.guards import API_HEADERS, HSTS
 from tests.test_ACCOUNT_1 import ROUTES, call, two  # noqa: F401 - fixtures
@@ -24,7 +23,7 @@ def carries(response, hsts: bool):
 
 
 def production_app(svc, monkeypatch, limiter=None):  # noqa: F811
-    monkeypatch.setattr(config, "LYNX_ENV", "production")
+    monkeypatch.setenv("LYNX_ENV", "production")          # config resolves it lazily; setattr would leave a real attribute behind
     app = api_main.create_app(snapshot_path=None, token_hashes_path=None, allowed_origins=[], auth_service=svc,
                               limiter=limiter or ratelimit.Limiter(FakeStore()))
     return TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
