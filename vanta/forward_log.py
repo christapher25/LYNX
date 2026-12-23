@@ -51,6 +51,50 @@ OUTCOME_WORDS = frozenset({"y_net", "y_gross", "outcome", "label_end_date", "ent
 DECISION_COLUMNS = ("decision_date", "symbol", "horizon", "run", "arm", "score", "percentile", "p_value", "published", "abstained",
                     "age_only_fallback", "state_missing", "n_calibration", "effective_n")
 OUTCOME_COLUMNS = ("decision_date", "symbol", "horizon", "y_net", "fill_status", "matured_at")
+
+
+# Owner, 2026-12-23 04:25, fixed before any forward result exists. Open trades follow M4's label code exactly, however late, and never block
+# other rows or weeks. ONLY the final verdict waits, up to this many sessions after it is due; then what is still open is valued at its last
+# traded adjusted close with costs, marked UNRESOLVED_EXIT (never written to the outcome files). A second verdict line counts those trades as
+# a total loss, and GO needs GO on both lines. The count is always shown.
+VERDICT_WAIT_SESSIONS = 20
+UNRESOLVED_EXIT = "UNRESOLVED_EXIT"
+EXTRA_OUTCOME_COLUMNS = ("exit_kind", "cost_entry", "impact_rt")
+
+
+def total_loss(outcomes: pd.DataFrame) -> pd.DataFrame:
+    """The outcomes with every UNRESOLVED_EXIT counted as a total loss, for the verdict's second line: the whole position is lost (-100%),
+    the entry cost and the entry-side impact were still paid, nothing is paid on an exit that never happened."""
+    out = outcomes.copy()
+    if "exit_kind" in out.columns:
+        lost = out["exit_kind"] == UNRESOLVED_EXIT
+        out.loc[lost, "y_net"] = -1.0 - out.loc[lost, "cost_entry"].fillna(0.0) - out.loc[lost, "impact_rt"].fillna(0.0) / 2.0
+    return out
+
+
+def _exit_kinds(frame: pd.DataFrame) -> dict:
+    return {str(k): int(v) for k, v in frame["exit_kind"].value_counts().items()} if "exit_kind" in frame.columns else {}
+
+
+def _due(frame: pd.DataFrame):
+    """The day from which these outcomes may be written: the latest of the rows' matured_at (NaT on a row that never filled) and the week's
+    due_date, when the provider gives one. NaT: unknown, so not yet."""
+    return pd.concat([pd.to_datetime(frame[c]) for c in ("matured_at", "due_date") if c in frame.columns]).max()
+
+
+def _unresolved(frame: pd.DataFrame) -> pd.DataFrame:
+    """Rows of trades that were entered and have no exit yet (the provider names why). Never written down as an outcome."""
+    return frame[frame["unresolved"].notna()] if "unresolved" in frame.columns else frame.iloc[:0]
+
+
+def _waiting(week, horizon: int, rows: pd.DataFrame) -> list[dict]:
+    return [dict(week=_day(week), horizon=int(horizon), symbol=str(r.symbol), reason=str(r.unresolved),
+                 sessions_waited=int(getattr(r, "waited_sessions", 0))) for r in rows.itertuples()]
+
+
+def _fills(frame: pd.DataFrame) -> dict:
+    """How many rows of each fill_status: no-fill and no-data stay visible."""
+    return {str(k): int(v) for k, v in frame["fill_status"].value_counts().items()}
 WINDOW_DAYS = 7 * (m2.WINDOW_WEEKS + 1)
 
 
@@ -307,8 +351,18 @@ class ForwardLog:
         return sorted(pd.Timestamp(b["week"]) for b in self._of("decision") if b["meta"].get("complete"))
 
     def matured_counted_weeks(self, horizon: int) -> list[pd.Timestamp]:
-        have = {b["week"] for b in self._of("outcome", horizon=horizon)}
+        """Counted weeks with nothing pending at the horizon."""
+        have = {b["week"] for b in self._of("outcome", horizon=horizon) if b["meta"].get("complete")}
         return [w for w in self.counted_weeks() if _day(w) in have]
+
+    def pending_symbols(self, week, horizon: int) -> list[str]:
+        """The decided stocks of the week that have no outcome on file yet."""
+        frame = self.read_decision(week)
+        have = self._symbols_on_file(week, horizon)
+        return sorted(set(frame.loc[frame["horizon"] == int(horizon), "symbol"].astype(str)) - have)
+
+    def _symbols_on_file(self, week, horizon: int) -> set[str]:
+        return set(self.read_outcome(week, horizon)["symbol"].astype(str)) if self._of("outcome", week, horizon) else set()
 
     def read_decision(self, week) -> pd.DataFrame:
         b = self.week_block(week)
@@ -317,10 +371,11 @@ class ForwardLog:
         return self._read_block_file(b)
 
     def read_outcome(self, week, horizon: int) -> pd.DataFrame:
+        """Every row on file for the week and horizon: one block per batch that resolved."""
         got = self._of("outcome", week, horizon)
         if not got:
             raise Refused(f"no outcome on file for {_day(week)} h{horizon}")
-        return self._read_block_file(got[0])
+        return pd.concat([self._read_block_file(b) for b in got], ignore_index=True)
 
     def _read_block_file(self, b: dict) -> pd.DataFrame:
         (name, digest), = b["files"].items()
@@ -434,20 +489,29 @@ class ForwardLog:
             raise Refused("outcome rows must all belong to the stated week and horizon")
 
     def append_outcome(self, week, horizon: int, frame: pd.DataFrame) -> dict:
-        """Only once matured (the next session after the holding period ends), from the data on disk then; never rewritten."""
+        """Rows are written once, each only after it matured (the next session after its holding period ends), from the data on disk then;
+        never rewritten. A week is complete when every decided stock has its row."""
         week = pd.Timestamp(week).normalize()
         b = self.week_block(week)
         if b is None or b["kind"] != "decision":
             raise Refused(f"no decision on file for {_day(week)} (missing or MISSED): no outcome can be written")
-        if self._of("outcome", week, horizon):
-            raise Refused(f"the outcome of {_day(week)} h{horizon} is already on file; outcomes are never rewritten "
-                          "(a later difference goes to append_correction)")
         self._check_outcome_frame(week, horizon, frame)
-        due = pd.to_datetime(frame["matured_at"]).max()
+        symbols = frame["symbol"].astype(str)
+        have = self._symbols_on_file(week, horizon)
+        if not len(frame) or symbols.duplicated().any() or have & set(symbols):
+            raise Refused(f"the outcome of {_day(week)} h{horizon} is already on file for {sorted(have & set(symbols))[:10]} (or the rows are "
+                          "empty or repeated); outcomes are never rewritten (a later difference goes to append_correction)")
+        if len(_unresolved(frame)):
+            raise NotMatured(f"the outcome of {_day(week)} h{horizon} has not matured: no exit yet for "
+                             f"{sorted(_unresolved(frame)['symbol'])[:10]}")
+        due = _due(frame)
         if pd.isna(due) or self.now().date() < due.date():
             raise NotMatured(f"the outcome of {_day(week)} h{horizon} has not matured (matured at {due}); written only on or after that session")
+        decided = self.read_decision(week)
+        pending = sorted(set(decided.loc[decided["horizon"] == int(horizon), "symbol"].astype(str)) - have - set(symbols))
         return self._append("outcome", week, int(horizon), _parquet_bytes(frame),
-                            dict(n_rows=int(len(frame)), matured_at=_day(due)), b["model_hash"], b["calibration_hash"])
+                            dict(n_rows=int(len(frame)), matured_at=_day(due), fill_status=_fills(frame), exit_kinds=_exit_kinds(frame),
+                                 complete=not pending, pending=pending), b["model_hash"], b["calibration_hash"])
 
     def append_correction(self, week, horizon: int, frame: pd.DataFrame, note: str) -> dict:
         """A later data difference found on a re-read: listed apart, reported, never judged."""
@@ -680,7 +744,7 @@ class Calibration:
         missing = [c for c in OUTCOME_COLUMNS if c not in outcomes.columns]
         if missing:
             raise Refused(f"calibration outcomes lack columns {missing}")
-        due = pd.to_datetime(outcomes["matured_at"]).max()
+        due = _due(outcomes)
         if pd.isna(due) or self.clock().astimezone(IST).date() < due.date():
             raise Refused(f"calibration outcomes have not matured (matured at {due})")
         key = ["decision_date", "symbol", "horizon"]
@@ -693,10 +757,11 @@ class Calibration:
             raise Refused("some calibration outcomes are already on file; they are never revised")
         n = len(self._batches())
         name = f"outcomes_{n:04d}.parquet"
-        data = _parquet_bytes(outcomes[list(OUTCOME_COLUMNS)])
+        data = _parquet_bytes(outcomes[[*OUTCOME_COLUMNS, *(c for c in EXTRA_OUTCOME_COLUMNS if c in outcomes.columns)]])
         with open(self.root / name, "xb") as fh:
             fh.write(data)
-        line = dict(file=name, sha256=sha256_bytes(data), rows=int(len(outcomes)), prev_hash=self.outcomes_head())
+        line = dict(file=name, sha256=sha256_bytes(data), rows=int(len(outcomes)), fill_status=_fills(outcomes), exit_kinds=_exit_kinds(outcomes),
+                    prev_hash=self.outcomes_head())
         line["line_hash"] = _line_hash(line)
         with open(self.index_path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(line, sort_keys=True) + "\n")
@@ -746,6 +811,7 @@ def _log_rows(log: ForwardLog, T: pd.Timestamp, h: int, r: int) -> pd.DataFrame:
         if out:
             o = log.read_outcome(w, h)[["symbol", "y_net", "fill_status", "matured_at"]]
             rows = rows.merge(o, on="symbol", how="left")
+            rows["fill_status"] = rows["fill_status"].fillna("PENDING")
         else:
             rows = rows.assign(y_net=np.nan, fill_status="PENDING", matured_at=pd.NaT)
         parts.append(rows)
@@ -884,14 +950,27 @@ def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = 
         guard.check()
     s = pd.read_parquet(cal.scores_path, columns=["decision_date", "horizon"]).drop_duplicates()
     have = cal._existing_keys()
-    done = {(pd.Timestamp(d), int(h)) for d, h in zip(have["decision_date"], have["horizon"])} if len(have) else set()
+    done = {(pd.Timestamp(d), str(x), int(h)) for d, x, h in zip(have["decision_date"], have["symbol"], have["horizon"])}
+    scored: dict = {}
+    every = pd.read_parquet(cal.scores_path, columns=["decision_date", "symbol", "horizon"]).drop_duplicates()
+    for d, x, h in zip(every["decision_date"], every["symbol"], every["horizon"]):
+        scored.setdefault((pd.Timestamp(d), int(h)), set()).add(str(x))
     written = not_yet = already = 0
+    waiting: list = []
     for d, h in sorted((pd.Timestamp(d), int(h)) for d, h in zip(s["decision_date"], s["horizon"])):
-        if (d, h) in done:
+        left = {x for x in scored[(d, h)] if (d, x, h) not in done}
+        if not left:
             already += 1
             continue
         frame = provider.outcomes(d, h)
         if frame is None:
+            not_yet += 1
+            continue
+        open_ = _unresolved(frame)
+        waiting += _waiting(d, h, open_)
+        # row by row: what is resolved and not yet on file; a scored row the data no longer gives stays pending
+        frame = frame[frame["symbol"].astype(str).isin(left - set(open_["symbol"].astype(str)))]
+        if not len(frame):
             not_yet += 1
             continue
         try:
@@ -901,30 +980,91 @@ def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = 
             if "matured" not in str(exc):
                 raise
             not_yet += 1
-    return {"written": written, "not_yet": not_yet, "already": already}
+    return {"written": written, "not_yet": not_yet, "already": already, **({"waiting": waiting} if waiting else {})}
 
 
 def mature(log: ForwardLog, provider) -> dict:
-    """Write each decided week's outcome once it has matured, from the data the provider reads now. Never rewrites one, never asks about a
-    MISSED week."""
+    """Write each decided week's outcome rows as they resolve, from the data the provider reads now. Never rewrites one, never asks about a
+    MISSED week. `waiting` names every row that could not be written and since how many sessions."""
     log.require_clean()
     out = {"written": 0, "not_yet": 0, "already": 0}
+    waiting: list = []
     for b in log._of("decision"):
         w = pd.Timestamp(b["week"])
         for h in HORIZONS:
-            if log._of("outcome", w, h):
+            left = set(log.pending_symbols(w, h))
+            if not left:
                 out["already"] += 1
                 continue
             frame = provider.outcomes(w, h)
             if frame is None:
                 out["not_yet"] += 1
                 continue
+            open_ = _unresolved(frame)
+            open_ = open_[open_["symbol"].astype(str).isin(left)]
+            waiting += _waiting(w, h, open_)
+            gone = left - set(frame["symbol"].astype(str))
+            waiting += [dict(week=_day(w), horizon=int(h), symbol=s, reason="the data no longer gives the stock", sessions_waited=0)
+                        for s in sorted(gone)]
+            ready = frame[frame["symbol"].astype(str).isin(left - set(open_["symbol"].astype(str)))]
+            if not len(ready):
+                out["not_yet"] += 1
+                continue
             try:
-                log.append_outcome(w, h, frame)
+                log.append_outcome(w, h, ready)
                 out["written"] += 1
             except NotMatured:
                 out["not_yet"] += 1
-    return out
+    return {**out, **({"waiting": waiting} if waiting else {})}
+
+
+def _open_weeks(log: ForwardLog, horizon: int) -> set:
+    """Weeks with an outcome block and stocks still pending, from the blocks' counts alone."""
+    done = {b["week"] for b in log._of("outcome", horizon=horizon) if b["meta"].get("complete")}
+    return {b["week"] for b in log._of("outcome", horizon=horizon)} - done
+
+
+def open_trades(log: ForwardLog, horizon: int) -> list[tuple[pd.Timestamp, str]]:
+    """(week, stock) of the judged weeks (the first COUNTED_WEEKS_NEEDED counted) that have no outcome row on file."""
+    return [(w, s) for w in log.counted_weeks()[:COUNTED_WEEKS_NEEDED] for s in log.pending_symbols(w, horizon)]
+
+
+def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
+    """The rows the verdict is computed on, per the owner's rule of 2026-12-23 04:25: {"line1", "line2" (UNRESOLVED_EXIT as a total loss),
+    "unresolved"}. Reads the log and the data, writes nothing. Refused while the verdict is not due or still waiting for open trades."""
+    log.require_clean()
+    weeks = log.counted_weeks()[:COUNTED_WEEKS_NEEDED]
+    if len(weeks) < COUNTED_WEEKS_NEEDED:
+        raise Refused(f"h{horizon}: {len(weeks)} of {COUNTED_WEEKS_NEEDED} counted weeks on file; no verdict before that")
+    sessions = pd.DatetimeIndex(provider.sessions())
+    due = sessions.get_indexer([weeks[-1]])[0] + int(horizon) + 1          # the session on which the last judged week is due
+    if due >= len(sessions):
+        raise Refused(f"h{horizon}: the last judged week ({_day(weeks[-1])}) is not due yet")
+    waited = len(sessions) - 1 - due
+    pending = open_trades(log, horizon)
+    if pending and waited < VERDICT_WAIT_SESSIONS:
+        raise Refused(f"h{horizon}: {len(pending)} open trade(s); the verdict waits up to {VERDICT_WAIT_SESSIONS} sessions after it is due "
+                      f"({waited} passed): {', '.join(f'{_day(w)} {s}' for w, s in pending[:20])}")
+    parts = []
+    for w in weeks:
+        have = [log.read_outcome(w, horizon)] if log._of("outcome", w, horizon) else []
+        left = set(log.pending_symbols(w, horizon))
+        if left:
+            frame = provider.outcomes(w, horizon, close_open=True)
+            rows = None if frame is None else frame[frame["symbol"].astype(str).isin(left)]
+            stuck = left if rows is None else (left - set(rows["symbol"].astype(str))) | set(_unresolved(rows)["symbol"].astype(str))
+            if stuck:          # never dropped, never guessed
+                raise Refused(f"h{horizon}: week {_day(w)}: no value can be read for {sorted(stuck)[:20]}; repair the data first")
+            have.append(rows)
+        parts += have
+    line1 = pd.concat(parts, ignore_index=True)
+    lost = int((line1["exit_kind"] == UNRESOLVED_EXIT).sum()) if "exit_kind" in line1.columns else 0
+    return {"line1": line1, "line2": total_loss(line1), "unresolved": lost}
+
+
+def both_go(line1_go: bool, line2_go: bool) -> bool:
+    """GO needs GO on both verdict lines (owner, 2026-12-23 04:25)."""
+    return bool(line1_go) and bool(line2_go)
 
 
 def recheck(log: ForwardLog, provider) -> dict:
@@ -932,14 +1072,15 @@ def recheck(log: ForwardLog, provider) -> dict:
     itself is never changed and corrections are never judged."""
     log.require_clean()
     out = {"corrections": 0, "same": 0}
-    for b in log._of("outcome"):
-        w, h = pd.Timestamp(b["week"]), int(b["horizon"])
+    for w, h in sorted({(pd.Timestamp(b["week"]), int(b["horizon"])) for b in log._of("outcome")}):
         new = provider.outcomes(w, h)
         if new is None:
             continue
+        new = new[new["symbol"].astype(str).isin(log._symbols_on_file(w, h))]
         cols = [c for c in OUTCOME_COLUMNS if c not in ("matured_at",)]
-        prior = [log.read_outcome(w, h)] + [log._read_block_file(c) for c in log._of("correction", w, h)]
-        if _same_outcome(new, prior[-1], cols):             # against the last value listed (the stored outcome if none), so a flip back is listed
+        listed = [log.read_outcome(w, h)] + [log._read_block_file(c) for c in log._of("correction", w, h)]
+        current = pd.concat(listed, ignore_index=True).drop_duplicates("symbol", keep="last")
+        if _same_outcome(new, current[current["symbol"].isin(new["symbol"])], cols):             # against the last value listed (the stored outcome if none), so a flip back is listed
             out["same"] += 1
             continue
         log.append_correction(w, h, new, note="re-read after the outcome was written; differs from the last version on file")
@@ -971,9 +1112,11 @@ def interim(log: ForwardLog) -> str:
          f"Go-live: {log.go_live().date() if log.go_live() is not None else 'not recorded'}", f"Weeks on file: {len(dec)}", f"Counted weeks (all five runs at both horizons, in time): {sum(1 for b in dec if b['meta'].get('complete'))}",
          f"Missed weeks: {len(missed)}"]
     L += [f"  {b['week']}: {b['meta'].get('reason', '')}" for b in missed]
-    L += [f"Matured outcomes: {len(outs)}"]
+    done = [b for b in outs if b["meta"].get("complete")]
+    L += [f"Matured outcomes: {len(done)}"]
     for h in HORIZONS:
-        L.append(f"  h{h}: {sum(1 for b in outs if b['horizon'] == h)}")
+        L.append(f"  h{h}: {sum(1 for b in done if b['horizon'] == h)}")
+    L += [f"Weeks with open trades: {', '.join(f'h{h} {len(_open_weeks(log, h))}' for h in HORIZONS)}"]
     L += [f"Corrections listed apart: {len(corr)}", f"Rows written: {rows}", "", "Publications per arm and horizon (published rows summed over "
           "the five runs; run-weeks with at least one publication):"]
     for arm in ARMS:
@@ -988,7 +1131,12 @@ def interim(log: ForwardLog) -> str:
 def judge(log: ForwardLog, horizon: int) -> None:
     """Exists only as a refusal. Before 52 counted weeks have matured at the horizon: refused with the count. After that the verdict
     report is a later task (FORWARD_PREREG section 6; the GO/NO-GO is the owner's)."""
-    n = len(log.matured_counted_weeks(horizon))
+    matured = set(log.matured_counted_weeks(horizon))
+    weeks = log.counted_weeks()[:COUNTED_WEEKS_NEEDED]          # the judged weeks: the first 52 counted
+    n = len([w for w in weeks if w in matured])
     if n < COUNTED_WEEKS_NEEDED:
-        raise Refused(f"h{horizon}: {n} of {COUNTED_WEEKS_NEEDED} counted weeks have matured; no judgement before that")
+        pending = [f"{_day(w)} {s}" for w, s in open_trades(log, horizon) if log._of("outcome", w, horizon)]
+        waits = (f"; open trades: {', '.join(pending[:20])} (the verdict waits up to {VERDICT_WAIT_SESSIONS} sessions after it is due, then "
+                 "verdict_rows values them)") if pending else ""
+        raise Refused(f"h{horizon}: {n} of {COUNTED_WEEKS_NEEDED} counted weeks have matured; no judgement before that{waits}")
     raise Refused(f"h{horizon}: {n} counted weeks have matured, but the verdict report is a later task; judge only refuses here")

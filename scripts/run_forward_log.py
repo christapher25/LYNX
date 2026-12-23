@@ -75,9 +75,10 @@ class M4Provider:
         return (config.UNIVERSE_DIR / f"{int(year)}.parquet").exists()
 
     def inputs_fresh(self, T) -> bool:
-        """The adjusted panel reaches T; each block's own staleness is enforced by the M4 selection (a row older than MAX_AGE_SESSIONS is
+        """The adjusted prices reach T (the newest DATE of any file); each block's own staleness is enforced by the M4 selection (a row older than MAX_AGE_SESSIONS is
         absent), and a block with no row at all makes features() refuse as empty."""
-        return config.ADJUSTED_PRICES_DIR.is_dir() and any(config.ADJUSTED_PRICES_DIR.glob("*.parquet"))
+        last = self.adjusted_last_date()
+        return last is not None and last >= pd.Timestamp(T)
 
     @contextlib.contextmanager
     def _routed(self):
@@ -110,25 +111,85 @@ class M4Provider:
             row = run_m1b.attach_regime(pd.DataFrame({"decision_date": [T], "symbol": ["_"]}), post)
         return list(row["regime_posterior"].iloc[0]), row["hmm_version"].iloc[0]
 
-    def outcomes(self, week, horizon: int):
-        """The week's matured hold-to-horizon labels with the impact floor, from the price data on disk now; None while the label end is
-        not yet a session in the data. Uses M4's label builder (run_m4._labels, run_m3._apply_impact) with the cap removed."""
+    def outcomes(self, week, horizon: int, *, close_open: bool = False):
+        """The week's hold-to-horizon labels with the impact floor, from the price data on disk now; None while the week is not due.
+        Due on the session after T + horizon; the adjusted prices must reach that day, or a failed rebuild would be written down for good.
+        Row by row: `unresolved` names a row that cannot be written yet (and why), `waited_sessions` counts the sessions since the week was
+        due. A row that never fills is final (y_net NaN, matured_at NaT, as in M4). An entered trade follows M4's label code exactly, however
+        late (owner, 2026-12-23 04:25); until that code sells it, it is pending. `close_open` is for the VERDICT ONLY (fl.verdict_rows):
+        what is still open is valued at the last traded adjusted close, marked UNRESOLVED_EXIT; such rows are never written to any log.
+        Uses M4's label builder (run_m1b.build_labels, run_m3._apply_impact); no M1-M4 label code is changed."""
         from scripts import run_m1b, run_m2, run_m3, run_m4
+        from vanta import labels as L
         from vanta import m1
         T = pd.Timestamp(week)
         sessions = self.sessions()
+        at = sessions.get_indexer([T])[0]
+        if at < 0 or at + horizon + 1 >= len(sessions):
+            return None
+        last = self.adjusted_last_date()
+        if last is None or last < sessions[at + horizon + 1]:
+            return None
         with self._routed():
             cands = run_m1b.build_candidates(pd.DatetimeIndex([T]), run_m4.CLIFF)
             cands["decision_date"] = pd.to_datetime(cands["decision_date"]).astype("datetime64[ns]")
             with run_m2._hold_labels():
                 labels = run_m1b.build_labels(cands, horizon, run_m4.NO_LEVEL, run_m4.NO_LEVEL, self.work / f"labels_h{horizon}", sessions,
-                                              __import__("vanta.labels", fromlist=["x"]).load_terminal_values())
+                                              L.load_terminal_values())
+        rows, kinds, reasons = [], [], []
+        for row in labels.to_dict("records"):
+            new, kind, why = self._exit(row, T, horizon, sessions, at, close_open)
+            rows.append(new)
+            kinds.append(kind)
+            reasons.append(why)
+        labels = pd.DataFrame(rows).assign(exit_kind=pd.array(kinds, dtype="object"), unresolved=pd.array(reasons, dtype="object"))
         df = cands.merge(labels, on=["symbol", "decision_date"], how="left", validate="one_to_one")
         df = run_m3._apply_impact(df, "floor")
         df["matured_at"] = m1.matured_at(pd.to_datetime(df["label_end_date"]), sessions)
-        if df["matured_at"].isna().any() or df["matured_at"].max() > self.sessions()[-1]:
-            return None
-        return df[["decision_date", "symbol", "y_net", "fill_status", "entry_date", "label_end_date", "matured_at"]].assign(horizon=horizon)
+        df.loc[df["exit_kind"] == fl.UNRESOLVED_EXIT, "matured_at"] = sessions[-1]          # a value for the verdict, known today
+        today = df["label_end_date"].notna() & df["matured_at"].isna() & df["unresolved"].isna()
+        df.loc[today, "unresolved"] = "sold at the newest session: usable from the next one"
+        df.loc[df["unresolved"].notna(), ["y_net", "matured_at"]] = [float("nan"), pd.NaT]
+        columns = ["decision_date", "symbol", "y_net", "fill_status", "entry_date", "label_end_date", "matured_at", "exit_kind", "unresolved",
+                   "cost_entry", "impact_rt"]
+        for c in columns:
+            if c not in df.columns:
+                df[c] = float("nan")
+        return df[columns].assign(horizon=horizon, due_date=sessions[at + horizon + 1], waited_sessions=len(sessions) - 1 - (at + horizon + 1))
+
+    def _exit(self, row: dict, T, horizon: int, sessions, at: int, close_open: bool) -> tuple[dict, str | None, str | None]:
+        """(label row, exit_kind, why it cannot be written yet). M4's label row is kept as it is. A NO_DATA row of a trade that WAS entered
+        is pending; with `close_open` (verdict only) it is sold at the last traded adjusted close, with costs, by the same label code."""
+        from scripts import report_nel_coverage
+        from vanta import m2
+        status = row.get("fill_status")
+        if status == "FILLED":
+            if row.get("exit_reason") == "DELISTED":
+                return row, "DELISTED", None
+            sold = sessions.get_loc(pd.Timestamp(row["label_end_date"]))
+            return row, "NORMAL" if sold == at + horizon else "FIRST_CLOSE_AFTER_HALT", None
+        if status != "NO_DATA":
+            return row, None, None                                       # never filled: final
+        symbol = row["symbol"]
+        loaded = report_nel_coverage.load_symbol(symbol)
+        if loaded is None:
+            return row, None, "no price or circuit file for the stock: its trade cannot be told"
+        bars, atr, hits, cov = loaded
+        a = float(atr.get(T, float("nan")))
+        priced = bars[bars["close"].notna()]
+
+        def trade(cut):                  # M4's own label, told that the stock ended at the last bar of `cut`
+            return m2.hold_to_horizon_label(symbol, cut, T, horizon, a, hits, cov, sessions=sessions, delisted_after=cut.index[-1])
+
+        entered = priced[priced.index <= sessions[at + 1]]
+        if T not in entered.index or trade(entered)["fill_status"] != "FILLED":
+            return row, None, None                                       # no trade was ever made: M4's final NO_DATA
+        no_bar = f"no exit: no bar at the horizon end {sessions[at + horizon].date()} or later (last bar {priced.index[-1].date()})"
+        if close_open:
+            sold_at_last = trade(priced[priced.index < sessions[at + horizon]])
+            if sold_at_last["fill_status"] == "FILLED":
+                return {**row, **sold_at_last, "exit_reason": fl.UNRESOLVED_EXIT}, fl.UNRESOLVED_EXIT, None
+        return row, None, no_bar
 
     def calibration_weeks(self, start, end) -> list:
         from scripts import run_m1
@@ -320,6 +381,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
         elif cmd == "mature":
             print(fl.mature(log, provider))
+            print(f"open trades in the judged weeks per horizon: {({h: len(fl.open_trades(log, h)) for h in fl.HORIZONS})}")
         elif cmd == "recheck":
             print(fl.recheck(log, provider))
         return EXIT_OK
