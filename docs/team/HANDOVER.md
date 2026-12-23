@@ -1,5 +1,127 @@
 # LYNX tab-team handover
 
+## STOP OF 2026-12-22 (written by LEAD on the owner's order STOP ALL AGENT WORK AND SAVE EVERYTHING, 10:50 Central / 22:20 IST; newest first)
+
+All five roles are stopped. Nothing is half merged. **The price corrections (D-3, D-11, VERTOZ) are NOT applied and NOT approved.** Decision trail: `logs/agent_team_decisions.md`. Role notes: `LYNX-team\board\handover\<role>.md`.
+
+### 1. main
+- **main = d2ebefe plus this handover commit.** origin/main was at d2ebefe at the stop: it was pushed at 10:47:54 Central, not by an agent. This handover commit is local only.
+- Data: `data_refresh_daily` run 20261222_203000 succeeded in 19 min; the history guard passed; data runs to 22 December.
+- **KNOWN FAILING TEST ON MAIN:** `tests/test_R20-2_tester.py::test_expected_entry_dated_after_the_cutoff_cannot_be_used_to_hide_a_row` (1 failed, 8 passed).
+  - It came in with the CA-COMBINED merge (guard change 86fb720 / 7aa6303). That change deliberately accepts an approved correction dated after the guard's cutoff if exactly one matching row is in the file; the older test demands a failure.
+  - LEAD missed it: the CI-equivalent and the targeted tests did not include this file, and no full suite was run on main after the merge.
+  - The daily and weekly refresh do not use this path (no `--expected-changes`). It matters for the correction step. **Settle it with VERIFIER BEFORE the corrections are applied:** is the new rule right (then change the test, with the reason), or does it hide something (then change the guard)?
+  - One full suite on main is still owed.
+
+### 2. Jobs
+- **No job was running, so none was stopped and there is nothing to resume.** PRISM pretraining folds 2015 (run 20261222_004102) and 2016 (run 20261222_190340) both succeeded. No fold after 2016 is started until the owner decides on repeating folds 2015 and 2016 on corrected prices.
+- The three Windows refresh tasks stay on: `LYNX daily refresh` 09:00 Central, its retry 11:00, the weekly `LYNX data refresh` Sunday 27 December 10:30. The laptop must be on, awake and online. `LYNX paper log` stays disabled. The daily job writes its failure notice into OWNER.md; the weekly job writes NONE, so LEAD checks `run_job status data_refresh` first on restart.
+
+### 3. Open branches of current work (nothing here is in main)
+
+| Branch | Head | State |
+|---|---|---|
+| r27/fold-driver | d59a6b6 | PRISM fold script. VERIFIER, LEAD and TESTER (CPU) approved; the commit equals the approved diff. Open: CUDA run, CI-equivalent, merge. Never run on real data. |
+| tester/R27-fold | e3420cd | TESTER's 4 tests on d59a6b6. WIP: CUDA run open. |
+| data/ca-follow-up | 83897c0 | WIP, NOT reviewed: a second split or bonus factor on one day is refused and reported. |
+| tester/L4c | 0974618 | L4 part B + L4c + tests. LEAD, VERIFIER, TESTER approved, CI-equivalent passed (before today's last merges). Waits for D-9. Contains llm/l4c-test-readiness 74498b5. |
+| llm/l5-no-gpu-window | 77f9e5a | L5 (LLM jobs respect the no-GPU window), on 0974618. LEAD and TESTER approved the diff; no VERIFIER report exists. Merges after L4c. |
+| tester/L5 | 3b14920 | TESTER's L5 tests, not yet run on 77f9e5a. |
+| n1/constituents | da2ff70 | N1, STOPPED: sources not complete, VERIFIER's findings open. The R-GAT runs with the declared edge types. |
+
+- Older branches not in main: app/api-snapshot, lead/merge-P2, llm/l2-eval, llm/l3-qlora, llm/l4-single-annotator, and the other tester/* branches. They are superseded work or tester copies; keep them. The full list of commits not in main is in section 8.
+- Stash `stash@{0}` DEVA-L5-WIP4 (DEV-A): kept; its content is committed on llm/l5-no-gpu-window.
+
+### 4. Owner decisions still open: NONE of these is answered
+D-3, D-4, D-5, D-7, D-9, D-10, D-11, D-12, D-13, D-14, VERTOZ. Text and recommendations: `LYNX-team\OWNER.md`. The breadth rule and the new guard baseline belong to the D-11 answer.
+
+### 5. Resume order
+1. LEAD: `git status`, `git log -1`, the daily refresh results since 22 December, the guard, gaps, notices in OWNER.md.
+2. **Price corrections, if the owner has approved them:** settle the failing guard test (section 1); add the three job entries (`LYNX-team\out\CA-COMBINED\job_entries_draft.json`, file names carry 2026-12-22, adjust to the approval date) for the owner's commit; `ca_correction approve` with the owner's own words; dry run; apply with a NEW empty backup folder; adjust prices, universe, feature blocks; guard once with exactly the expected changes; breadth check; VERIFIER; new baseline (old one moved aside, kept). Never between 09:00 and 11:30 Central.
+3. **2027 go-live:** forward-log job entries (FORWARD_GOLIVE.md item 7, not in the job list yet), `fit-models --year 2027` twice, calibration 2026-01-02 to 2026-12-24 (about 2.2 h, built once, never rebuilt), hashes committed, the owner's go, `go-live --date 2027-01-01`.
+4. CI-equivalent and merge of r27/fold-driver, then CA-FOLLOW-UP after review; L4c and L5 after D-9.
+5. PRISM: LEAD's label-free coverage trial and time_fit, the frozen-inputs stage, PRISM_PREREG A1.9 from the owner's answers, then real folds.
+
+### 6. First task per role
+- **LEAD:** resume order 1 and 2.
+- **VERIFIER:** the failing guard test against the intended rule; then the correction apply step.
+- **TESTER:** CUDA run of the fold script on d59a6b6 (outside 09:00-11:30 Central); then review CA-FOLLOW-UP 83897c0.
+- **DEV-A:** CA-FOLLOW-UP to READY; then the forward-log job entries as a draft for LEAD.
+- **DEV-B:** frozen fold inputs (`tasks\R27-FOLD.md` items 15, 16, a to d), code after d59a6b6.
+- Start lines: `LYNX-team\START-LINES.txt`.
+
+### Latest restart for a 4 January go-live
+- **Hard limit:** go-live must be recorded by Friday 1 January 23:59 IST (12:29 Central) and never backdated. The calibration is never rebuilt, so the corrections must be in before it.
+- **Work left:** corrections, rebuild, guard and checks about 2 to 3 hours if clean (rebuild and guard took about 25 min on 8 December); models about 10 min; calibration about 2.2 h; commits and the owner's go. Estimates, not measured for this change.
+- **Latest safe restart: Monday 28 December, 11:30 Central, with D-11, D-3 and VERTOZ answered by then.** Monday: corrections. Tuesday: models and calibration. Wednesday: reserve for one failed check. Thursday 31 December: the go.
+- **Wednesday 30 December, 11:30 Central** is the last possible day, without any reserve. Later means first entry on Monday 11 January.
+
+### 7. Untracked leftovers (no work in them; not deleted)
+- LYNX_V1-devA and LYNX_V1-test: `catboost_info/` (CatBoost training log). LYNX_V1-devA: `tests/_round2_never_written*/keystore.json` (two 231-byte test leftovers of 9 December). LYNX_V1-sec (detached at 398e3c5): `git status` lists the shared `data/` folders as untracked; nothing of its own.
+- LEAD's draft files outside git: `LYNX-team\out\CA-COMBINED\` (correction file NOT APPROVED, expected additions, job entry draft).
+
+### 8. Every commit that is not in main (60, merge commits left out; branch tips in section 3)
+- 3b14920 2026-12-22 L5 TESTER: a paused test run keeps one record, is not scored or restarted and resumes to the test ids; a dry run never pauses
+- e3420cd 2026-12-22 WIP: CUDA run open. R27-FOLD TESTER: code record read before the fits, repeat scores, unlabelled candidates stay blank
+- 77f9e5a 2026-12-22 L5: no real extraction starts 20:30-23:00 IST; a run already going stops between items with exit 75 and resumes
+- 83897c0 2026-12-22 WIP (not reviewed) CA-FOLLOW-UP: a refresh never appends a second split or bonus factor; refused notices are kept and stated until cleared
+- d59a6b6 2026-12-22 R27-FOLD: the P3 fold driver (coverage, train-val, decide, test), ATR for the gain, edge files with a checked sidecar
+- 0974618 2026-12-22 L4c TESTER: the one test run cannot be limited, repeated or resumed after another; a silent model is not invariant; linked worktrees refused
+- 74498b5 2026-12-22 L4c round 3: a resumed test run is recorded before its first item, the test scores only the run's own table, a second opening is VOID, invariance nee
+- 8771f19 2026-12-22 L4c round 2: no answer is not invariant, --only takes every item, the test runs the picked version, the real ledger only in the main checkout
+- cb722de 2026-12-22 L4c and L4 part B round 2: the test can be passed from the command line, and is opened and read once
+- 8ccf148 2026-12-22 L4 part B TESTER: dry run, gates before the model, template copies, a real run's ledger; strict xfails for the movable version log and unshown answer
+- e9135a7 2026-12-22 L4 part B review: a dry run writes nothing, the dev runner is gated, unanswered items are shown, item text in a template is refused
+- 0014bb0 2026-12-22 L4 part B: 1,024/256, the chat wrapper in the budget, answer_cut, prompt development on the 20 tune items only
+- cd17c7d 2026-12-22 R27-P3 TESTER: round 3 date keys, setting restore and CLI refusal edge cases
+- 2bf8799 2026-12-22 R27-P3 TESTER: edge cases of window eligibility, flags, warm start, R-GAT, manifest chain and CLI refusals
+- bde5ed1 2026-12-22 N1 tester round 3: F7 mark removed, cycle propagation and settled-cycle tests
+- bc7343c 2026-12-22 K3 tester: edge cases; three findings pinned strict xfail (calendar clamp, duplicate neighbour, unversioned row)
+- da2ff70 2026-12-22 R27-N1 round 3: find reference cycles on the naming graph, so a later removal and re-entry no longer hides one (TESTER F7)
+- 9cf1a18 2026-12-22 N1 tester round 2: F4-F6 marks removed, niftyindices pins updated (owner AL), cycle cases; F7 pinned strict xfail
+- a4b44cd 2026-12-21 P-EXPORT tester: decision-date, cap and surrogate edge cases; review finished (APPROVED, CLEAR)
+- 4d60f96 2026-12-21 R27-N1 round 2: tests for the withheld-dependent date boundary (same member earlier, same day)
+- 7ba6cae 2026-12-16 P-EXPORT tester: log untouched, TEST key policy, verify-first, atomic write, writer content (parked, review unfinished)
+- 072d632 2026-12-16 R27-N1: www.niftyindices.com added to the per-host certificate table (owner AL: exact string, this host only)
+- 141ac0c 2026-12-16 R27-N1 round 2: reference cycles, out-of-order supersession and dependents of a conflicted change are withheld and listed (TESTER F4-F6)
+- 4e28193 2026-12-16 N1 tester round 1: defect marks removed, superseding edge cases (3 xfail pins)
+- 06c4904 2026-12-16 R27-N1 round 1: test for two later notices naming the same earlier one
+- 5e504c9 2026-12-16 R27-N1 round 1: owner's superseding rules (superseded_by, conflicts listed and not applied, chains, date amendments); refuse null ISIN, blank list IS
+- 609ae33 2026-12-16 N1 tester: quote context test
+- daa747e 2026-12-16 N1 tester: reconstruction, round-trip property, URL/cert guard, parser edge cases
+- f1ffb90 2026-12-16 R27-N1: end-to-end build script (discover, fetch, parse, ISIN, base by reverse reconstruction, versioned tables and report); every dependency injecta
+- b745ba3 2026-12-16 R27-N1: base snapshot by reverse reconstruction (undo newest first, every undo and conflict reported, round-trip test)
+- 3e9528d 2026-12-16 R27-N1: symbol to ISIN on the effective date from the bhavcopy; every unresolved or ambiguous row listed, nothing guessed
+- 7923023 2026-12-16 R27-N1: circular parser (verbatim quotes, refuses anything unreadable or ambiguous), fixtures from two real 2020 notices, pypdf text wrapper
+- 39f3ba9 2026-12-16 R27-N1: per-host exact certificate organisation table (owner decision), no case folding
+- b9b7437 2026-12-16 K2-edge-type tester: any-shape bad names, accepted types, no overwrite
+- 709919d 2026-12-16 R27-N1: N1 host guard (own allowlist, cert org check per host, R26d helpers imported), circular-feed discovery, short-range script
+- 1eb6a34 2026-12-16 K1 tester edge cases (xfails pin open defects)
+- 14c4a89 2026-12-16 R27-N1: constituents schema, point-in-time reconstruction, member-count verifier (synthetic tests; no network)
+- 3209d7a 2026-12-16 R27-P2 round 2 tester: nvidia-smi check and timeout test
+- 344f871 2026-12-16 R27-P2 round 2 tester: torch-free gate tests, importorskip in the r1 file
+- feca7c0 2026-12-16 L3 tester: tests for the surviving mutants (short last group, epoch order, grad clip)
+- 84309af 2026-12-16 L3 tester edge cases (4 strict xfail pin open defects)
+- e7da453 2026-12-16 K2 tester: tie-break and 100-valid-returns boundary tests
+- 97793ff 2026-12-16 K2 tester edge cases (1 strict xfail pins a look-ahead on a misaligned returns index)
+- 39d7102 2026-12-16 L2 tester: tests for the three surviving mutants
+- ad8f415 2026-12-16 L2 tester edge cases (5 strict xfail pin open defects)
+- 082ba3f 2026-12-16 R27-P2 round 1 tester: resume, run-dir, later-fold training set, checkpoint load
+- 69a3edc 2026-12-16 L1 tester round 1: fixed defects now plain tests, resume on the real-backend path still unchecked
+- 1056d6a 2026-12-16 R27-P2 tester edge cases (4 strict xfail pin open defects)
+- c5da403 2026-12-16 L1 tester edge cases (8 strict xfail pin open defects)
+- 4c684ce 2026-12-15 R26d tester round 2: ALLOWED_HOSTS checks
+- 4a3dfe0 2026-12-15 R26d tester round 1: defect marks removed, redirect fuzz, port/userinfo refused
+- 9c0d92e 2026-12-15 R26d tester edge cases and security checks (3 strict xfail pin open defects)
+- 9c8b7e8 2026-12-07 APP-1: drop committed bytecode (no .gitignore in the repo)
+- 78ffed7 2026-12-07 APP-1: read-only FastAPI snapshot API (contract, validator CLI, tiers, disclaimer, 503s, stale flag), token helpers, import invariant, lock pins
+- ea34fc4 2026-12-07 R21-5 tester: part B edge cases (entry on ex-date, 252-session look-back boundary, two ex-dates, both lists, cutoff boundary, M2 variant meta, derive
+- 33f7966 2026-12-07 R21-5 tester: edge cases for the tagged M3 re-run (cap boundaries, delisted symbol, argument rules, report comparison)
+- b4c9f03 2026-11-12 R21-2 tester edge cases
+- bd5a998 2026-11-11 R20-6 tester edge cases
+- 847e3a3 2026-11-10 R20-5 tester edge cases
+- c2ee1b1 2026-11-10 R20-1 tester edge cases
+
 ## STOP OF 2026-12-16 (written by LEAD on the owner's PAUSE ALL AGENT WORK, 12:40; newest first, older sections follow unchanged)
 
 Team: LEAD, DEV-A, DEV-B and TESTER were stopped; VERIFIER's session had already ended. Nothing was pushed, and no branch or data was deleted. The decision trail is in `logs/agent_team_decisions.md`. Each role's handover is in `LYNX-team\board\handover\<role>.md`.
