@@ -324,12 +324,16 @@ def test_tiesafe_flat_window_is_missing_and_a_tie_gives_no_directional_move():
 
 def test_the_non_price_builders_read_only_DATE_from_the_adjusted_files():
     """Round 1 item 7: pledging, circuits and flows enter the scale test as fixed frames; that is right only while their builders read
-    nothing scale-bearing from the Stage 4 files."""
+    nothing scale-bearing from the Stage 4 files. Forward amendment 6: circuits also reads the three RAW prices of the no-band rule, which
+    a later split does not change; exactly these three, so an adjusted column still fails here."""
+    from features.blocks import circuits
+    assert circuits.PRICE_COLUMNS == ["HIGH", "LOW", "PREV_CLOSE"]
+    allowed = {"pledging": 'columns=["DATE"]', "circuits": 'columns=["DATE", *PRICE_COLUMNS]'}
     root = Path(__file__).resolve().parents[1] / "features" / "blocks"
     for name in ("pledging", "circuits"):
         src = (root / f"{name}.py").read_text(encoding="utf-8")
         reads = [l for l in src.splitlines() if "ADJUSTED_PRICES_DIR /" in l]
-        assert reads and all('columns=["DATE"]' in l for l in reads), (name, reads)
+        assert reads and all(allowed[name] in l for l in reads), (name, reads)
         assert "ADJ_" not in src, name
     flows = (root / "flows.py").read_text(encoding="utf-8")
     assert "ADJUSTED_PRICES_DIR" not in flows and "ADJ_" not in flows

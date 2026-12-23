@@ -63,7 +63,7 @@ BAND_COLUMNS = ["price_band_pct", "is_no_band", "band_is_inferred"]
 HIT_COLUMNS = ["hit_upper_circuit", "hit_lower_circuit"]
 FEATURE_COLUMNS = ["date", *BAND_COLUMNS, "is_missing_circuit_band", *HIT_COLUMNS, "is_missing_circuit_hits"]
 OUTPUT_COLUMNS = ["symbol", *FEATURE_COLUMNS]
-PRICE_COLUMNS = ["HIGH", "LOW", "PREV_CLOSE"]             # raw, not ADJ_
+PRICE_COLUMNS = ["HIGH", "LOW", "PREV_CLOSE"]             # raw, never the adjusted ones
 # Fixed by forward amendment 6; deliberately not settings.
 NO_BAND_RULE_FROM = pd.Timestamp("2026-08-03")
 NO_BAND_MIN_MOVE = 0.0985
