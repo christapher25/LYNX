@@ -4,6 +4,7 @@ No network and no real subprocess: subprocess.run inside the module is replaced 
 Manifests, data directories and the log directory are redirected to tmp_path.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -893,9 +894,10 @@ def test_t9_checkpoint_is_written_atomically(chain, sandbox, monkeypatch):
     n = {"i": 0}
 
     def flaky(src, dst):
-        n["i"] += 1
-        if n["i"] == 2:
-            raise OSError("crash between steps")
+        if Path(dst).name == rdr.CHECKPOINT_PATH.name:           # other files are replaced atomically too (state, record, notice)
+            n["i"] += 1
+            if n["i"] == 2:
+                raise OSError("crash between steps")
         return real(src, dst)
 
     monkeypatch.setattr(rdr.os, "replace", flaky)
@@ -903,6 +905,39 @@ def test_t9_checkpoint_is_written_atomically(chain, sandbox, monkeypatch):
     data = ckpt(sandbox)                                                  # a valid file, holding the steps before the crash
     assert data["completed"][0] == "corporate_actions"
     assert not list((sandbox / "data" / "processed").glob("*.tmp"))        # no half-written leftover
+
+
+@pytest.mark.parametrize("broken", ["invalidate", "drop_daily_checkpoint", "update_state_once", "update_state_always"])
+def test_t9_a_failure_before_the_first_step_gives_the_notice_and_runs_nothing(chain, sandbox, monkeypatch, broken):
+    from scripts import refresh_record as rec
+    from scripts import run_data_refresh_daily as daily
+    rec.write(TODAY, "daily")                                              # a valid record from before
+    record = rdr.state_dir() / rec.RECORD_NAME
+    before, n = record.read_bytes(), {"i": 0}
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    if broken.startswith("update_state"):
+        real = rdr.update_state
+
+        def flaky(**changes):
+            n["i"] += 1
+            if broken == "update_state_always" or n["i"] == 1:
+                raise OSError("state file locked")
+            return real(**changes)
+
+        monkeypatch.setattr(rdr, "update_state", flaky)
+    else:
+        monkeypatch.setattr(rec, broken, boom)
+    assert rdr.main(["--downstream", "--start", "2026-10-01"]) == 1
+    assert chain.seq == [], "no step may run"
+    assert "weekly refresh" in Path(daily.OWNER_FILE).read_text(encoding="utf-8")
+    # nothing was written, so the old record may stay only if it is untouched; once invalidated it stays invalid
+    assert record.read_bytes() == before if broken == "invalidate" else "invalid" in json.loads(record.read_text(encoding="utf-8"))
+    lock = daily.RefreshLock("weekly")
+    assert daily.wait_for(lock, 0), "the lock was released"
+    lock.release()
 
 
 def test_t9_checkpoint_holds_the_run_key(chain, sandbox):
