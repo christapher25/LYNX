@@ -1,0 +1,12 @@
+{
+ "kind": "ca-combined",
+ "history_cutoff": "2026-09-29",
+ "actions": [
+  {
+   "symbol": "CCAVENUE",
+   "ex_date": "2026-10-19",
+   "action_type": "split",
+   "adjustment_factor": 10.0
+  }
+ ]
+}

@@ -1,0 +1,3232 @@
+{
+ "approved_by": "OWNER APPROVED 2026-12-22 D-11: all 71. D-3: all 35. VERTOZ yes. Breadth rule and new guard baseline yes, under your stated conditions.",
+ "history_cutoff": "2026-09-29",
+ "approved": [
+  {
+   "symbol": "ADVANIHOTR",
+   "ex_date": "2007-10-22",
+   "raw_subject": "Fv Split Rs.10/- To Rs.2/",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "AICHAMP",
+   "ex_date": "2008-09-11",
+   "raw_subject": "Fv Split Rs.10/- To Rs.5/",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "AKSHAR",
+   "ex_date": "2023-07-31",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ALANKIT",
+   "ex_date": "2016-12-15",
+   "raw_subject": " Fv Splt Frm Rs 2 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ALLCARGO",
+   "ex_date": "2009-11-19",
+   "raw_subject": "Fv Spl-Rs10to2/Div-Rs2.50",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": 2.5,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": 2.5,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ASHCO",
+   "ex_date": "2009-12-08",
+   "raw_subject": "Agm/Fv Spl Rs.10 To Re.1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ASHOKA",
+   "ex_date": "2013-07-03",
+   "raw_subject": "Bonus 1:2 And Face Value Split Rs.10/- To Rs.5/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.6666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ASTRAZEN",
+   "ex_date": "2008-01-04",
+   "raw_subject": "Sch Of Agmt- Bonus Deb1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "AVANTIFEED",
+   "ex_date": "2018-06-26",
+   "raw_subject": " Bonus 1:2/Face Value Split (Sub-Division) From Rs 2/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.6666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BAJFINANCE",
+   "ex_date": "2016-09-08",
+   "raw_subject": " Bonus 1:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BEARDSELL",
+   "ex_date": "2017-05-04",
+   "raw_subject": " Bonus 1:5/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": 0.8333333333333334,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 5.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.16666666666666669,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 5.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BHAGERIA",
+   "ex_date": "2016-10-26",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 5",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BHARATFORG",
+   "ex_date": "2005-07-20",
+   "raw_subject": "Spl Rs10 To Rs2 /Div-125%",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": 2.5,
+    "dividend_percent": 125.0,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": 2.5,
+    "dividend_percent": 125.0,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BHARTIARTL",
+   "ex_date": "2009-07-24",
+   "raw_subject": "Agm/Div-Rs.2/Fv Rs10tors5",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": 2.0,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": 2.0,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BIRLACOT",
+   "ex_date": "2009-10-23",
+   "raw_subject": "Fv Split Rs.10/- To Re.1/",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BLKASHYAP",
+   "ex_date": "2010-09-29",
+   "raw_subject": "Bonus 1:1 / Face Value Split From Rs. 5/- To Re. 1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "BRITANNIA",
+   "ex_date": "2010-03-08",
+   "raw_subject": "Sch Of Agmt- Bonus Deb1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "CAPLIPOINT",
+   "ex_date": "2016-10-19",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "CCL",
+   "ex_date": "2013-08-19",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.10/- To Rs.2/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "CGCL",
+   "ex_date": "2016-11-23",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "CUPID",
+   "ex_date": "2024-04-04",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DBEIL",
+   "ex_date": "2026-06-19",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DEEPAKNTR",
+   "ex_date": "2014-06-20",
+   "raw_subject": "Bonus 1 : 1 / Face Value Split From Rs 10/- Each To Rs 2/- Each",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DIACABS",
+   "ex_date": "2024-12-03",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DOLPHIN",
+   "ex_date": "2024-01-25",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DPSCLTD",
+   "ex_date": "2011-12-15",
+   "raw_subject": "Bonus 22:1 And Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.043478260869565216,
+    "action_type": "bonus",
+    "ratio_new": 22.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.004347826086956522,
+    "action_type": "bonus",
+    "ratio_new": 22.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "DRCSYSTEMS",
+   "ex_date": "2022-03-16",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "EIHOTEL",
+   "ex_date": "2006-09-12",
+   "raw_subject": "Spl-Rs10 To Rs2/Bonus-1:2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.6666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.13333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ENGINERSIN",
+   "ex_date": "2010-05-06",
+   "raw_subject": "Fv Spl-Rs10tors5/Bon-2:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.16666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ESSENTIA",
+   "ex_date": "2022-02-03",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 3/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 3.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "no effect: no price rows under ESSENTIA before 2022-02-03"
+  },
+  {
+   "symbol": "GOYALALUM",
+   "ex_date": "2023-04-25",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "GULPOLY",
+   "ex_date": "2016-12-27",
+   "raw_subject": " Fv Splt Frm Rs 5 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "HINDCOMPOS",
+   "ex_date": "2017-05-25",
+   "raw_subject": " Bonus 1:2/Face Value Split (Sub-Division) From Rs 10 Per Share To Rs 5 Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.6666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "HINDZINC",
+   "ex_date": "2011-03-07",
+   "raw_subject": "Bonus - 1:1 And Face Value Split From Rs. 10 To Rs. 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ICIL",
+   "ex_date": "2016-11-11",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "INDOCO",
+   "ex_date": "2012-05-17",
+   "raw_subject": "Bonus 1:2 And Face Value Split From Rs.10 To Rs.2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.6666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.13333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "INDOTHAI",
+   "ex_date": "2025-07-18",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JAICORPLTD",
+   "ex_date": "2007-10-05",
+   "raw_subject": "Fv Spl-Rs10tore1/Bon-1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JBMA",
+   "ex_date": "2014-10-08",
+   "raw_subject": "Bonus 1:1 And Face Value Split Rs.10/- To Rs.5/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JINDALSTEL",
+   "ex_date": "2008-01-21",
+   "raw_subject": "Fv Split Rs.5/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JINDALSTEL",
+   "ex_date": "2009-09-14",
+   "raw_subject": "Div-Rs.5.50 Pr Sh/Bon 5:1purpose Revised",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": 5.5,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.16666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 5.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": 5.5,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JMFINANCIL",
+   "ex_date": "2008-09-08",
+   "raw_subject": "Fv Spl-Rs10tore1/Bon-3:2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.04000000000000001,
+    "action_type": "bonus",
+    "ratio_new": 3.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "JSWSTEEL",
+   "ex_date": "2017-01-04",
+   "raw_subject": " Fv Splt Frm Rs 10 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KANANIIND",
+   "ex_date": "2012-11-01",
+   "raw_subject": "Face Value Split From Rs.5/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KANORICHEM",
+   "ex_date": "2007-12-31",
+   "raw_subject": "Fv Spl-Rs10tors5/Bon-1:2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KARURVYSYA",
+   "ex_date": "2016-11-17",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KNRCON",
+   "ex_date": "2016-12-13",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KPRMILL",
+   "ex_date": "2016-11-29",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 5",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KRBL",
+   "ex_date": "2010-02-10",
+   "raw_subject": "Fv Spl-Rs10tore1/Div-1.50",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "KTIL",
+   "ex_date": "2016-08-11",
+   "raw_subject": " Bonus 1:25/ Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.9615384615384616,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 25.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.4807692307692308,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 25.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "LAL",
+   "ex_date": "2024-03-28",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "MINDACORP",
+   "ex_date": "2015-01-05",
+   "raw_subject": "Bonus 1:1 / Face Value Split From Rs 10/- Per Share To Rs 2/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "MIRZAINT",
+   "ex_date": "2007-04-24",
+   "raw_subject": "Fv Split Rs.10/- To Rs.2/",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "MMTC",
+   "ex_date": "2010-07-29",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.10 To Re.1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "MOTISONS",
+   "ex_date": "2024-11-08",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "NATIONALUM",
+   "ex_date": "2011-03-15",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.10/- To Rs.5/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "NDL",
+   "ex_date": "2024-09-19",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "NIITLTD",
+   "ex_date": "2007-08-24",
+   "raw_subject": "Fv Spl-Rs10tors2/Bon-1:2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.13333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 2.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "ONGC",
+   "ex_date": "2011-02-08",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.10/- To Rs.5/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "PCJEWELLER",
+   "ex_date": "2024-12-16",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "PREMIERPOL",
+   "ex_date": "2024-11-05",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 5/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "PTL",
+   "ex_date": "2008-02-25",
+   "raw_subject": "Fv Split Rs.10/- To Rs.2/",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RADIOCITY",
+   "ex_date": "2023-01-13",
+   "raw_subject": "Scheme Of Arrangement - Bonus Ncrps 1:10",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.9090909090909091,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 10.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 10.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RAJESHEXPO",
+   "ex_date": "2008-01-29",
+   "raw_subject": "Fv Spl-Rs2 To Re1/Bon-2:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.16666666666666666,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RAJTV",
+   "ex_date": "2014-03-25",
+   "raw_subject": "Bonus 1:1 / Face Value Split From Rs.10/- To Rs.5/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RAMASTEEL",
+   "ex_date": "2016-03-14",
+   "raw_subject": " Bonus 4:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.2,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RAMCOIND",
+   "ex_date": "2009-09-14",
+   "raw_subject": "Fv Spl-Rs10tore1/Bon-1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RASOYPR",
+   "ex_date": "2013-03-21",
+   "raw_subject": "Bonus 2:1 / Face Value Split From Rs. 5/- To Re. 1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.06666666666666667,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RESURGERE",
+   "ex_date": "2010-09-15",
+   "raw_subject": "Annual General Meeting/Bonus 2:1/Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.3333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.03333333333333333,
+    "action_type": "bonus",
+    "ratio_new": 2.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "RNBDENIMS",
+   "ex_date": "2026-04-02",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SARVESHWAR",
+   "ex_date": "2023-09-15",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SBC",
+   "ex_date": "2022-02-22",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SERVOTECH",
+   "ex_date": "2023-07-28",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.5,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SEZALGLASS",
+   "ex_date": "2010-10-21",
+   "raw_subject": "Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SHARONBIO",
+   "ex_date": "2014-02-20",
+   "raw_subject": "Bonus 1:1 / Face Value Split From 10/- To Face Value 2/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SIKKO",
+   "ex_date": "2025-11-27",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SIYSIL",
+   "ex_date": "2026-08-21",
+   "raw_subject": "Scheme Of Arrangement - Bonus Ncrps 3:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 3.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 3.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SIYSIL",
+   "ex_date": "2026-08-21",
+   "raw_subject": "Scheme Of Arrangement - Bonus Ncrps 4:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.2,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SOLARINDS",
+   "ex_date": "2016-07-13",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SOUISPAT",
+   "ex_date": "2014-09-22",
+   "raw_subject": "Annual General Meeting And Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "STER",
+   "ex_date": "2006-05-05",
+   "raw_subject": "Fv Spl-Rs5 To Rs2/Bon 1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 5.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "STER",
+   "ex_date": "2010-06-21",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.2/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "STERTOOLS",
+   "ex_date": "2017-01-09",
+   "raw_subject": " Fv Splt Frm Rs 10 To Rs 2",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SUDARSCHEM",
+   "ex_date": "2014-09-30",
+   "raw_subject": "Bonus 1 : 1 / Face Value Split From Rs 10/- To Rs 2/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SUJANATOW",
+   "ex_date": "2011-01-10",
+   "raw_subject": "Face Value Split From Rs.5/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SUNILHITEC",
+   "ex_date": "2016-12-01",
+   "raw_subject": " Bonus 1:1/Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SUPRAJIT",
+   "ex_date": "2010-03-18",
+   "raw_subject": "Bon 1:1/Fv Spl Rs.5tore.1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 5.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "SUVEN",
+   "ex_date": "2007-03-23",
+   "raw_subject": "Fv Spl-Rs2 To Re1/Bon-1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 2.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "TECHM",
+   "ex_date": "2015-03-19",
+   "raw_subject": "Bonus 1:1 / Face Value Split - From Rs 10/- Per Share To Rs 5/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.25,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 5.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "TIPSMUSIC",
+   "ex_date": "2023-04-21",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "no effect: no price rows under TIPSMUSIC before 2023-04-21"
+  },
+  {
+   "symbol": "TITAN",
+   "ex_date": "2011-06-23",
+   "raw_subject": "Bonus 1:1 / Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "TPHQ",
+   "ex_date": "2023-12-14",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "no effect: no price rows under TPHQ before 2023-12-14"
+  },
+  {
+   "symbol": "TTL",
+   "ex_date": "2025-02-12",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "TVSHLTD",
+   "ex_date": "2023-03-24",
+   "raw_subject": "Bonus Ncrps 1:116",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.9914529914529915,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 116.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 116.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "no effect: no price rows under TVSHLTD before 2023-03-24"
+  },
+  {
+   "symbol": "TVSHLTD",
+   "ex_date": "2026-09-08",
+   "raw_subject": "Scheme Of Arrangement - Bonus Ncrps 46:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.02127659574468085,
+    "action_type": "bonus",
+    "ratio_new": 46.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 46.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "TVSMOTOR",
+   "ex_date": "2025-08-25",
+   "raw_subject": "Scheme Of Arrangement - Bonus Ncrps 4:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.2,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": null,
+    "action_type": "bonus",
+    "ratio_new": 4.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "UJAAS",
+   "ex_date": "2012-12-21",
+   "raw_subject": "Face Value Split From Rs 10 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "no effect: no price rows under UJAAS before 2012-12-21"
+  },
+  {
+   "symbol": "UNITECH",
+   "ex_date": "2006-06-23",
+   "raw_subject": "Fv Spl-Rs10tors2/Bon-12:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.015384615384615385,
+    "action_type": "bonus",
+    "ratio_new": 12.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VAKRANGEE",
+   "ex_date": "2012-04-12",
+   "raw_subject": "Bonus 1:1 And Face Value Split From Rs.10/- To Re.1/-",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": 0.5,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "new": {
+    "adjustment_factor": 0.05,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "no effect: no price rows under VAKRANGEE before 2012-04-12"
+  },
+  {
+   "symbol": "VERTOZ",
+   "ex_date": "2024-07-05",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VERTOZ",
+   "ex_date": "2025-06-25",
+   "raw_subject": "Consolidation Of Equity Shares From Re 1 Per Share To Rs 10 Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 10.0,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 1.0,
+    "face_value_to": 10.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VIJIFIN",
+   "ex_date": "2016-10-25",
+   "raw_subject": " Fv Splt Frm Rs 10 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VINATIORGA",
+   "ex_date": "2009-10-30",
+   "raw_subject": "Fv Spl-Rs10tors2/Div-1.50record Date Revised",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "dividend",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.2,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VINNY",
+   "ex_date": "2023-02-24",
+   "raw_subject": "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VISESHINFO",
+   "ex_date": "2013-01-03",
+   "raw_subject": "Face Value Split From Rs 10 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "VKSPL",
+   "ex_date": "2013-02-27",
+   "raw_subject": "Face Value Split From Rs 10 To Re 1",
+   "kind": "ca-combined",
+   "line": "D-3",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "low"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "split",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": 10.0,
+    "face_value_to": 1.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  },
+  {
+   "symbol": "WALCHANNAG",
+   "ex_date": "2008-02-25",
+   "raw_subject": "Fv Spl-Rs10tors2/Bon-1:1",
+   "kind": "ca-combined",
+   "line": "D-11",
+   "old": {
+    "adjustment_factor": null,
+    "action_type": "unknown",
+    "ratio_new": null,
+    "ratio_old": null,
+    "face_value_from": null,
+    "face_value_to": null,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "failed"
+   },
+   "new": {
+    "adjustment_factor": 0.1,
+    "action_type": "bonus",
+    "ratio_new": 1.0,
+    "ratio_old": 1.0,
+    "face_value_from": 10.0,
+    "face_value_to": 2.0,
+    "dividend_amount": null,
+    "dividend_percent": null,
+    "parse_confidence": "high"
+   },
+   "effect": "applies"
+  }
+ ],
+ "held": [],
+ "added": [
+  {
+   "symbol": "CCAVENUE",
+   "ex_date": "2026-10-19",
+   "action_type": "split",
+   "adjustment_factor": 10.0,
+   "face_value_from": 1.0,
+   "face_value_to": 10.0,
+   "isin": "INE483S01020",
+   "line": "D-3 CCAVENUE",
+   "raw_subject": "Consolidation of equity shares from Re. 1/- each to Rs.10/- each",
+   "effect": "applies"
+  }
+ ],
+ "approved_rows_sha256": "4cce08742be151c48f7d67ba1d3c0d58924715257ac163b274207aae679e4198"
+}

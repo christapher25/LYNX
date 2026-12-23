@@ -65,6 +65,12 @@ class M4Provider:
         from scripts.history_guard import _market_last_date
         return pd.Timestamp(_market_last_date(config.BHAVCOPY_DIR)).normalize()
 
+    def adjusted_last_date(self) -> pd.Timestamp | None:
+        """The newest DATE in any adjusted price file (a delisted symbol ends earlier); None when there is no file."""
+        last = [pd.read_parquet(f, columns=["DATE"])["DATE"].max() for f in config.ADJUSTED_PRICES_DIR.glob("*.parquet")]
+        last = [pd.Timestamp(d) for d in last if pd.notna(d)]
+        return max(last).normalize() if last else None
+
     def universe_available(self, year: int) -> bool:
         return (config.UNIVERSE_DIR / f"{int(year)}.parquet").exists()
 
@@ -145,6 +151,23 @@ def boundaries_from_holiday_list(sessions, year: int):
         raise fl.Refused(f"the {year} holiday list {path.name} leaves no session in January {year}")
     early = [sessions[sessions.searchsorted(pd.Timestamp(year=y, month=1, day=1))] for y in (year - 5, year - 1)]
     return early + [later[0]], {"year_boundary_source": "holiday_list", "year_boundary_list_sha256": fl.sha256_file(path)}, extended
+
+
+def assert_calibration_reaches(provider, weeks, end) -> None:
+    """The calibration file is built once. The last week scored must end exactly on --to (the week rule takes the newest session ON DISK,
+    so a missing or not-yet-published day would otherwise be replaced by an earlier one), and the adjusted prices must reach it."""
+    end = pd.Timestamp(end).normalize()
+    bhavcopy = config.BHAVCOPY_DIR / f"{end.date()}.parquet"
+    if not len(weeks):
+        raise fl.Refused("no weeks to score (nothing was written)")
+    found = pd.Timestamp(max(weeks)).normalize()
+    if found != end:
+        why = f"{bhavcopy} is missing" if not bhavcopy.exists() else "--to is not the last session of its week"
+        raise fl.Refused(f"--to is {end.date()} but the last week it would score ends on {found.date()}: {why} (nothing was written)")
+    last = provider.adjusted_last_date()
+    if last is None or last < end:
+        have = "there is no adjusted price file" if last is None else f"the adjusted prices end on {last.date()}"
+        raise fl.Refused(f"--to is {end.date()} but {have}: rebuild them from {bhavcopy} first (nothing was written)")
 
 
 def assert_before_boundary(train_panel, boundary) -> None:
@@ -287,6 +310,7 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
         provider = provider or M4Provider()
         if cmd == "calibrate":
             weeks = provider.calibration_weeks(args.start, args.end)
+            assert_calibration_reaches(provider, weeks, args.end)
             print(f"calibration hash {fl.calibrate(cal, models, provider, weeks, model_year=args.model_year, guard=guard)}")
         elif cmd == "mature-calibration":
             print(fl.mature_calibration(cal, provider, guard=guard))

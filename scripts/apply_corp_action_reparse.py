@@ -151,6 +151,12 @@ def load_approved(path: Path) -> dict:
         raise Refused("approved file must be an object with 'approved' and 'held' lists")
     if not doc["approved"]:
         raise Refused("approved list is empty")
+    # this command writes without a backup and knows only its own approval: a file of another kind must not get through it (CA-COMBINED round 3)
+    rows = doc["approved"] + doc["held"] + (doc["added"] if isinstance(doc.get("added"), list) else [])
+    if any(isinstance(e, dict) and e.get("kind") == "ca-combined" for e in rows):
+        raise Refused("this is a ca-combined file: apply it with scripts.ca_correction only, approved or not")
+    if doc.get("approved_by") != APPROVED_BY:
+        raise Refused(f"approved_by is not this command's approval: {doc.get('approved_by')!r}")
     seen = set()
     for i, e in enumerate(doc["approved"]):
         if not isinstance(e, dict) or not isinstance(e.get("symbol"), str) or not e["symbol"].strip() \
