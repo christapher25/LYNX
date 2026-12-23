@@ -19,14 +19,33 @@ function json(status: number, body: unknown, cookies: string[] = []): Response {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
 
+/** The body as text, or null as soon as it passes MAX_BODY bytes: the rest is never read. */
+async function limitedText(req: Request): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    size += value.byteLength;
+    if (size > MAX_BODY) {
+      await reader.cancel();
+      return null;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+}
+
 /** The checked request body, or the refusal to send. */
 async function accept(req: Request, deps: PasskeyDeps): Promise<Record<string, unknown> | Response> {
   if (!sameOrigin(req)) return json(403, { error: "forbidden" });
   if (deps.limiter && !deps.limiter.allow(visitorBucket(deps.visitor))) return json(429, { error: "rate_limited" });
   if (!deps.baseUrl?.trim()) return json(503, { error: "not_configured" });
   try {
-    const text = await req.text();
-    const body: unknown = text.length <= MAX_BODY ? JSON.parse(text) : null;
+    const text = await limitedText(req);
+    const body: unknown = text === null ? null : JSON.parse(text);
     if (isObject(body) && (body.flow === "login" || body.flow === "enrol")) return body;
   } catch {
     // not JSON

@@ -34,8 +34,9 @@ export function securityHeaders(nonce: string, dev: boolean): Record<string, str
 export function proxy(request: NextRequest): NextResponse | Promise<NextResponse> {
   const spare = request.cookies?.get(REFRESH_COOKIE)?.value;
   const path = request.nextUrl?.pathname ?? "";
-  const signingIn = path === "/api/session" || path.startsWith("/api/passkey/");          // they set new cookies themselves
-  const token = signingIn || request.cookies?.get(COOKIE) ? undefined : tokenFromCookie(spare);
+  // sign-in, sign-out and passkey routes set the cookies themselves; sign-out also rotates by itself
+  const ownCookies = path === "/api/session" || path === "/api/session/signout" || path.startsWith("/api/passkey/");
+  const token = ownCookies || request.cookies?.get(COOKIE) ? undefined : tokenFromCookie(spare);
   if (!token) return respond(request);
   const via = { baseUrl: apiBaseUrl(), visitor: visitorAddress(request.headers, behindProxy()) };
   return refresh(token, via).then((r) => respond(request, r));
@@ -50,7 +51,6 @@ function respond(request: NextRequest, refreshed?: Refreshed): NextResponse {
   const response = NextResponse.next({ request: { headers: forwarded } });
   for (const [k, v] of Object.entries(headers)) response.headers.set(k, v);
   const secure = process.env.NODE_ENV === "production";
-  if (request.nextUrl?.pathname === "/api/session/signout") return response;          // the route clears the cookies
   if (refreshed?.kind === "ok") for (const c of pairCookies(refreshed.pair, secure, Date.now())) response.headers.append("Set-Cookie", c);
   if (refreshed?.kind === "refused") response.headers.append("Set-Cookie", clearedRefreshCookie(secure));
   return response;

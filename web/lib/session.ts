@@ -119,13 +119,34 @@ export function clearedRefreshCookie(secure: boolean): string {
   return `${REFRESH_COOKIE}=; ${FLAGS}; Max-Age=0${secure ? "; Secure" : ""}`;
 }
 
-/** Sign out: end the session at the API (a static token has none, and the answer is ignored), then clear both cookies. */
-export async function signOutEverywhere(
-  req: Request, deps: { secure: boolean; baseUrl: string | null | undefined; fetchImpl?: typeof fetch; token?: string; visitor?: string },
-): Promise<Response> {
+export type SignOutDeps = {
+  secure: boolean; baseUrl: string | null | undefined; fetchImpl?: typeof fetch; token?: string; refreshToken?: string; visitor?: string;
+  limiter?: SigninLimiter; clock?: () => number;
+};
+
+/** Sign out: end the session at the API, then clear both cookies. Only a passkey session (it has a refresh cookie) lives at the API: when its
+ *  end is not confirmed the cookies stay, the page says so and the visitor can try again. A static token has no session to end. */
+export async function signOutEverywhere(req: Request, deps: SignOutDeps): Promise<Response> {
   const res = handleSignOut(req, deps);
   if (res.status !== 303) return res;
-  if (deps.token) await postApi("/v1/auth/logout", {}, deps);
+  if (deps.limiter && !deps.limiter.allow(visitorBucket(deps.visitor))) return redirect("/?error=signout_failed");
+  const logout = async (token: string) => (await postApi("/v1/auth/logout", {}, { ...deps, token })).status;
+  const status = deps.token ? await logout(deps.token) : 401;
+  if (deps.refreshToken && status !== 200) {
+    if (status !== 401) return redirect("/?error=signout_failed");
+    // the access token is gone or ended: rotate, so that there is a token to end the session with
+    const answer = await postApi("/v1/auth/refresh", { refresh_token: deps.refreshToken }, deps);
+    if (answer.status !== 401 && answer.status !== 422) {          // refused: the session is already over
+      const pair = answer.status === 200 ? asPair(answer.body) : null;
+      const ended = pair ? await logout(pair.access_token) : 0;
+      if (ended !== 200 && ended !== 401) {
+        const failed = redirect("/?error=signout_failed");
+        // the old refresh token is spent now: without the new pair a second try could not reach the session
+        if (pair) for (const c of pairCookies(pair, deps.secure, (deps.clock ?? Date.now)())) failed.headers.append("Set-Cookie", c);
+        return failed;
+      }
+    }
+  }
   res.headers.append("Set-Cookie", clearedRefreshCookie(deps.secure));
   return res;
 }

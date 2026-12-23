@@ -8,6 +8,7 @@ import { createPasskey, fromB64url, getPasskey, toB64url } from "../lib/passkey-
 import { handlePasskeyOptions, handlePasskeyVerify } from "../lib/passkey-server.ts";
 import { createRefresher } from "../lib/refresh.ts";
 import { COOKIE, REFRESH_COOKIE, pairCookies, signOutEverywhere } from "../lib/session.ts";
+import { signInError } from "../lib/views.ts";
 import { createSigninLimiter } from "../lib/visitor.ts";
 
 const NOW = Date.parse("2026-12-23T00:00:00Z");
@@ -127,6 +128,103 @@ test("sign-out revokes the session at the API and clears both cookies", async ()
   assert.equal(a.seen.length, 1);
 });
 
+const BASE = "http://127.0.0.1:8000";
+const out = (fetchImpl: typeof fetch, extra = {}) => signOutEverywhere(post(""), { secure: true, baseUrl: BASE, fetchImpl, ...extra });
+const names = (res: Response) => res.headers.getSetCookie().map((c) => c.split("=")[0]);
+const cleared = (res: Response) => res.headers.getSetCookie().filter((c) => c.includes("Max-Age=0")).length;
+
+test("sign-out that the API does not confirm says so and keeps the cookies for another try", async () => {
+  for (const status of [429, 503, 500]) {
+    const a = api(() => ({ status, body: {} }));
+    const res = await out(a.fetchImpl, { token: "access-SECRET", refreshToken: "refresh-SECRET" });
+    assert.equal(res.headers.get("location"), "/?error=signout_failed", String(status));
+    assert.deepEqual(res.headers.getSetCookie(), []);
+    assert.equal(a.seen.length, 1);          // only a 401 leads to a rotation
+  }
+  const dead = (async () => { throw new Error("down"); }) as typeof fetch;
+  assert.equal((await out(dead, { token: "t", refreshToken: "r" })).headers.get("location"), "/?error=signout_failed");
+  assert.match(signInError("signout_failed")!, /could not be ended/);
+});
+
+test("sign-out without a live access token rotates the refresh token and ends that session", async () => {
+  for (const token of [undefined, "access-OLD"]) {
+    const a = api((p) => (p === "/v1/auth/refresh" ? { status: 200, body: PAIR }
+      : { status: a.seen.at(-1)!.init.headers && new Headers(a.seen.at(-1)!.init.headers).get("authorization") === "Bearer access-SECRET" ? 200 : 401 }));
+    const res = await out(a.fetchImpl, { token, refreshToken: "refresh-OLD" });
+    assert.equal(res.headers.get("location"), "/");
+    assert.equal(cleared(res), 2);
+    assert.equal(new URL(a.seen.at(-1)!.url).pathname, "/v1/auth/logout");
+  }
+  // rotated, but the sign-out itself is refused: the browser gets the NEW pair, or its spent refresh token could never be tried again
+  const b = api((p) => (p === "/v1/auth/refresh" ? { status: 200, body: PAIR } : { status: 429 }));
+  const res = await out(b.fetchImpl, { refreshToken: "refresh-OLD", clock: () => NOW });
+  assert.equal(res.headers.get("location"), "/?error=signout_failed");
+  assert.deepEqual(names(res), [COOKIE, REFRESH_COOKIE]);
+  assert.equal(cleared(res), 0);
+  // no rotation possible: nothing is cleared; a session the API already ended is simply cleared
+  const c = api(() => ({ status: 503 }));
+  assert.deepEqual((await out(c.fetchImpl, { refreshToken: "r" })).headers.getSetCookie(), []);
+  const d = api(() => ({ status: 401 }));
+  assert.equal(cleared(await out(d.fetchImpl, { refreshToken: "r" })), 2);
+});
+
+test("a static-token sign-in has no session to end: sign-out always clears it", async () => {
+  const a = api(() => ({ status: 503 }));
+  const res = await out(a.fetchImpl, { token: "static" });
+  assert.equal(res.headers.get("location"), "/");
+  assert.equal(cleared(res), 2);
+});
+
+test("sign-out is limited per visitor, and the visitor's address goes to the API", async () => {
+  const a = api(() => ({ status: 200 }));
+  const limiter = createSigninLimiter({ cap: 1 });
+  const extra = { token: "t", refreshToken: "r", limiter, visitor: "203.0.113.7" };
+  assert.equal((await out(a.fetchImpl, extra)).headers.get("location"), "/");
+  const again = await out(a.fetchImpl, extra);
+  assert.equal(again.headers.get("location"), "/?error=signout_failed");
+  assert.deepEqual(again.headers.getSetCookie(), []);
+  assert.equal(a.seen.length, 1);
+  assert.equal(new Headers(a.seen[0]!.init.headers).get("x-forwarded-for"), "203.0.113.7");
+});
+
+test("the sign-out route passes both tokens, the visitor and a limiter", async () => {
+  const { POST } = await import("../app/api/session/signout/route.ts");
+  const real = globalThis.fetch;
+  const a = api(() => ({ status: 200 }));
+  globalThis.fetch = a.fetchImpl;
+  process.env.LYNX_API_URL = BASE;
+  process.env.LYNX_WEB_BEHIND_PROXY = "1";
+  const call = () => POST(new Request("https://web.test/api/session/signout", { method: "POST", headers: {
+    origin: "https://web.test", host: "web.test", "x-forwarded-for": "203.0.113.9", cookie: `${REFRESH_COOKIE}=spare` } }));
+  try {
+    await call();
+    assert.equal(new URL(a.seen[0]!.url).pathname, "/v1/auth/refresh");
+    assert.deepEqual(JSON.parse(String(a.seen[0]!.init.body)), { refresh_token: "spare" });
+    assert.equal(new Headers(a.seen[0]!.init.headers).get("x-forwarded-for"), "203.0.113.9");
+    for (let i = 0; i < 20; i++) await call();
+    assert.ok(a.seen.length <= 10, String(a.seen.length));
+  } finally {
+    globalThis.fetch = real;
+    delete process.env.LYNX_API_URL;
+    delete process.env.LYNX_WEB_BEHIND_PROXY;
+  }
+});
+
+test("a too-large body is refused without being read to the end", async () => {
+  const a = api(() => ({ status: 200, body: {} }));
+  let pulled = 0;
+  const body = new ReadableStream({
+    pull(ctl) { pulled += 1; if (pulled > 1000) ctl.close(); else ctl.enqueue(new Uint8Array(1024).fill(97)); },
+  });
+  const req = new Request("https://web.test/api/passkey/x", { method: "POST", headers: { origin: "https://web.test", host: "web.test" }, body, duplex: "half" } as RequestInit);
+  assert.equal((await handlePasskeyVerify(req, deps(a.fetchImpl))).status, 400);
+  assert.ok(pulled < 100, `read ${pulled} KiB`);
+  // the limit counts bytes, not characters
+  const wide = post({ flow: "login", credential: { id: "é".repeat(40_000) } });
+  assert.equal((await handlePasskeyVerify(wide, deps(a.fetchImpl))).status, 400);
+  assert.equal(a.seen.length, 0);
+});
+
 const bytes = (s: string) => new TextEncoder().encode(s).buffer as ArrayBuffer;
 
 test("the browser code converts the options and the answers, with the browser's own API", async () => {
@@ -167,11 +265,8 @@ test("the proxy rotates an ended access cookie, and never overwrites what sign-i
     const page = await run("/summary", { [REFRESH_COOKIE]: "spare-1" });
     assert.deepEqual(page.map((c) => c.split("=")[0]), [COOKIE, REFRESH_COOKIE]);
     assert.equal((await run("/summary", { [COOKIE]: "live", [REFRESH_COOKIE]: "spare-2" })).length, 0);
-    for (const path of ["/api/session", "/api/passkey/options", "/api/passkey/verify"]) assert.equal((await run(path, { [REFRESH_COOKIE]: "spare-3" })).length, 0);
+    for (const path of ["/api/session", "/api/session/signout", "/api/passkey/options", "/api/passkey/verify"]) assert.equal((await run(path, { [REFRESH_COOKIE]: "spare-3" })).length, 0);
     assert.equal(calls, 1);
-    const jar: Record<string, string> = { [REFRESH_COOKIE]: "spare-4" };
-    assert.equal((await run("/api/session/signout", jar)).length, 0);          // the route clears the cookies itself
-    assert.equal(jar[COOKIE], "access-SECRET");                                // and gets the new token to revoke the session with
   } finally {
     globalThis.fetch = real;
     delete process.env.LYNX_API_URL;

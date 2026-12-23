@@ -33,6 +33,7 @@ const SIGN_IN_ERRORS: Readonly<Record<string, string>> = Object.freeze({
   unavailable: "The LYNX API cannot check access tokens right now (auth not configured).",
   network: "The LYNX API could not be reached. Try again later.",
   rate_limited: "Too many sign-in attempts. Wait a minute, then try again.",
+  signout_failed: "The session could not be ended. You may still be signed in: wait a minute, then press Sign out again.",
   not_configured: "API not configured: the LYNX API address is not set on this server.",
   bad_response: "The LYNX API gave an answer the website could not read.",
 });
