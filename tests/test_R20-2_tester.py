@@ -13,11 +13,14 @@ from data import ingest_corporate_actions as ing
 from datetime import date
 
 
-def test_expected_entry_dated_after_the_cutoff_cannot_be_used_to_hide_a_row(tmp_path):
+def test_expected_entry_dated_after_the_cutoff_cannot_be_used_to_hide_a_change(tmp_path):
     w = _ca_world(tmp_path); w.snapshot()
     late = _entry("AAA", "2026-10-05", "bonus", 0.5)
     _add_rows(w.actions / "AAA.parquet", late)
-    assert "expected action not present" in failing_text(_verify_expected(w, [late]))
+    _adj_change(w, "AAA")                                   # history ADJ_CLOSE halved
+    assert "adjusted:AAA" in failing_text(_verify_expected(w, [late]))
+    wrong = _entry("AAA", "2026-10-05", "bonus", 0.25)
+    assert "expected action not present" in failing_text(_verify_expected(w, [wrong]))
 
 
 def test_expected_entry_with_wrong_factor_fails(tmp_path):
