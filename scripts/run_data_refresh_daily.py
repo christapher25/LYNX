@@ -695,6 +695,15 @@ def _held(holder: dict | None, day: date, final: bool) -> int:
     return 1
 
 
+def _check_missed_decisions() -> None:
+    """DECIDE-SCHED: the end of a daily run alerts a week with no decision. Alert only; the refresh's result never changes."""
+    try:
+        from scripts import forward_decide_scheduled          # it imports this module, so not at the top
+        forward_decide_scheduled.check_missed()
+    except (Exception, SystemExit) as exc:                    # noqa: BLE001
+        logger.warning("the check for a missed weekly decision failed: {}: {}", type(exc).__name__, scrub(str(exc))[:300])
+
+
 def main(argv=None) -> int:
     args = _parse(argv)
     day = date.fromisoformat(args.date) if args.date else _now().date()
@@ -732,6 +741,7 @@ def main(argv=None) -> int:
     finally:
         rdr.print_refusals()                                       # holiday, skip and failure too
         lock.release()
+        _check_missed_decisions()
         for s in sinks:
             logger.remove(s)
 

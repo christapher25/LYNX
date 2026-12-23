@@ -47,3 +47,9 @@ def _owner_file_in_tmp(tmp_path_factory, monkeypatch):
     owner = tmp_path_factory.mktemp("owner") / "OWNER.md"
     owner.write_text("# OWNER NOTES\n", encoding="utf-8")
     monkeypatch.setattr(daily, "OWNER_FILE", str(owner))
+    # DECIDE-SCHED: the daily run reads the forward log for missed weeks; a test never reads the real one through it
+    from scripts import forward_decide_scheduled as sched
+    no_log = tmp_path_factory.mktemp("no_forward_log")
+    monkeypatch.setattr(sched, "_log_root", lambda: no_log)
+    # and once a real head file is committed, an empty stand-in log must not read as a lost chain
+    monkeypatch.setattr(sched, "_head_file", lambda: no_log / "forward_log_head.txt")

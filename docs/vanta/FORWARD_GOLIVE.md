@@ -67,6 +67,8 @@ If the 2027 list makes Friday 1 Jan a holiday, there is no 2027 session before M
 | 13 | **First decision**: Friday 1 Jan data through the daily run (20:30, retry 22:30). `decide --date 2027-01-01` on Sat 2 Jan, after `verify-chain`. Refuses if prices after T are on disk, so it runs before Monday's data. `write-head`, and the owner commits and pushes the head file | LEAD, owner | Sat 2 Jan; hard deadline **Mon 4 Jan 09:00 IST** | - |
 | 14 | Weekly thereafter: Friday data, decide on Saturday, the owner pushes the head on the weekend; `mature` and `recheck` weekly | LEAD, owner | every week | - |
 
+**Straight after `go-live`:** run `write-head`, then commit `docs/vanta/forward_log_head.txt`. From the moment that file has content, a missing or emptied log raises an alert from the scheduled decision and its check, instead of reading as "before go-live".
+
 ## 2. What LEAD does every day until go-live
 1. Checks for the 2027 holiday circular (nsearchives.nseindia.com circulars and NSE's holiday-master API). The result goes in the decision log, either way.
 2. Reads the daily refresh state (`run_job.py status data_refresh_daily`, `data/processed/data_refresh_state.json`) and reports any failure to the owner the same evening.
