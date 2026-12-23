@@ -146,3 +146,44 @@ def test_an_unreadable_list_warns_is_left_alone_and_never_fails_the_refresh(env,
     assert config.CORP_ACTIONS_REFUSED_PATH.read_text(encoding="utf-8") == broken      # never overwritten: it may hold history
     out = capsys.readouterr().out.strip().splitlines()
     assert out[-2] == "REFUSED corporate actions: 1" and "AAA 2026-10-15" in out[-1]   # this run's refusals are still stated
+
+
+HALF = "Face Value Split From Rs 10/- To Rs 5/-"                                       # factor 0.5, the same number as a 1:1 bonus
+
+
+def test_a_refusal_whose_factor_already_equalled_a_stored_one_is_not_cleared_by_that(env):
+    """TESTER finding 1: a combined row the old parser stored as the bonus only; the split half is refused. Nothing changed on disk."""
+    seed(env, "AAA", {2026: [rec("Bonus 1:1 / Face Value Split From Rs 10/- To Rs 5/-", DAY)]})
+    table = pd.read_parquet(env.out / "AAA.parquet")
+    table["adjustment_factor"] = 0.5
+    ing.write_parquet_atomic(table, env.out / "AAA.parquet")
+    env.fake.records = {("AAA", 2026): [rec("Bonus 1:1 / Face Value Split From Rs 10/- To Rs 5/-", DAY), rec(HALF, DAY)]}
+    assert len(ing.run_refresh(FROM)["refused"]) == 1
+    for window in (FROM, date(2026, 10, 16), date(2026, 10, 16)):
+        assert len(ing.run_refresh(window)["refused"]) == 1
+
+
+def test_two_refused_new_notices_record_the_rows_that_are_stored(env):
+    summary, _ = refresh(env, [BONUS], [HALF, "Face Value Split From Rs 10/- To Rs 2/-"])
+    assert [[(t, f) for t, f, _ in r["stored"]] for r in summary["refused"]] == [[("bonus", 0.5)]] * 2
+    assert len(ing.run_refresh(date(2026, 10, 16))["refused"]) == 2
+
+
+def test_stored_rows_changed_to_give_the_factor_clear_it_although_the_notice_is_still_fetched(env):
+    refresh(env, [BONUS], ["Bonus 2:1"])
+    table = pd.read_parquet(env.out / "AAA.parquet")
+    table.loc[table["raw_subject"] == BONUS, "adjustment_factor"] = 1 / 3
+    table.loc[table["raw_subject"] == BONUS, "action_type"] = "split"                 # so the notice is not a reworded duplicate
+    ing.write_parquet_atomic(table, env.out / "AAA.parquet")
+    plain(env, [rec("Bonus 2:1", DAY)])
+    assert ing.run_refresh(FROM)["refused"] == [] and ing.outstanding_refusals() == []
+
+
+def test_a_list_that_cannot_be_written_warns_and_does_not_fail_the_refresh(env, monkeypatch, capsys):
+    def locked(entries):
+        raise PermissionError("locked")
+    monkeypatch.setattr(ing, "_save_refusals", locked)
+    seed(env, "AAA", {2026: [rec(BONUS, DAY)]})
+    env.fake.records = {("AAA", 2026): [rec(BONUS, DAY), rec("Bonus 2:1", DAY)]}
+    assert ing.cli(["--refresh-from", "2026-09-01"]) == 0
+    assert "REFUSED corporate actions: 1" in capsys.readouterr().out

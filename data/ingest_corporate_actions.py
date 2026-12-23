@@ -934,17 +934,25 @@ def _save_refusals(entries: list[dict]) -> None:
     tmp.replace(path)
 
 
-def _stored_gives(entry: dict) -> bool:
-    """The stored rows of that date now give the notice's factor: one row of its type, or all of them together."""
+def _factor_rows(symbol: str, day: str) -> list | None:
+    """[type, factor, subject] of the stored rows of that date that carry a factor; None when the file cannot be read."""
     try:
-        t = pd.read_parquet(OUTPUT_DIR / f"{entry['symbol']}.parquet", columns=["ex_date", "action_type", "adjustment_factor"])
+        t = pd.read_parquet(OUTPUT_DIR / f"{symbol}.parquet", columns=["ex_date", "action_type", "adjustment_factor", "raw_subject"])
     except (OSError, ValueError, KeyError):
+        return None
+    t = t[(t["ex_date"].astype(str).str[:10] == day) & t["adjustment_factor"].notna()]
+    return [[r.action_type, float(r.adjustment_factor), str(r.raw_subject)] for r in t.itertuples()]
+
+
+def _stored_gives(entry: dict) -> bool:
+    """The stored rows of that date CHANGED since the refusal and now give the notice's factor: one row of its type, or all of them together.
+    An unchanged row that already carried an equal factor (the bonus half of a legacy combined row) says nothing about the refused notice."""
+    rows = _factor_rows(entry["symbol"], entry["ex_date"])
+    pairs = lambda stored: sorted((t, f) for t, f, _ in stored)          # noqa: E731  (a reworded subject is not a change)
+    if not rows or pairs(rows) == pairs(entry["stored"]):
         return False
-    t = t[(t["ex_date"].astype(str).str[:10] == entry["ex_date"]) & t["adjustment_factor"].notna()]
-    if t.empty:
-        return False
-    given = [*t.loc[t["action_type"] == entry["action_type"], "adjustment_factor"], t["adjustment_factor"].prod()]
-    return any(math.isclose(float(f), entry["factor"], rel_tol=1e-9) for f in given)
+    given = [f for t, f, _ in rows if t == entry["action_type"]] + [math.prod(f for _, f, _ in rows)]
+    return any(math.isclose(f, entry["factor"], rel_tol=1e-9) for f in given)
 
 
 def _update_refusals(seen: dict, refresh_from: date, found: list[dict]) -> list[dict]:
@@ -969,10 +977,15 @@ def _update_refusals(seen: dict, refresh_from: date, found: list[dict]) -> list[
     for r in found:
         old = entries.get(ident(r))
         if old is None or old["factor"] != r["factor"]:              # another factor is a new question: an acknowledgement does not carry over
-            entries[ident(r)] = r
+            held = _factor_rows(r["symbol"], r["ex_date"])     # as written by this run: what a later change is measured from
+            entries[ident(r)] = r if held is None else r | {"stored": held}
     out = sorted(entries.values(), key=lambda r: (r["symbol"], r["ex_date"], r["subject"]))
     if out or Path(config.CORP_ACTIONS_REFUSED_PATH).exists():
-        _save_refusals(out)
+        try:
+            _save_refusals(out)
+        except OSError as exc:                                    # never fails the refresh: its files are already written
+            log.warning("refused corporate actions: {} cannot be written ({}); the {} entr(ies) are stated but not saved",
+                        config.CORP_ACTIONS_REFUSED_PATH, type(exc).__name__, len(out))
     return out
 
 
