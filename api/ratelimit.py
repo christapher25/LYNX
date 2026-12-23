@@ -1,9 +1,13 @@
 """APP-3: per-IP and per-token rate limits for the API (R23-2b). A fixed window per key in Redis (INCR plus EXPIRE in one transaction). Redis comes only
 through config.REDIS_URL (password-protected, localhost).
 
-Keys: the client's network address (the peer address: no proxy header is trusted until a trusted-proxy setting exists) on every route, and, when a
-bearer token is presented, a second counter keyed by the token's sha256 (the token itself never reaches Redis). Sign-in-class routes
-(SIGNIN_PREFIXES) have their own, stricter per-IP counter.
+Keys: the visitor's network address (client_key) on every route, and, when a bearer token is presented, a second counter keyed by the token's sha256
+(the token itself never reaches Redis). Sign-in-class routes (SIGNIN_PREFIXES) have their own, stricter per-address counter.
+
+The visitor's address is the peer address. Only when the peer is loopback (the reverse proxy or the website on the same server) is X-Forwarded-For
+read, and only as one single address; a second header, a list, a port, a zone or anything else falls back to the peer. So whoever can connect from
+loopback is trusted to name the visitor. uvicorn's own proxy handling is off (api/server.py): this is the only rule. An IPv6 visitor is counted by
+its /64, because one subscriber usually holds a whole /64 and could otherwise take a fresh allowance for every address.
 
 When Redis is unavailable (down, timing out, or not configured): sign-in-class routes FAIL CLOSED (503, nobody can sign in unthrottled); every other
 route fails OPEN with a WARNING (a Redis outage must not take the read-only signal service down). After a failure the store is not asked again for
@@ -12,6 +16,7 @@ DOWN_RETRY_S seconds, so a dead Redis costs one short timeout, not one per reque
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import math
 import threading
 import time
@@ -71,6 +76,28 @@ class RedisStore:
 
 def is_signin_route(path: str) -> bool:
     return path.startswith(SIGNIN_PREFIXES)
+
+
+def _address(text: str):
+    if "%" in text:
+        return None
+    try:
+        a = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return getattr(a, "ipv4_mapped", None) or a
+
+
+def client_key(peer: str, forwarded: list[str]) -> str:
+    """What the per-address counters are keyed by; see the module text. `forwarded` holds every X-Forwarded-For header as received."""
+    a = _address(peer)
+    if a is None:
+        return peer
+    if a.is_loopback and len(forwarded) == 1:
+        a = _address(forwarded[0]) or a
+    if a.version == 6 and not a.is_loopback:
+        return str(ipaddress.ip_network((a, 64), strict=False))
+    return str(a)
 
 
 def token_key(token: str) -> str:

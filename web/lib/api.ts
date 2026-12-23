@@ -20,7 +20,7 @@ export type ApiState =
   | { kind: "not_configured" }
   | { kind: "bad_response" };
 
-export type CallOptions = { baseUrl: string | null | undefined; fetchImpl?: typeof fetch };
+export type CallOptions = { baseUrl: string | null | undefined; fetchImpl?: typeof fetch; visitor?: string };
 
 /** LYNX_API_URL (server-only, no default). Unset or blank -> null, which every page shows as "API not configured". */
 export function apiBaseUrl(): string | null {
@@ -37,7 +37,7 @@ export async function callApi(path: string, token: string | undefined, opts: Cal
   try {
     res = await doFetch(`${base.replace(/\/+$/, "")}${path}`, {
       method: "GET",
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json", ...(opts.visitor ? { "X-Forwarded-For": opts.visitor } : {}) },
       cache: "no-store",
       redirect: "error",
     });
@@ -66,5 +66,27 @@ export async function callApi(path: string, token: string | undefined, opts: Cal
     return { kind: "ok", body: await res.json() };
   } catch {
     return { kind: "bad_response" };
+  }
+}
+
+/** A POST to the API (sign-in, refresh, sign-out). `status` 0 means the API was not reached. */
+export async function postApi(path: string, body: unknown, opts: CallOptions & { token?: string }): Promise<{ status: number; body: unknown }> {
+  const base = opts.baseUrl?.trim();
+  if (!base) return { status: 0, body: null };
+  const doFetch = opts.fetchImpl ?? fetch;
+  try {
+    const res = await doFetch(`${base.replace(/\/+$/, "")}${path}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json", Accept: "application/json", ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+        ...(opts.visitor ? { "X-Forwarded-For": opts.visitor } : {}),
+      },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      redirect: "error",
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch {
+    return { status: 0, body: null };
   }
 }

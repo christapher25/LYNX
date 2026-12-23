@@ -1,9 +1,11 @@
 // Sign-in and sign-out, the only non-GET routes. The token arrives in the sign-in form, is checked once against /v1/lite/summary on the
 // server, and is kept only in an HttpOnly, SameSite=Strict, Path=/ session cookie (Secure in production). JavaScript in the browser never
 // sees it. A request whose Origin is not this host is refused. Nothing here logs.
-import { ENDPOINTS, callApi } from "./api.ts";
+import { ENDPOINTS, callApi, postApi } from "./api.ts";
+import { type SigninLimiter, visitorBucket } from "./visitor.ts";
 
 export const COOKIE = "lynx_session";
+export const REFRESH_COOKIE = "lynx_refresh";          // passkey sessions only; read by the server (proxy.ts) to rotate
 const MAX_TOKEN = 512;
 const TOKEN_RE = /^[\x21-\x7e]+$/;          // printable ASCII, no spaces or control characters
 
@@ -54,10 +56,13 @@ function refused(): Response {
   return new Response("Forbidden", { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
-export type SessionDeps = { baseUrl: string | null | undefined; secure: boolean; fetchImpl?: typeof fetch };
+export type SessionDeps = {
+  baseUrl: string | null | undefined; secure: boolean; fetchImpl?: typeof fetch; visitor?: string; limiter?: SigninLimiter;
+};
 
 export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Response> {
   if (!sameOrigin(req)) return refused();
+  if (deps.limiter && !deps.limiter.allow(visitorBucket(deps.visitor))) return redirect("/?error=rate_limited");
   if (!deps.baseUrl?.trim()) return redirect("/?error=not_configured");
   let token: unknown;
   try {
@@ -66,7 +71,7 @@ export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Res
     token = null;
   }
   if (!validToken(token)) return redirect("/?error=invalid");
-  const state = await callApi(ENDPOINTS.summary, token, { baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl });
+  const state = await callApi(ENDPOINTS.summary, token, { baseUrl: deps.baseUrl, fetchImpl: deps.fetchImpl, visitor: deps.visitor });
   switch (state.kind) {
     case "ok":
       return redirect("/summary", sessionCookie(token, deps.secure));
@@ -88,4 +93,39 @@ export async function handleSignIn(req: Request, deps: SessionDeps): Promise<Res
 export function handleSignOut(req: Request, deps: { secure: boolean }): Response {
   if (!sameOrigin(req)) return refused();
   return redirect("/", clearedCookie(deps.secure));
+}
+
+export type TokenPair = { access_token: string; refresh_token: string; access_expires_at: string; refresh_expires_at: string };
+
+/** The API's token answer, or null when it is not one. */
+export function asPair(v: unknown): TokenPair | null {
+  const p = v as Partial<TokenPair> | null;
+  if (!p || !validToken(p.access_token) || !validToken(p.refresh_token)) return null;
+  if (!Number.isFinite(Date.parse(String(p.access_expires_at))) || !Number.isFinite(Date.parse(String(p.refresh_expires_at)))) return null;
+  return p as TokenPair;
+}
+
+const EARLY_S = 30;          // the access cookie ends before the token does, so it is rotated before the API would refuse it
+
+/** [access cookie, refresh cookie]. Both HttpOnly and SameSite=Strict, each ending with its token. */
+export function pairCookies(pair: TokenPair, secure: boolean, now: number): string[] {
+  const age = (iso: string, early: number) => Math.max(1, Math.floor((Date.parse(iso) - now) / 1000) - early);
+  const one = (name: string, value: string, seconds: number) =>
+    `${name}=${encodeURIComponent(value)}; ${FLAGS}; Max-Age=${seconds}${secure ? "; Secure" : ""}`;
+  return [one(COOKIE, pair.access_token, age(pair.access_expires_at, EARLY_S)), one(REFRESH_COOKIE, pair.refresh_token, age(pair.refresh_expires_at, 0))];
+}
+
+export function clearedRefreshCookie(secure: boolean): string {
+  return `${REFRESH_COOKIE}=; ${FLAGS}; Max-Age=0${secure ? "; Secure" : ""}`;
+}
+
+/** Sign out: end the session at the API (a static token has none, and the answer is ignored), then clear both cookies. */
+export async function signOutEverywhere(
+  req: Request, deps: { secure: boolean; baseUrl: string | null | undefined; fetchImpl?: typeof fetch; token?: string; visitor?: string },
+): Promise<Response> {
+  const res = handleSignOut(req, deps);
+  if (res.status !== 303) return res;
+  if (deps.token) await postApi("/v1/auth/logout", {}, deps);
+  res.headers.append("Set-Cookie", clearedRefreshCookie(deps.secure));
+  return res;
 }
