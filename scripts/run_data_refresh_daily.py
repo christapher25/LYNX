@@ -612,6 +612,7 @@ def main(argv=None) -> int:
             logger.opt(exception=False).debug("crash")
             return _fail(day, step.removeprefix(FAIL_PREFIX), 1, tail, args.final_attempt)
     finally:
+        rdr.print_refusals()                                       # holiday, skip and failure too
         lock.release()
         for s in sinks:
             logger.remove(s)

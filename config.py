@@ -45,6 +45,7 @@ PUBLICATION_LOG_DIR = RAW_DATA_DIR / "_publication"
 
 CORPORATE_ACTIONS_DIR = RAW_DATA_DIR / "corporate_actions"   # per-symbol raw corporate-action files (Stage 4 input)
 CORPORATE_ACTIONS_LOG = PROCESSED_DATA_DIR / "corporate_actions.parquet"
+CORP_ACTIONS_REFUSED_PATH = RAW_DATA_DIR / "_manifests" / "corporate_actions_refused.json"   # CA-FOLLOW-UP: refused notices, until cleared
 PIT_FEATURE_STORE = PROCESSED_DATA_DIR / "pit_features.parquet"
 
 # Stage 4 (adjusted prices, one file per symbol) and Stage 5 (PIT universe,

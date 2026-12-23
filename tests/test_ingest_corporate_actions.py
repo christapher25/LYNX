@@ -282,12 +282,13 @@ def test_reworded_factor_bearing_duplicate_is_not_appended_and_is_warned(env):
     assert any("possible reworded duplicate" in m and "Bonus 1:1" in m and "Bonus Issue 1:1" in m for m in msgs)
 
 
-def test_a_different_factor_on_the_same_day_is_appended(env):
+def test_a_different_factor_on_the_same_day_is_refused(env):
     seed(env, "AAA", {2026: [rec("Bonus 1:1", "05-Oct-2026")]})
     env.fake.records = {("AAA", 2026): [rec("Bonus 1:1", "05-Oct-2026"), rec("Bonus 2:1", "05-Oct-2026")]}
+    before = (env.out / "AAA.parquet").read_bytes()
     summary = ing.run_refresh(date(2026, 9, 1))
-    assert summary["gained"]["AAA"] == [("2026-10-05", "bonus")]
-    assert len(pd.read_parquet(env.out / "AAA.parquet")) == 2
+    assert (env.out / "AAA.parquet").read_bytes() == before and summary["gained"] == {}          # CA-FOLLOW-UP: never a second factor
+    assert [(r["symbol"], r["ex_date"], r["subject"]) for r in summary["refused"]] == [("AAA", "2026-10-05", "Bonus 2:1")]
 
 
 def test_two_different_dividends_on_one_day_are_both_kept(env):
