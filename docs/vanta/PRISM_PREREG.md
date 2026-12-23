@@ -354,3 +354,17 @@ C2 and C3 are committed before any real fold of P3 runs.
 - One set of training-fold constants, from the training rows whose label is already known, serves both paths. The same constants apply at inference. Missing flags stay 0/1.
 - A feature that is constant in the training fold is centred and not scaled.
 - The standard deviation is the population one (ddof 0).
+
+### A1.9 Clarifications (owner decisions D-10, D-12, D-13 and D-14, 2026-12-22; no frozen value changed, no real fold has run)
+
+**C5. Direction of corr_knn (D-10, option A; completes A1.2).** Each stock hears from its own top 8: for every pick, information flows from the picked neighbour to the stock that picked it. A stock has at most 8 incoming corr_knn links, and may send to any number.
+
+**C6. End date of an edge (D-10, wording only; corrects A1.2).** An edge is valid on T if valid_from <= T < valid_to. A month's edges end on the first session of the next month, when the new edges start, so every session has exactly one month's edges. An empty valid_to means still open. This replaces "valid_from <= T <= valid_to" in A1.2 for the built edge tables. The hand-filled promoter CSV keeps its own rule (valid_to is the last day of use).
+
+**C7. ATR%_20 in the gain (D-13, option A; completes A1.1 step 3).** ATR%_20 on T is the 20-session ATR divided by the close on T, both on adjusted prices. The ATR is computed as the project's ATR(14) (`signals/indicators.py`), with 20 in place of 14: Wilder's smoothing, alpha 1/20, at least 20 true ranges. Where it is missing or not above 0, the gain is missing.
+
+**C8. An input with no value in a fold's training rows (D-14, option A; completes O-2).** Such an input counts as missing for that whole fold, also when the validation and test years are scored, and its missing flag is set. No median is invented, and a value that appears later in that fold is not used. Per fold, the run report names these inputs.
+
+**C9. Promoter groups (D-12, option B; applies A1.2a).** No promoter groups are filled for the first run. same_promoter_group therefore has no verified row, and index_comembership has no complete source (N1, stopped on 2026-12-22). The R-GAT runs with exactly two edge types, same_sector and corr_knn, for every fold and horizon of that run. The report says so.
+
+**Pretraining on corrected prices (owner, 2026-12-22).** The encoder folds are repeated from fold 2015 on the prices corrected under D-3, D-11 and VERTOZ, with the same frozen settings. The two encoders trained before the correction (fold 2015 run 20261216_123546, fold 2016 run 20261222_190344) are kept and not used for any result. No PRISM result had been seen.

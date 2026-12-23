@@ -179,7 +179,7 @@ Included categories (51): Press Release; Press Release (Revised); Outcome of Boa
 
 As `PRISM_PREREG.md` section 7: numbered, with the reason and the effect, approved by the owner and committed before use. A value is never changed after the result it affects has been seen.
 
-### Amendment 1: 120 labels, no fine-tuning (PROPOSED 2026-12-22; not in force until the owner approves it)
+### Amendment 1: 120 labels, no fine-tuning (APPROVED by the owner on 2026-12-22, with two additions; in force)
 
 **Already ordered by the owner on 2026-12-22** (in force; recorded here):
 1. Labelling is closed. The 120 labels are final: no more items, no relabelling, no adjudication.
@@ -217,6 +217,10 @@ As `PRISM_PREREG.md` section 7: numbered, with the reason and the effect, approv
 - Before writing this, LEAD saw the label counts for all 120 items together: 51 not an event, 43 `other`, 13 `management_change`, and at most 3 of any other type. No test item was read, and no rule above was set because of these counts.
 - So the macro-F1 will rest on about three classes plus one pooled "rare" class. **A pass says little about the rare types** (orders, ratings, results, pledges). Every type with fewer than 5 test items is reported as "not evaluated".
 - Precision on material events rests on few items (21 material or transformative among all 120). Its count and interval are always shown beside it. If the model marks no item as material, the bar is not met.
+
+**Added by the owner with the approval (2026-12-22, before the test was opened):**
+1. The report also gives the accuracy of the event-or-not decision on the 100 test items, with its 95% interval. It is reported beside the pass bar and does not change it.
+2. A type with fewer than 5 test items never becomes a separate feature. It may only enter pooled with other types.
 
 ## Appendix: the three prompt templates (to be written in full before training; placeholder until approval)
 
