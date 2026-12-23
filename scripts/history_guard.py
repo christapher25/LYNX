@@ -510,8 +510,11 @@ def load_expected(path: Path | str) -> dict:
             ex = pd.Timestamp(e["ex_date"])
         except (ValueError, TypeError) as exc:
             raise ValueError(f"expected-changes action #{i}: bad ex_date {e['ex_date']!r}") from exc
-        entries.append({"symbol": e["symbol"], "ex_date": ex.normalize(), "action_type": e["action_type"],
-                        "adjustment_factor": None if f is None else round(float(f), 12)})
+        entry = {"symbol": e["symbol"], "ex_date": ex.normalize(), "action_type": e["action_type"],
+                 "adjustment_factor": None if f is None else round(float(f), 12)}
+        if entry in entries:
+            raise ValueError(f"expected-changes action #{i} is listed twice: {_describe(entry)}")
+        entries.append(entry)
     return {"history_cutoff": data["history_cutoff"], "actions": entries}
 
 
@@ -858,6 +861,7 @@ class DerivedChecker:
     def __init__(self, src: Sources, cutoff: pd.Timestamp, window: tuple[pd.Timestamp, pd.Timestamp] | None = None):
         """window: (B, L) from new_action_window; None: the rule admits nothing."""
         self.src, self.cutoff, self.window = src, cutoff, window
+        self.late: dict[str, set] = {}      # listed corrections dated after the cutoff: (ex_date, action_type, factor) per symbol
         self.wanted: dict[str, set[str]] = {}
         self._adj_snap: dict | None = None
         self._raw: dict[str, object] = {}
@@ -911,7 +915,11 @@ class DerivedChecker:
                 usable = acts[acts["adjustment_factor"].notna()][["ex_date", "adjustment_factor", "action_type"]].sort_values("ex_date")
                 ex = pd.to_datetime(usable["ex_date"], errors="coerce").dt.normalize()
                 reached, _ = split_reached_actions(usable, last)
-                new_reached = usable[_is_new(usable["ex_date"], b, last).to_numpy(dtype=bool)]
+                # a listed correction dated after the cutoff is a new action whatever its date, so every check of one applies to it
+                listed = self.late.get(key, set())
+                late = pd.Series([(d, t, round(float(f), 12)) in listed and d <= last
+                                  for d, t, f in zip(ex, usable["action_type"], usable["adjustment_factor"])], index=usable.index, dtype=bool)
+                new_reached = usable[(_is_new(usable["ex_date"], b, last) | late).to_numpy(dtype=bool)]
                 self._acts[key] = (usable, ex, reached, new_reached)
         return self._acts[key]
 
@@ -939,7 +947,7 @@ class DerivedChecker:
                 or any(now["columns"][c] != snap["columns"][c] for c in raw_cols):
             return False, "(raw) the adjusted file's unadjusted history differs from the snapshot", {}
         prices = adjusted[raw_cols]
-        before = apply_backward_adjustment(prices, usable[(ex.notna() & (ex <= b)).to_numpy(dtype=bool)])
+        before = apply_backward_adjustment(prices, usable[(ex.notna() & (ex <= b) & ~usable.index.isin(new_reached.index)).to_numpy(dtype=bool)])
         if _digest_frame(*_history(before, cutoff)) != {k: snap[k] for k in ("rows", "columns", "keys")}:
             return False, "(c) without the new action(s) the adjusted history does not reproduce the snapshot", {}
         after = apply_backward_adjustment(prices, reached)
@@ -1069,6 +1077,7 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
         new_actions = new_action_symbols(src.actions_dir, *window)
     by_symbol: dict[str, list[dict]] = {}
     approved_adj: set[str] = set()
+    late: dict[str, set] = {}
     if expected is not None:
         if expected["history_cutoff"] != index["cutoff"]:
             report.failures.append(f"expected-changes history_cutoff {expected['history_cutoff']} differs from the snapshot cutoff {index['cutoff']}")
@@ -1078,8 +1087,12 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             return report
         for e in expected["actions"]:
             by_symbol.setdefault(e["symbol"], []).append(e)
-            if e["adjustment_factor"] is not None:
-                approved_adj.add(e["symbol"])
+            if e["adjustment_factor"] is None:
+                continue
+            if e["ex_date"] <= pd.Timestamp(index["cutoff"]):
+                approved_adj.add(e["symbol"])               # history rows: the owner-approved ADJ_* allowance
+            else:                                           # GUARD-LATE-ROW: no allowance, it must be reproduced
+                late.setdefault(e["symbol"], set()).add((e["ex_date"], e["action_type"], e["adjustment_factor"]))
     reparse_by_sym: dict[str, list] = {}
     rp: frozenset[str] = frozenset()
     if reparse is not None:
@@ -1091,6 +1104,8 @@ def verify(src: Sources, only: list[str] | None = None, skip_db: bool = False, e
             return report
         reparse_by_sym, rp = _reparse_symbols(src.actions_dir, reparse, pd.Timestamp(index["cutoff"]), report)
     checker = DerivedChecker(src, pd.Timestamp(index["cutoff"]), window)
+    checker.late = late
+    new_actions = set(new_actions) | set(late)
     for name in names:
         path = src.out_dir / f"{name}.json"
         if name not in indexed or name not in now_names or not path.exists() or name in exempt_ok:
