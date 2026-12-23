@@ -6,7 +6,7 @@
 The request-level timeouts (body 408, handler 504) are in api/guards.py, inside the application."""
 from __future__ import annotations
 
-OPTIONS = {"timeout_keep_alive": 5, "h11_max_incomplete_event_size": 16 * 1024, "limit_concurrency": 200, "timeout_graceful_shutdown": 10, "backlog": 128}
+OPTIONS = {"timeout_keep_alive": 5, "h11_max_incomplete_event_size": 16 * 1024, "limit_concurrency": 200, "timeout_graceful_shutdown": 10, "backlog": 128, "proxy_headers": False}
 
 
 def main() -> None:
