@@ -440,3 +440,63 @@ def test_the_command_needs_a_fold_and_horizons_to_prepare(capsys):
     err = capsys.readouterr().err
     assert "--fold" in err and "--horizons" in err
     assert P.main(args + ["--fold", "2026", "--horizons", "20"], **deps) == 2 and "2025" in capsys.readouterr().err
+
+
+# ---- R27-FULL: the owner allowed the full prepare (2026-12-23); 2025 stays closed --------------------------------------------------------------
+@pytest.fixture(scope="module")
+def full(tmp_path_factory):
+    """A full folder whose candidates reach into 2025: one decision date in every June from 2016 to 2025."""
+    tmp = tmp_path_factory.mktemp("full")
+    rows = _inputs(tmp).rows
+    last = rows[rows["decision_date"] == rows["decision_date"].max()]
+    later = [last.assign(decision_date=pd.Timestamp(f"{y}-06-02").date(), label_end_date=pd.Timestamp(f"{y}-07-02").date())
+             for y in range(2016, 2026)]
+    b1 = _Seen(pd.concat([rows, *later], ignore_index=True))
+    return tmp, _prepare(tmp, b1=b1), b1
+
+
+def test_a_full_folder_holds_no_label_after_2024_and_the_labeller_sees_no_later_date(full):
+    _, folder, b1 = full
+    years = {(p.parent.name, int(p.stem)) for p in (folder / "labels").rglob("*.parquet")}
+    assert {h for h, _ in years} == {f"h{h}" for h in I.HORIZONS} and max(y for _, y in years) == 2024
+    assert [h for h, _ in b1.labelled] == sorted(I.HORIZONS)
+    assert all(pd.Timestamp(last) < pd.Timestamp("2025-01-01") for _, last in b1.labelled)
+    assert max(pd.Timestamp(last) for _, last in b1.labelled).year == 2024
+    for p in (folder / "labels").rglob("*.parquet"):
+        frame = pd.read_parquet(p)
+        assert not len(frame) or pd.to_datetime(frame["decision_date"]).max() < pd.Timestamp("2025-01-01")
+
+
+@pytest.mark.parametrize("year", F.DECIDE_YEARS)
+def test_a_full_folder_serves_train_val_of_every_fold(full, monkeypatch, year):
+    opened, real = [], I._read_bytes
+    monkeypatch.setattr(I, "_read_bytes", lambda p: (opened.append(Path(p).as_posix()), real(p))[1])
+    inp = I.load(full[1], 20, F.data_end(year), kg_dir=full[0] / "kg_two", labels=True)
+    labels = [int(Path(p).stem) for p in opened if "/labels/" in p]
+    assert max(labels) == year - 1 and not inp.trial
+    assert pd.to_datetime(inp.rows["decision_date"]).max() < F.data_end(year)
+
+
+def test_the_command_prepares_all_folds_only_when_told_to(tmp_path, monkeypatch, capsys):
+    from scripts import prism_fold as P
+    got = []
+    monkeypatch.setattr(P.fold_inputs, "prepare", lambda *a, **k: got.append(k) or tmp_path / "x")
+    deps = dict(check_gates=lambda **k: None, commit=lambda: "abc", tree=dict)
+    args = ["prepare", "--i-am-lead", "--version", "x", "--kg-version", "v1", "--edge-types", "same_sector", "corr_knn", "--horizons", "20", "60"]
+    assert P.main(args, **deps) == 2 and "--all-folds" in capsys.readouterr().err
+    assert P.main(args + ["--all-folds", "--fold", "2016"], **deps) == 2 and "not both" in capsys.readouterr().err
+    assert not got
+    assert P.main(args + ["--all-folds"], **deps) == 0
+    assert P.main(args + ["--fold", "2016"], **deps) == 0
+    assert [(k["fold"], k["horizons"]) for k in got] == [(None, [20, 60]), (2016, [20, 60])]
+
+
+@pytest.mark.parametrize("fold", [2026, 2027])
+def test_the_command_refuses_train_val_of_a_fold_after_2025(tmp_path, capsys, fold):
+    from scripts import prism_fold as P
+    deps = dict(check_gates=lambda **k: pytest.fail("reached the gates"), commit=lambda: "abc", tree=dict,
+                loader=lambda *a, **k: pytest.fail("loaded"), encoder=lambda *a: pytest.fail("encoder"))
+    args = ["train-val", "--fold", str(fold), "--horizon", "20", "--run", "0", "--encoder-manifest", "m.json", "--inputs", str(tmp_path),
+            "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20",
+            "--empty-inputs", "missing", "--device", "cpu", "--out-root", str(tmp_path / "out"), "--i-am-lead"]
+    assert P.main(args, **deps) == 2 and "2025" in capsys.readouterr().err

@@ -6,7 +6,9 @@ ran). The manifest is written last; a folder without one is unfinished and refus
 
 Owner's ruling of 2026-12-23: no label of decision year 2025 or later is simulated or written, whatever is asked. A TRIAL folder (`fold` and
 `horizons` given) holds rows and bars up to that fold's train-val end and labels only for those horizons; it serves coverage alone, which opens
-no label file and needs none.
+no label file and needs none. Later the same day the owner allowed the full prepare ("labels up to 2024 only, 2025 stays closed"): a FULL folder
+(`fold=None`, the command's --all-folds) holds rows and bars before 2026, labels of decision years up to 2024, and serves the stages of folds
+2016 to 2025.
 
 What the labels can and cannot promise: calendar years 2016-2024 are NOT unseen before the decision, since each is the validation year of the next
 fold. Only 2025 stays unopened until the evaluation. What is never seen before the decision is a fold's score against its own test year."""
