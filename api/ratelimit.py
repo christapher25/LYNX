@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-SIGNIN_PREFIXES = ("/v1/auth/", "/v1/recovery/")
+SIGNIN_PREFIXES = ("/v1/auth/", "/v1/recovery/", "/v1/me/")      # /v1/me/: consent, export, deletion (ACCOUNT-1)
 WINDOW_S = 60
 DOWN_RETRY_S = 5.0
 _WARN_EVERY_S = 60.0

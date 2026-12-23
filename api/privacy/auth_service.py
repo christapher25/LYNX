@@ -29,7 +29,8 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyC
 
 from api.auth_types import MAX_ACCESS_TTL_S, AuthRefused, Principal, Settings, TokenPair  # noqa: F401
 from api.privacy import enrolment
-from api.privacy.userstore import (AppUser, AuthChallenge, AuthSession, AuthToken, PasskeyCredential, UserStore, as_utc)
+from api.privacy.userstore import (AppUser, AuthChallenge, AuthSession, AuthToken, PasskeyCredential, UserStore, as_utc,
+                                   KeyShredFailed, UserNotFound)
 
 UTC = timezone.utc
 CHALLENGE_BYTES = 32
@@ -176,10 +177,11 @@ class AuthService:
                                                user_verification=UserVerificationRequirement.REQUIRED)
         return options_to_json(opts)
 
-    def finish_login(self, credential) -> TokenPair:
+    def _verify_assertion(self, credential, purpose: str, bound_user: str | None) -> tuple[str, int, int, int]:
+        """A passkey assertion over a challenge of this purpose: (the credential's user, its row id, the old count, the new count)."""
         d = _credential_dict(credential)
         challenge = _challenge_of(d)
-        self._consume_challenge(challenge, "login", None)
+        self._consume_challenge(challenge, purpose, bound_user)
         with Session(self.engine) as s:
             row = s.execute(select(PasskeyCredential).where(PasskeyCredential.credential_id == d["id"])).scalar_one_or_none()
             if row is None:
@@ -200,6 +202,10 @@ class AuthService:
         new = int(v.new_sign_count)
         if (count or new) and new <= count:                                   # both zero: an authenticator that never counts; anything else must rise
             raise AuthRefused("sign counter did not increase (cloned authenticator?)")
+        return user_id, rid, count, new
+
+    def finish_login(self, credential) -> TokenPair:
+        user_id, rid, count, new = self._verify_assertion(credential, "login", None)
         with Session(self.engine) as s, s.begin():
             if s.execute(update(PasskeyCredential).where(PasskeyCredential.id == rid, PasskeyCredential.sign_count == count)
                          .values(sign_count=new, last_used_at=self.clock())).rowcount != 1:
@@ -207,6 +213,48 @@ class AuthService:
             if s.get(AppUser, user_id) is None:
                 raise AuthRefused("no such user")
             return self._new_session(s, user_id)
+
+    # ------------------------------------------------------------------------------------------------ account deletion (ACCOUNT-1)
+    def begin_deletion(self, user_id: str) -> str:
+        """Options for the fresh passkey check before an account is deleted: a challenge of its own purpose, bound to this user."""
+        with Session(self.engine) as s:
+            held = [PublicKeyCredentialDescriptor(id=base64url_to_bytes(c)) for c in
+                    s.execute(select(PasskeyCredential.credential_id).where(PasskeyCredential.user_id == user_id)).scalars()]
+        opts = generate_authentication_options(rp_id=self.s.rp_id, challenge=self._issue_challenge("delete_account", user_id),
+                                               allow_credentials=held, user_verification=UserVerificationRequirement.REQUIRED)
+        return options_to_json(opts)
+
+    def confirm_deletion(self, user_id: str, credential) -> None:
+        """Deletes the account at once, only on an assertion by one of this user's own passkeys over this user's deletion challenge."""
+        owner, *_ = self._verify_assertion(credential, "delete_account", user_id)
+        if owner != user_id:
+            raise AuthRefused("the passkey belongs to another account")
+        try:
+            self.store.delete_user(user_id, actor="user")
+        except UserNotFound:
+            raise AuthRefused("no such user") from None
+        except KeyShredFailed:                                                # the account is gone; the purge removes the key, and it is logged
+            pass
+
+    # ------------------------------------------------------------------------------------------------ the user's own data (ACCOUNT-1)
+    def export_account(self, user_id: str) -> dict:
+        """Everything held about this user: the registered fields, the consent records, the account events and the passkeys."""
+        try:
+            return {**self.store.export_user(user_id), "passkeys": self.list_credentials(user_id)}
+        except UserNotFound:                                                  # deleted between the token check and here
+            raise AuthRefused("no such user") from None
+
+    def give_consent(self, user_id: str, what: str, version: str) -> None:
+        """One open record per (what, version): saying yes again adds nothing."""
+        held = self.export_account(user_id)["consent"]
+        if not any(c["what"] == what and c["version"] == version and c["withdrawn_at"] is None for c in held):
+            self.store.record_consent(user_id, what, version)
+
+    def withdraw_consent(self, user_id: str, what: str) -> None:
+        try:
+            self.store.withdraw_consent(user_id, what)
+        except UserNotFound:
+            raise AuthRefused("no such user") from None
 
     # ------------------------------------------------------------------------------------------------ tokens
     def _new_session(self, s: Session, user_id: str) -> TokenPair:

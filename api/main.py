@@ -12,6 +12,8 @@ instead of passkeys/Argon2id.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import json
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -149,6 +151,17 @@ class EnrolBody(BaseModel):
 class RefreshBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     refresh_token: str = Field(min_length=1, max_length=512)
+
+
+class ConsentBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    what: Literal["privacy_policy", "terms", "risk_disclosure"]                        # a closed list: consent records are kept for years, so no free text goes in
+    version: str = Field(pattern=r"^[0-9A-Za-z.-]{1,32}$")
+
+
+class WithdrawBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    what: Literal["privacy_policy", "terms", "risk_disclosure"]
 
 
 class _Unavailable(Exception):
@@ -385,6 +398,45 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         if user_id != p.user_id:
             raise _NotFound()
         return {"credentials": need_auth().list_credentials(p.user_id)}
+
+    # ---- ACCOUNT-1: the caller's own consent, data and deletion. The user comes from the access token only (a static token has none: 401);
+    # no route takes a user id.
+    def own(request: Request, action):
+        """action(service, the caller's user id); an account that has just gone is a 401 like any other dead token."""
+        p = principal_of(request)
+        try:
+            return action(need_auth(), p.user_id)
+        except AuthRefused as exc:
+            refused(exc)
+
+    @app.get("/v1/me/consent")
+    def consent_list(request: Request):
+        return {"consent": own(request, lambda svc, uid: svc.export_account(uid))["consent"]}
+
+    @app.post("/v1/me/consent")
+    def consent_give(request: Request, body: ConsentBody):
+        own(request, lambda svc, uid: svc.give_consent(uid, body.what, body.version))
+        return {"status": "recorded"}
+
+    @app.post("/v1/me/consent/withdraw")
+    def consent_withdraw(request: Request, body: WithdrawBody):
+        own(request, lambda svc, uid: svc.withdraw_consent(uid, body.what))
+        return {"status": "withdrawn"}
+
+    @app.get("/v1/me/export")
+    def export(request: Request):
+        return own(request, lambda svc, uid: svc.export_account(uid))
+
+    # BINDING REQUIREMENT (owner, 2026-12-23), for every screen that will ever call the two deletion routes: before the passkey check the user
+    # sees a clear "this cannot be undone" warning and is offered a data export (GET /v1/me/export). No screen exists yet.
+    @app.post("/v1/me/delete/options")
+    def delete_options(request: Request):
+        return JSONResponse(content=json.loads(own(request, lambda svc, uid: svc.begin_deletion(uid))))
+
+    @app.post("/v1/me/delete")
+    def delete_account(request: Request, body: CredentialBody):
+        own(request, lambda svc, uid: svc.confirm_deletion(uid, body.credential))
+        return {"status": "deleted"}
 
     app.add_middleware(Guards)                      # added last = outermost: body size, body and request timeouts come before everything else
     return app
