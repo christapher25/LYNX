@@ -13,6 +13,7 @@ instead of passkeys/Argon2id.
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import date, datetime, timedelta, timezone
 
@@ -164,6 +165,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     503 and only the static token file works. R23-2b: `limiter` is the rate limiter (default: Redis through config.REDIS_URL, built on first use); the body-size and timeout
     guards wrap the whole application."""
     scrubber.install()
+    logging.getLogger("uvicorn.access").disabled = True     # privacy: it holds the visitor's address and the query string
     limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
 
