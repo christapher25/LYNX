@@ -9,12 +9,19 @@ from pathlib import Path
 import os
 import subprocess
 import re
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()  # reads .env if present; never commits secrets
 
 # ── Root ─────────────────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).resolve().parent
+
+# F17: under pytest (also a child process of a test) writes to the real data folders are refused, see write_guard.py.
+# In a normal run nothing is imported or installed.
+if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+    import write_guard
+    write_guard.install(PROJECT_ROOT / "data", PROJECT_ROOT / "logs" / "test_write_guard.log")
 
 # ── Data ─────────────────────────────────────────────────────────
 DATA_ROOT = PROJECT_ROOT / "data"
