@@ -790,11 +790,15 @@ def main(argv=None) -> int:
                 return 0
             daily.write_notice(_today(), "lock", 1, [f"the weekly refresh did not run: the data lock is held by {holder}"], True, daily._now())
             return 1
-        rec.invalidate(f"the weekly run of {_today()} started")
-        rec.drop_daily_checkpoint()
-        update_state(in_progress={"job": "weekly", "day": _today().isoformat(), "step": "running"})
         rc = 1
         try:
+            try:                              # before the first step: a failure here runs nothing, and the owner hears of it
+                rec.invalidate(f"the weekly run of {_today()} started")
+                rec.drop_daily_checkpoint()
+                update_state(in_progress={"job": "weekly", "day": _today().isoformat(), "step": "running"})
+            except Exception as e:
+                logger.error("the weekly refresh did not start: {}: {}", type(e).__name__, e)
+                return rc
             rc = _run(args)
             return rc
         except KeyboardInterrupt:
@@ -806,10 +810,12 @@ def main(argv=None) -> int:
             if rc != 0:
                 changes["last_failure"] = {"job": "weekly", "day": _today().isoformat(), "rc": rc}
             try:
-                update_state(**changes)
-                if rc != 0:
-                    daily.write_notice(_today(), "weekly refresh", rc, list(tail), True, daily._now())
-                else:
+                try:
+                    update_state(**changes)
+                finally:
+                    if rc != 0:               # the notice is written also when the state file cannot be
+                        daily.write_notice(_today(), "weekly refresh", rc, list(tail), True, daily._now())
+                if rc == 0:
                     daily.resolve_notice(_today(), daily._now())
                     if args.downstream and args.only is None:
                         _record_weekly(getattr(args, "skipped", ()))
