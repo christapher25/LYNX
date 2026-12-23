@@ -9,6 +9,9 @@ Rules shared by every builder:
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
+import json
 import os
 import re
 from datetime import date, datetime, timezone
@@ -25,6 +28,7 @@ EDGE_COLUMNS = _BUILT_COLUMNS + ["src_isin", "dst_isin"]        # one schema for
 CORR_WINDOW = 120
 CORR_MIN_VALID = 100
 CORR_K = 8
+SIDECAR_SUFFIX = ".json"
 
 
 def _empty() -> pd.DataFrame:
@@ -254,8 +258,49 @@ def load_promoter_edges(path, built_at=None, code_commit: str = "unknown") -> pd
 
 
 # ---- storage ----------------------------------------------------------------------------------------------
-def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Path:
-    """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file."""
+# ---- the history a build or a run used -------------------------------------------------------------------------------
+RAW_COLUMNS = ("DATE", "OPEN", "HIGH", "LOW", "CLOSE", "VOLUME")     # RAW prices: a later split rescales the ADJ_ ones of the whole past
+
+
+def read_raw(adjusted_dir) -> dict:
+    """{symbol: raw OHLCV frame} from the adjusted files (their unadjusted columns)."""
+    return {f.stem: pd.read_parquet(f, columns=list(RAW_COLUMNS)) for f in sorted(Path(adjusted_dir).glob("*.parquet"))}
+
+
+def read_actions(actions_dir) -> pd.DataFrame:
+    parts = [pd.read_parquet(f, columns=["ex_date", "adjustment_factor"]).assign(symbol=f.stem) for f in sorted(Path(actions_dir).glob("*.parquet"))]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["symbol", "ex_date", "adjustment_factor"])
+
+
+def history_fingerprint(raw: dict, actions: pd.DataFrame, end) -> str:
+    """The hash of the raw price rows and the corporate actions dated BEFORE `end`. Rows, not files, which change with every refresh; a symbol
+    with no row before `end` does not count."""
+    cut = _d(end)
+    h = hashlib.sha256()
+    for sym in sorted(raw):
+        f = raw[sym]
+        days = pd.to_datetime(f["DATE"]).dt.normalize()
+        keep = (days < cut).to_numpy()
+        if not keep.any():
+            continue
+        order = days[keep].to_numpy().argsort(kind="stable")
+        h.update(sym.encode("utf-8") + days[keep].to_numpy().astype("datetime64[D]")[order].astype("int64").tobytes())
+        h.update(f.loc[keep, list(RAW_COLUMNS[1:])].to_numpy("float64")[order].tobytes())
+    a = actions.assign(ex_date=pd.to_datetime(actions["ex_date"]).dt.normalize(), adjustment_factor=actions["adjustment_factor"].astype(float))
+    a = a[a["ex_date"] < cut].sort_values(["symbol", "ex_date", "adjustment_factor"])
+    h.update(a[["symbol", "ex_date", "adjustment_factor"]].to_csv(index=False, date_format="%Y-%m-%d").encode("utf-8"))
+    return h.hexdigest()
+
+
+def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str, *, data_through=None, code_commit: str | None = None,
+                history_fingerprint: str | None = None) -> Path:
+    """Atomic, versioned write to <kg_dir>/edges/<edge_type>__<version>.parquet. Never overwrites an existing file.
+
+    With the three keyword arguments (all or none) a sidecar <file>.json records the file's sha256, the code commit, the last date of the data the
+    build read (`data_through`) and the history fingerprint. read_edges_checked refuses a file without one."""
+    given = [data_through, code_commit, history_fingerprint]
+    if any(v is not None for v in given) and any(v is None for v in given):
+        raise ValueError("a sidecar needs data_through, code_commit and history_fingerprint together")
     for label, name in (("edge_type", edge_type), ("version", version)):
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) or ".." in name:
             raise ValueError(f"{label} {name!r} must be a plain name (letters, digits, _ . -)")
@@ -267,4 +312,28 @@ def write_edges(edges: pd.DataFrame, edge_type: str, kg_dir, version: str) -> Pa
     tmp = path.with_suffix(".parquet.tmp")
     edges.to_parquet(tmp, index=False)
     os.replace(tmp, path)
+    if data_through is not None:
+        side = Path(str(path) + SIDECAR_SUFFIX)
+        rec = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "code_commit": code_commit,
+               "data_through": _d(data_through).date().isoformat(), "history_fingerprint": history_fingerprint}
+        side.with_suffix(".tmp").write_text(json.dumps(rec, sort_keys=True, indent=2), encoding="utf-8")
+        os.replace(side.with_suffix(".tmp"), side)
     return path
+
+
+def read_edges_checked(kg_dir, edge_type: str, version: str, needed_through) -> tuple[pd.DataFrame, Path, dict]:
+    """(edges, file, sidecar) of one prebuilt version. Refused: no sidecar, a file whose hash differs from it, or data that ends before
+    `needed_through` (the edges would silently end early)."""
+    path = Path(kg_dir) / "edges" / f"{edge_type}__{version}.parquet"
+    try:
+        rec = json.loads(Path(str(path) + SIDECAR_SUFFIX).read_text(encoding="utf-8"))
+        sha, through = rec["sha256"], _d(rec["data_through"])
+        data = path.read_bytes()
+        actual = hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError, KeyError) as e:
+        raise ValueError(f"{path.name}: the file or its sidecar is missing or unreadable ({e!r})") from e
+    if actual != sha:
+        raise ValueError(f"{path.name}: the file differs from the hash in its sidecar")
+    if through < _d(needed_through):
+        raise ValueError(f"{path.name}: built from data through {through.date()}, {_d(needed_through).date()} is needed")
+    return pd.read_parquet(io.BytesIO(data)), path, rec      # parsed from the bytes that were hashed

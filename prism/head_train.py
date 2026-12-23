@@ -199,7 +199,8 @@ def write_head_manifest(*, weights_path, models: list, relations: tuple, run: in
         rec["corr_knn_direction"] = corr_knn_direction
     if imputer is not None:
         prep = Path(str(weights_path) + PREP_SUFFIX)
-        prep.write_text(json.dumps({"columns": list(imputer.columns), "medians": imputer.medians, "winsor_lo": winsor.lo, "winsor_hi": winsor.hi},
+        prep.write_text(json.dumps({"columns": list(imputer.columns), "medians": imputer.medians, "winsor_lo": winsor.lo, "winsor_hi": winsor.hi,
+                                    "empty": list(imputer.empty)},
                                    sort_keys=True, indent=2), encoding="utf-8")
         rec.update({"preprocessing_file": prep.name, "preprocessing_sha256": lineage.sha256_file(prep)})
     out.write_text(json.dumps(rec, sort_keys=True, indent=2), encoding="utf-8")
@@ -220,7 +221,7 @@ def load_preprocessing(manifest_path) -> tuple:
     if not prep.is_file() or lineage.sha256_file(prep) != rec["preprocessing_sha256"]:
         raise lineage.LineageError("the saved imputer and winsor bounds are missing or changed")
     d = json.loads(prep.read_text(encoding="utf-8"))
-    return Imputer(tuple(d["columns"]), d["medians"]), Winsor(d["winsor_lo"], d["winsor_hi"])
+    return Imputer(tuple(d["columns"]), d["medians"], tuple(d.get("empty", ()))), Winsor(d["winsor_lo"], d["winsor_hi"])
 
 
 def head_prediction_list(manifest_path, day, x: dict, edges_of_day: dict, *, traded: set, relations: tuple | None = None,
