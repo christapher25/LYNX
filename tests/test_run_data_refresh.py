@@ -1395,3 +1395,25 @@ def test_r26d_another_step_exiting_3_is_still_a_plain_failure(chain):
     finally:
         logger.remove(sink)
     assert any("FAILED (exit 3)" in r for r in rows) and not any("NSE unreachable" in r for r in rows)
+
+
+@pytest.mark.parametrize("broken", ["closing_state_write", "record_write"])
+def test_f15_a_good_weekly_run_whose_closing_write_fails_gives_the_notice(chain, sandbox, monkeypatch, broken):
+    from scripts import run_data_refresh_daily as daily
+    real = rdr.update_state
+
+    def flaky(**changes):
+        if "last_weekly" in changes:
+            raise OSError("state file locked")
+        return real(**changes)
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    if broken == "closing_state_write":
+        monkeypatch.setattr(rdr, "update_state", flaky)
+    else:
+        monkeypatch.setattr(rdr, "_record_weekly", boom)
+    assert rdr.main(["--downstream", "--start", "2026-10-01"]) == 0
+    text = Path(daily.OWNER_FILE).read_text(encoding="utf-8")
+    assert "weekly refresh: closing write" in text and "OSError" in text

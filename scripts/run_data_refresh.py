@@ -820,7 +820,12 @@ def main(argv=None) -> int:
                     if args.downstream and args.only is None:
                         _record_weekly(getattr(args, "skipped", ()))
             except (OSError, UnicodeError) as e:
-                logger.warning("could not write the refresh state, notice or record: {}", e)
+                logger.warning("could not write the refresh state, notice or record: {}: {}", type(e).__name__, e)
+                if rc == 0:               # a good run that could not close: without this nobody hears of it
+                    try:
+                        daily.write_notice(_today(), "weekly refresh: closing write", 1, list(tail), True, daily._now())
+                    except (OSError, UnicodeError) as again:
+                        logger.warning("could not write the notice either: {}", again)
     finally:
         print_refusals()
         lock.release()

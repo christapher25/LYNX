@@ -56,7 +56,10 @@ class M4Provider:
         from the committed NSE holiday list of each year (config.nse_holidays_path); Refused when a list is missing or unusable."""
         if self._sessions is None:
             from scripts import run_m3
-            self._sessions = run_m3.capped_sessions(None)
+            try:
+                self._sessions = run_m3.capped_sessions(None)
+            except ValueError as exc:
+                raise fl.Refused(f"{exc} (nothing was written)") from None
         if upto is None:
             return self._sessions
         return fl.extend_calendar(self._sessions, upto, config.nse_holidays_path)
