@@ -133,7 +133,7 @@ class AuthChallenge(Base):
     """A WebAuthn challenge, kept server-side: single-use (deleted when consumed) with a short expiry. Only the SHA-256 of the challenge is stored."""
     __tablename__ = "auth_challenge"
     challenge_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    purpose: Mapped[str] = mapped_column(String(16))                                              # register | login
+    purpose: Mapped[str] = mapped_column(String(16))                                              # register | login | delete_account
     user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)                        # set for a registration, None for a login
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
