@@ -181,9 +181,16 @@ def span_verbatim(pred: dict, gold: dict) -> tuple[float | None, list]:
     return 1 - len(bad) / len(pred), sorted(bad)
 
 
+def _event_right(g_cls, p_cls) -> list[bool]:
+    """Per item: does the model's event / not-an-event decision equal the gold one? The type does not count. An unanswered item has no predicted
+    row, so it is read as not an event, as for macro-F1."""
+    return [(g == NOT_EVENT) == (p == NOT_EVENT) for g, p in zip(g_cls, p_cls)]
+
+
 # ----------------------------------------------------------------------------------------------------------------- bootstrap
 def bootstrap(gold: dict, pred: dict, *, n: int = BOOTSTRAP_N, seed: int = BOOTSTRAP_SEED) -> dict:
-    """95% percentile intervals over `n` resamples of items with a generator seeded by `seed`: macro-F1, material precision, per-type F1.
+    """95% percentile intervals over `n` resamples of items with a generator seeded by `seed`: macro-F1, material precision, per-type F1,
+    event-or-not accuracy.
     The class set is fixed from the full sample (a class is not re-qualified inside a resample)."""
     ids, g_cls, p_cls, g_mat, p_mat = _arrays(gold, pred)
     kept, _, pg, pp = pool_classes(g_cls, p_cls)
@@ -210,7 +217,7 @@ def bootstrap(gold: dict, pred: dict, *, n: int = BOOTSTRAP_N, seed: int = BOOTS
         mp = np.where(den > 0, num / den, np.nan)
     ci = lambda a: [float(np.nanpercentile(a, 2.5)), float(np.nanpercentile(a, 97.5))] if np.isfinite(a).any() else [None, None]   # noqa: E731
     return {"macro_f1": ci(macro), "material_precision": ci(mp), "per_type_f1": {c: ci(per[k]) for k, c in enumerate(CLASSES)},
-            "resamples": n, "seed": seed}
+            "event_accuracy": ci(w @ np.array(_event_right(g_cls, p_cls), float) / len(ids)), "resamples": n, "seed": seed}
 
 
 # ----------------------------------------------------------------------------------------------------------------- report and bar
@@ -226,7 +233,7 @@ def evaluate(gold: dict, pred: dict, *, n_boot: int = BOOTSTRAP_N) -> dict:
         intervals["per_type_f1"][c] = None
     return {"items": len(ids), "macro_f1": macro_f1(g_cls, p_cls), "macro_classes": kept, "excluded_classes": excluded, "not_evaluated": small,
             "per_type": types, "material_precision": mp, "material_predicted": n_mat, "span_verbatim": sv, "span_failures": bad,
-            "intervals": intervals}
+            "intervals": intervals, "event_accuracy": float(np.mean(_event_right(g_cls, p_cls)))}       # reported only; pass_bar never reads it
 
 
 RUN_KEYS = ("input_sha256", "template_sha256", "settings_sha256", "model")

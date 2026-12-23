@@ -82,6 +82,8 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
         bar["overall"] = "VOID"                  # LLM_PREREG section 5: a second opening voids the verdict
     report["pass_bar"], report["second_opening"], report["annotators"] = bar, bool(earlier), annotators
     report["split_sha256"] = split["sha256"]
+    report["event_type_rule"] = (f"A type with fewer than {ev.MIN_GOLD} test items never becomes a separate feature; it may only enter pooled "
+                                 "with other types (owner, LLM_PREREG section 9).")
     if statuses is not None:
         report["unanswered"] = ev.unanswered_report(gold, pred, statuses)
     if run is not None:
@@ -97,7 +99,14 @@ def main(argv=None, *, invariance_changes=None, commit=None, log_path=None, spli
             print(json.dumps(report, indent=1, sort_keys=True, default=str))
     print(f"macro-F1 {report['macro_f1']:.3f} (classes {report['macro_classes']}; excluded with counts {report['excluded_classes']})")
     print(f"material precision {report['material_precision']} (n={report['material_predicted']})  span verbatim {report['span_verbatim']}  bar {bar}")
+    low, high = report["intervals"]["event_accuracy"]
+    silent = (f"{sum(report['unanswered']['counts'].values())} unanswered, read as not an event" if statuses is not None
+              else "unanswered count unknown (no --ledger)")
+    interval = "no interval" if low is None else f"95% {low:.3f}-{high:.3f}"
+    print(f"event or not: accuracy {report['event_accuracy']:.3f} ({interval}), n={report['items']} items; {silent}; "
+          "reported only, not part of the pass bar")
     print(f"not evaluated (fewer than {ev.MIN_GOLD} gold items): {', '.join(report['not_evaluated']) or 'none'}")
+    print(report["event_type_rule"])
     if statuses is not None:
         u = report["unanswered"]
         print(f"unanswered {u['counts']} (gold non-events among them: {u['gold_non_event']}); macro-F1 counting them wrong "
