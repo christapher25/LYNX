@@ -9,7 +9,12 @@ import { behindProxy, visitorAddress } from "./lib/visitor.ts";
 
 const refresh = createRefresher();
 
-export function securityHeaders(nonce: string, dev: boolean): Record<string, string> {
+/** HSTS only for a production build whose request came over HTTPS (the proxy in front says so; a browser ignores it over plain HTTP). */
+export function hsts(env: string | undefined, forwardedProto: string | null): boolean {
+  return env === "production" && forwardedProto === "https";
+}
+
+export function securityHeaders(nonce: string, dev: boolean, secure: boolean): Record<string, string> {
   const csp = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}'${dev ? " 'unsafe-eval'" : ""}`,
@@ -27,6 +32,8 @@ export function securityHeaders(nonce: string, dev: boolean): Record<string, str
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",   // not a stricter policy: that makes browsers send Origin: null on form posts (sign-in refused)
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    ...(secure ? { "Strict-Transport-Security": "max-age=63072000; includeSubDomains" } : {}),
   };
 }
 
@@ -44,7 +51,8 @@ export function proxy(request: NextRequest): NextResponse | Promise<NextResponse
 
 function respond(request: NextRequest, refreshed?: Refreshed): NextResponse {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
-  const headers = securityHeaders(nonce, process.env.NODE_ENV === "development");
+  const headers = securityHeaders(
+    nonce, process.env.NODE_ENV === "development", hsts(process.env.NODE_ENV, request.headers.get("x-forwarded-proto")));
   if (refreshed?.kind === "ok") request.cookies.set(COOKIE, encodeURIComponent(refreshed.pair.access_token));
   const forwarded = new Headers(request.headers);
   forwarded.set("Content-Security-Policy", headers["Content-Security-Policy"]!);

@@ -163,11 +163,11 @@ test("signInError: known keys give their text; inherited or unknown keys give no
 });
 
 for (const detail of ["__proto__", "constructor", "toString"]) {
-  test(`503 with the detail ${detail} gives the generic text with the detail, never an inherited value`, () => {
+  test(`503 with the detail ${detail} gives the fixed generic text, never an inherited value`, () => {
     const m = pageModel("summary", { kind: "unavailable", detail });
     assert.equal(m.kind, "message");
     if (m.kind !== "message") return;
     assert.equal(typeof m.text, "string");
-    assert.ok(m.text.startsWith(MESSAGES.unavailable.text) && m.text.includes(detail));
+    assert.equal(m.text, MESSAGES.unavailable.text);          // an unknown text is never shown (SEC-FIX-2b)
   });
 }

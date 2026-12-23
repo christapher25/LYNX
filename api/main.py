@@ -30,7 +30,7 @@ from api.auth import load_token_hashes, lookup_tier, parse_bearer, tier_allows
 from api import ratelimit
 from api.auth_types import AuthRefused, Principal, TokenPair
 from api.disclaimer import DISCLAIMER
-from api.guards import Guards
+from api.guards import Guards, security_headers
 from api.privacy import scrubber
 from api.snapshot import Gate, Snapshot, load_snapshot, load_trusted_keys
 
@@ -178,6 +178,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     guards wrap the whole application."""
     scrubber.install()
     static_tokens = config.LYNX_ENV != "production"          # an unknown value of LYNX_ENV raises here, at start
+    production = config.LYNX_ENV == "production"          # an unknown LYNX_ENV raises here, at start
     limit = ratelimit.Limiter(ratelimit.LazyStore()) if limiter is _FROM_CONFIG else limiter
     app = FastAPI(title="LYNX read-only signals", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -253,7 +254,9 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
     async def _server_error(request: Request, exc: Exception):
         """DATA-8: a generic 500 body, with no stack trace and no personal value. The detail goes to the log through the scrubber (installed by create_app)."""
         logger.opt(exception=exc).error("api {} {} -> 500 unhandled error", request.method, request.url.path)
-        return JSONResponse(status_code=500, content={"detail": "internal error"}, headers={"Cache-Control": "no-store"})
+        response = JSONResponse(status_code=500, content={"detail": "internal error"}, headers={"Cache-Control": "no-store"})
+        response.raw_headers.extend(security_headers(request.scope, production))   # this handler answers outside every middleware
+        return response
 
     def require(tier: str):
         def dep(request: Request) -> Snapshot:
@@ -439,7 +442,7 @@ def create_app(snapshot_path=_FROM_CONFIG, token_hashes_path=_FROM_CONFIG, allow
         own(request, lambda svc, uid: svc.confirm_deletion(uid, body.credential))
         return {"status": "deleted"}
 
-    app.add_middleware(Guards)                      # added last = outermost: body size, body and request timeouts come before everything else
+    app.add_middleware(Guards, production=production)   # added last = outermost: body size and timeouts come first; APP-2 headers on every answer
     return app
 
 
