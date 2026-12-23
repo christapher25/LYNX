@@ -305,8 +305,8 @@ def test_the_signing_key_with_crlf_or_spaces_loads_and_a_short_or_garbled_one_re
 def test_the_cli_refuses_with_exit_2_and_writes_nothing_when_the_key_file_is_missing_or_the_key_id_is_unset(log, tmp_path, monkeypatch):
     import config
     from scripts import export_snapshot as cli
-    monkeypatch.setattr(config, "SNAPSHOT_SIGNING_KEY_FILE", None, raising=False)
-    monkeypatch.setattr(config, "SNAPSHOT_KEY_ID", None, raising=False)
+    monkeypatch.delenv("SNAPSHOT_SIGNING_KEY_FILE", raising=False)          # config reads it from the environment; setattr would leave a real attribute behind
+    monkeypatch.delenv("SNAPSHOT_KEY_ID", raising=False)          # config reads it from the environment; setattr would leave a real attribute behind
     assert cli.main(["--decision-date", "2027-01-08", "--out", str(tmp_path / "o.json")], log=log) == 2
     assert not (tmp_path / "o.json").exists()
 
