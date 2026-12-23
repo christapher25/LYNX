@@ -1,0 +1,117 @@
+"""DECIDE-GATE: the refresh's own record of a finished run, and the question the forward log asks before it reads the data.
+
+A run that starts writing removes the record; only a run that finished (history guard passed) writes it, last and atomically, with a hash
+of every file the forward log's inputs are built from. So a half-finished chain, a failed or killed later run, or any later change to a
+block leaves no usable evidence. Holiday runs write nothing."""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, timedelta
+from pathlib import Path
+
+import pandas as pd
+
+from scripts import run_data_refresh as rdr
+
+RECORD_NAME = "data_refresh_record.json"
+DAILY_CHECKPOINT = "data_refresh_daily_checkpoint.json"
+# step name -> folder under the state folder (PROCESSED_DATA_DIR); the block steps of the downstream chain, then adjusted and universe
+OUTPUT_DIRS = {"delivery": "features/delivery", "pledging": "features/pledging", "circuits": "features/circuits", "fno": "features/fno",
+               "flows": "features/flows", "breadth": "features/breadth"}
+INPUT_DIRS = {"adjusted": "adjusted", "universe": "universe", **OUTPUT_DIRS}
+
+
+def _hashes(folder: Path) -> dict:
+    out = {}
+    for f in sorted(folder.glob("*.parquet")):
+        with open(f, "rb") as fh:
+            out[f.name] = hashlib.file_digest(fh, "sha256").hexdigest()
+    return out
+
+
+def current_files() -> dict:
+    return {name: _hashes(rdr.state_dir() / sub) for name, sub in INPUT_DIRS.items()}
+
+
+def read() -> dict:
+    try:
+        data = json.loads((rdr.state_dir() / RECORD_NAME).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _put(name: str, value: dict) -> None:
+    rdr.atomic_write_text(rdr.state_dir() / name, json.dumps(value, indent=1, sort_keys=True))
+
+
+def invalidate(why: str) -> None:
+    """A run that is about to write: whatever was proven before is no longer proven."""
+    _put(RECORD_NAME, {"invalid": why})
+
+
+def drop_daily_checkpoint() -> None:
+    """The day's completed steps may have been overwritten since: a retry redoes them."""
+    _put(DAILY_CHECKPOINT, {})
+
+
+def note_daily_write() -> None:
+    """A daily run rewrites what a part-finished weekly run had built. The weekly checkpoint's key carries this count, so that run's retry
+    no longer matches its checkpoint and redoes its steps (the file itself is not touched)."""
+    rdr.update_state(daily_writes=int(rdr.read_state().get("daily_writes") or 0) + 1)
+
+
+def write(day: date, job: str, lost: list | None = None) -> None:
+    _put(RECORD_NAME, {"day": str(day), "job": job, "guard": "passed", "lost": list(lost or []), "files": current_files()})
+
+
+def missing_sessions(upto: date) -> list[date]:
+    """Sessions of the committed calendar through `upto` with no bhavcopy file, from the first file on disk in the years that have a
+    committed list (earlier history has none to compare with)."""
+    from scripts import run_data_refresh_daily as daily          # its nse_holidays_path is the one the daily run reads
+    from vanta import forward_log as fl
+    have = {p.stem for p in Path(rdr.DATA_DIRS["bhavcopy"]).glob("*.parquet")}
+    year = next((y for y in range(2016, upto.year + 1) if daily.nse_holidays_path(y).exists()), upto.year)
+    on_disk = sorted(d for d in have if str(year) <= d <= str(upto))
+    if not on_disk:
+        return []
+    first = pd.Timestamp(on_disk[0])
+    calendar = fl.extend_calendar(pd.DatetimeIndex([first]), pd.Timestamp(upto), daily.nse_holidays_path)
+    return [d.date() for d in calendar if str(d.date()) not in have]
+
+
+def problem(day=None, at_least: bool = False) -> tuple[str | None, list]:
+    """(why the data must not be read, or None; the sources recorded as lost). `day`: the decision session, whose own refresh must be on
+    record (`at_least`: that day's or a later one). Without a day any finished, intact record will do."""
+    day = None if day is None else pd.Timestamp(day).date()
+    r = read()
+    if not r.get("day") or r.get("guard") != "passed" or not isinstance(r.get("files"), dict):
+        state = rdr.read_state()
+        last = state.get("in_progress") or state.get("last_failure") or {}
+        hint = f" (last run: {last.get('job', 'daily')} {last.get('day')}, step {last.get('step')})" if last else ""
+        return f"no finished refresh with a passed history guard is on record{hint}: {r.get('invalid') or 'no record file'}", []
+    have = date.fromisoformat(r["day"])
+    if day is not None and (have < day if at_least else have != day):
+        return f"the finished refresh on record is for {have}, not for {day}", []
+    try:
+        holes = missing_sessions(day or have)
+    except Exception as exc:                                    # noqa: BLE001 - an unreadable calendar is a refusal, never a pass
+        return f"the session calendar cannot be read: {exc}", []
+    if holes:
+        return f"no bhavcopy on disk for session(s) {', '.join(map(str, holes[:10]))}", []
+    now = current_files()
+    for name in INPUT_DIRS:
+        was = r["files"].get(name) or {}
+        if not was:
+            return f"{name}: the finished refresh left no file there", []
+        if now[name] != was:
+            changed = sorted(set(now[name].items()) ^ set(was.items()))
+            return f"{name}: files changed after the finished refresh ({', '.join(sorted({f for f, _ in changed})[:5])})", []
+    return None, list(r.get("lost") or [])
+
+
+def intact(day: date) -> bool:
+    """The record is for `day` and every file is as that run left it: the day needs no second run."""
+    r = read()
+    return r.get("day") == str(day) and r.get("files") == current_files()

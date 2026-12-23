@@ -38,3 +38,12 @@ def trust_test_key(monkeypatch):
     from pathlib import Path
     monkeypatch.setattr(snapshot_module, "ALLOW_TEST_KEYS", True)
     monkeypatch.setattr(config, "SNAPSHOT_TRUSTED_KEYS_PATH", Path(__file__).parent / "fixtures" / "snapshots" / "TEST_PUBLIC_KEY.json", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _owner_file_in_tmp(tmp_path_factory, monkeypatch):
+    """DECIDE-GATE: a failed refresh writes a notice to the owner's file, weekly runs too; no test may reach the real one."""
+    from scripts import run_data_refresh_daily as daily
+    owner = tmp_path_factory.mktemp("owner") / "OWNER.md"
+    owner.write_text("# OWNER NOTES\n", encoding="utf-8")
+    monkeypatch.setattr(daily, "OWNER_FILE", str(owner))

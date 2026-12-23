@@ -63,6 +63,8 @@ def world(tmp_path, monkeypatch):
             return out
         return fit
     monkeypatch.setattr(bl, "make_fit_fn", fake_make_fit_fn)
+    # DECIDE-GATE: synthetic folders have no refresh record; the gate has its own tests (tests/test_DECIDE_GATE.py)
+    monkeypatch.setattr(rfl.M4Provider, "require_refresh", lambda self, *a, **k: [])
     monkeypatch.setattr(config, "nse_holidays_path", lambda year: tmp_path / "docs" / f"nse_holidays_{int(year)}.json")
     write_list(tmp_path)
     return type("W", (), {"set_files": staticmethod(set_files), "tmp": tmp_path, "monkeypatch": monkeypatch})
