@@ -5,7 +5,7 @@ type MessageModel = Extract<PageModel, { kind: "message" }>;
 /** One state (not signed in, 401, 403, 503, network, not configured, unusable answer): its own text and no data. */
 export default function Message({ model }: { model: MessageModel }) {
   return (
-    <section className="message" aria-labelledby="message-title" data-state={model.key}>
+    <section className="message" role={model.key === "signed_out" ? undefined : "alert"} aria-labelledby="message-title" data-state={model.key}>
       <h2 id="message-title">{model.title}</h2>
       <p>{model.text}</p>
       {model.key === "unauthorized" ? (

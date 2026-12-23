@@ -1,3 +1,4 @@
+import { detailHref } from "../lib/detail.ts";
 import type { WatchRowView } from "../lib/views.ts";
 
 /** Every watchlist row in the API's sequence. Entry and exit rules appear only when the API sent them; each row's disclaimer is shown in
@@ -21,7 +22,7 @@ export default function WatchlistTable({ rows }: { rows: WatchRowView[] }) {
         {rows.map((row, i) => (
           <tbody key={`${row.symbol}-${row.horizon}-${i}`}>
             <tr>
-              <th scope="row">{row.symbol}</th>
+              <th scope="row"><Symbol row={row} /></th>
               <td>{row.horizon}</td>
               <td>{row.rank}</td>
               <td>{row.percentile}</td>
@@ -37,4 +38,10 @@ export default function WatchlistTable({ rows }: { rows: WatchRowView[] }) {
       </table>
     </div>
   );
+}
+
+function Symbol({ row }: { row: WatchRowView }) {
+  const href = detailHref("watchlist", row.symbol, row.horizon);
+  if (!href) return row.symbol;
+  return <a href={href}>{row.symbol}<span className="sr-only">{`, horizon ${row.horizon} sessions, details`}</span></a>;
 }

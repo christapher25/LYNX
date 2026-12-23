@@ -21,13 +21,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               <li><a href="/summary">Summary</a></li>
               <li><a href="/signals">Signals</a></li>
               <li><a href="/watchlist">Watchlist</a></li>
+              <li><a href="/settings">Settings</a></li>
             </ul>
           </nav>
           <form className="inline" method="post" action="/api/session/signout">
             <button type="submit">Sign out</button>
           </form>
         </header>
-        <main id="content">{children}</main>
+        <main id="content" tabIndex={-1}>{children}</main>
       </body>
     </html>
   );
