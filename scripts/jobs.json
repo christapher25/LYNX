@@ -937,6 +937,14 @@
       "max_hours": 3,
       "log_dir": "logs/jobs"
     },
+    "prism_pretrain_fold2017": {
+      "description": "R27 PRISM encoder pretraining, fold 2017, on corrected prices: warm start from the finished fold 2016 (run folder 20261223_115254), new windows plus 20% replay, 5 epochs, peak lr 1e-4 (PRISM_PREREG section 2, frozen). Never while a data job runs, never 20:30-23:00 IST. If it stops: resume once from its checkpoint, then report. Owner's one-night approval of 2026-12-22, item b.",
+      "module": "scripts.prism_pretrain",
+      "args": ["--fold", "2017", "--parent-dir", "data/processed/prism/fold2016/20261223_115254", "--i-am-lead"],
+      "resume_args": ["--fold", "2017", "--parent-dir", "data/processed/prism/fold2016/20261223_115254", "--i-am-lead", "--resume"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
     "sec_names_crawl": {
       "description": "SEC-NAMES full crawl (owner item AK, approved 2026-12-16): the company name on each date from NSE's daily security list, for the 1,733 sessions data/raw/sec_list holds, at least 3 s between requests, nsearchives.nseindia.com only. Writes only data/raw/sec_names. Resumable: a rerun skips stored dates and tries failed dates last. The script refuses to run 20:30-23:00 IST and stops there with exit 3. LEAD added it 2026-12-22; for the owner to commit before any start.",
       "module": "data.ingest_sec_names",
