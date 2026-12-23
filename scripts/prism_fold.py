@@ -1,6 +1,7 @@
 """R27-FOLD: the command that runs one stage of a P3 fold (prism/fold.py). A real run is LEAD's: it needs the owner's D-10 and D-11 and a job entry.
 
-    python -m scripts.prism_fold prepare   --version N --kg-version V --i-am-lead          once; writes PRISM_DIR/inputs/N
+    python -m scripts.prism_fold prepare   --version N --kg-version V --fold 2016 --horizons 20 --i-am-lead
+                                           writes PRISM_DIR/inputs/N, a TRIAL folder for coverage only; never a 2025 label
     python -m scripts.prism_fold coverage  --inputs F --fold Y --horizon h --run r --encoder-manifest P --edge-types same_sector corr_knn
                                            --corr-direction target_to_source --i-am-lead
     python -m scripts.prism_fold train-val ... the same, with --atr-definition wilder20 --empty-inputs missing
@@ -112,6 +113,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--run", type=int, choices=range(head_train.RUNS))
     ap.add_argument("--encoder-manifest", type=Path)
     ap.add_argument("--kg-version", help="prepare only: the version of the built edge files")
+    ap.add_argument("--horizons", type=int, nargs="+", choices=[5, 20, 60], help="prepare only: the label horizons to write; no default")
     ap.add_argument("--version", help="prepare only: the name of the new frozen folder; an existing one is refused")
     ap.add_argument("--inputs", type=Path, help="the frozen folder prepare wrote; every stage after it needs it")
     ap.add_argument("--kg-dir", type=Path, default=None, help="default: config.KG_DIR")
@@ -139,15 +141,16 @@ def main(argv=None, *, check_gates=gates.check_gates, commit=commit_of_clean_tre
     try:
         if args.stage == "prepare":
             head = commit()                  # change d: prepare refuses a tree with changes
-            missing = [n for n in ("version", "kg_version") if getattr(args, n) is None]
+            missing = [n for n in ("version", "kg_version", "fold", "horizons") if getattr(args, n) is None]
             if missing:
                 raise F.FoldRefusal(f"prepare needs: {', '.join('--' + n.replace('_', '-') for n in missing)}")
             _check_edge_types(args.edge_types)
+            fold_inputs.check_scope(args.fold, args.horizons)
             check_gates(need_gpu=False, real_fold=True)
             from scripts import run_m4 as b1
             folder = fold_inputs.prepare(config.PRISM_DIR / "inputs", args.version, b1=b1, adjusted_dir=config.ADJUSTED_PRICES_DIR,
                                          actions_dir=config.CORPORATE_ACTIONS_DIR, kg_dir=kg_dir, kg_version=args.kg_version,
-                                         relations=args.edge_types, code_commit=head, tree=tree)
+                                         relations=args.edge_types, code_commit=head, tree=tree, fold=args.fold, horizons=args.horizons)
             logger.info("inputs frozen in {}", folder)
             return 0
         if args.stage == "decide":

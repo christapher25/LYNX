@@ -4,6 +4,10 @@
 one label file per horizon and DECISION YEAR, with a manifest (sha256 per file, history fingerprints, the edge files it checked, the code that
 ran). The manifest is written last; a folder without one is unfinished and refused, never repaired. `load` is what every later stage reads.
 
+Owner's ruling of 2026-12-23: no label of decision year 2025 or later is simulated or written, whatever is asked. A TRIAL folder (`fold` and
+`horizons` given) holds rows and bars up to that fold's train-val end and labels only for those horizons; it serves coverage alone, which opens
+no label file and needs none.
+
 What the labels can and cannot promise: calendar years 2016-2024 are NOT unseen before the decision, since each is the validation year of the next
 fold. Only 2025 stays unopened until the evaluation. What is never seen before the decision is a fold's score against its own test year."""
 from __future__ import annotations
@@ -29,6 +33,7 @@ from prism import fold as F
 PREPARE_END = F.data_end(F.DECIDE_YEARS[-1] + 1)        # no decision on or after this enters the folder
 LAST_HISTORY_YEAR = 2027                                # the test stage of the 2026 fold reads up to 1 January 2027
 HORIZONS = (5, 20, 60)
+SEALED = F.data_end(F.DECIDE_YEARS[-1])                 # owner 2026-12-23: no label of a decision on or after 1 January 2025 is made
 MANIFEST = "manifest.json"
 INPUT_FILES = ("rows.parquet", "sessions.parquet", "bars.parquet")
 KEYS = ["decision_date", "symbol"]
@@ -63,14 +68,14 @@ def _silent():
         logger.enable("")
 
 
-def _write_bars(adjusted_dir, path: Path) -> int:
-    """The adjusted bars before PREPARE_END, one symbol at a time."""
+def _write_bars(adjusted_dir, path: Path, end) -> int:
+    """The adjusted bars before `end`, one symbol at a time."""
     writer, n = None, 0
     cols = list(corpus.NSE_COLUMNS)
     for f in sorted(Path(adjusted_dir).glob("*.parquet")):
         df = pd.read_parquet(f, columns=cols)
         df = df.assign(**{c: df[c].astype("float64") for c in cols[1:]}, DATE=pd.to_datetime(df["DATE"]).astype("datetime64[ns]"))
-        df = df[df["DATE"] < PREPARE_END].assign(symbol=f.stem)[["symbol", *cols]]
+        df = df[df["DATE"] < end].assign(symbol=f.stem)[["symbol", *cols]]
         if not len(df):
             continue
         table = pa.Table.from_pandas(df, preserve_index=False)
@@ -99,8 +104,20 @@ def _check_edges(kg_dir, kg_version: str, relations, last_day, raw, actions) -> 
     return out
 
 
-def prepare(root, version: str, *, b1, adjusted_dir, actions_dir, kg_dir, kg_version: str, relations, code_commit: str, tree) -> Path:
-    """Write the frozen folder <root>/<version> and return it. Never overwrites. Nothing about a label is logged, returned or recorded."""
+def check_scope(fold, horizons) -> None:
+    """A trial's fold and horizons. A fold after the last decide year would need 2025 labels."""
+    if fold is not None and fold > F.DECIDE_YEARS[-1]:
+        raise F.FoldRefusal(f"fold {fold} would need labels of 2025 or later: they stay unopened (owner, 2026-12-23)")
+    if not horizons or set(horizons) - set(HORIZONS):
+        raise F.FoldRefusal(f"horizons must be among {HORIZONS}")
+
+
+def prepare(root, version: str, *, b1, adjusted_dir, actions_dir, kg_dir, kg_version: str, relations, code_commit: str, tree, fold: int | None,
+            horizons) -> Path:
+    """Write the frozen folder <root>/<version> and return it. Never overwrites. Nothing about a label is logged, returned or recorded.
+    `fold` given: a trial folder, cut at that fold's train-val end. `fold=None`: all folds."""
+    check_scope(fold, horizons)
+    end = PREPARE_END if fold is None else F.data_end(fold)
     final = Path(root) / version
     work = final.with_name(final.name + ".partial")
     if final.exists() or work.exists():
@@ -113,7 +130,10 @@ def prepare(root, version: str, *, b1, adjusted_dir, actions_dir, kg_dir, kg_ver
     with b1.routed(False):
         everything = b1._candidates(sessions)
         panel, cols = b1._features(everything, sessions)
-        cands = everything[everything["decision_date"] < PREPARE_END].reset_index(drop=True)
+        cands = everything[everything["decision_date"] < end].reset_index(drop=True)
+        to_label = cands[cands["decision_date"] < SEALED]          # cut BEFORE the labeller
+        if not len(to_label):
+            raise F.FoldRefusal(f"no candidate before {end.date()} to label")
         rows = cands[KEYS].merge(panel[KEYS + [c for c in cols if c in panel]], on=KEYS, how="left", validate="one_to_one")
         del panel
 
@@ -129,16 +149,16 @@ def prepare(root, version: str, *, b1, adjusted_dir, actions_dir, kg_dir, kg_ver
 
         raw, actions = kg_edges.read_raw(adjusted_dir), kg_edges.read_actions(actions_dir)
         history = history_of(adjusted_dir, actions_dir, raw, actions)
-        last_day = max(s for s in pd.to_datetime(sessions) if s < PREPARE_END)
+        last_day = max(s for s in pd.to_datetime(sessions) if s < end)
         edge_files = _check_edges(kg_dir, kg_version, relations, last_day, raw, actions)
         del raw
-        counts["bars.parquet"] = _write_bars(adjusted_dir, work / "bars.parquet")
+        counts["bars.parquet"] = _write_bars(adjusted_dir, work / "bars.parquet", end)
 
-        years = range(int(cands["decision_date"].dt.year.min()), PREPARE_END.year)
-        for h in HORIZONS:
+        years = range(int(to_label["decision_date"].dt.year.min()), min(end, SEALED).year)
+        for h in sorted(horizons):
             try:
                 with _silent():      # A1.1 step 3, "exactly M4's labels": B1's labeller, then its impact floor, as scripts/prism_fold.b1_rows
-                    base = b1.run_m3._apply_impact(b1._labels(cands, h, sessions), "floor")
+                    base = b1.run_m3._apply_impact(b1._labels(to_label, h, sessions), "floor")
                     out = base[KEYS + ["label_end_date", "y_net"]]
                 (work / f"labels/h{h}").mkdir(parents=True)
                 for y in years:
@@ -148,7 +168,8 @@ def prepare(root, version: str, *, b1, adjusted_dir, actions_dir, kg_dir, kg_ver
                 raise F.FoldRefusal(f"prepare: the labels for h={h} failed ({type(e).__name__}); run B1's labeller by hand to see why") from None
 
     files = {p.relative_to(work).as_posix(): lineage.sha256_file(p) for p in sorted(work.rglob("*")) if p.is_file()}
-    doc = {"format": 1, "files": files, "row_counts": counts, "history": history, "kg_version": kg_version, "relations": sorted(relations),
+    scope = {"fold": fold, "end": str(end.date()), "horizons": sorted(horizons), "trial": fold is not None}
+    doc = {"format": 2, "scope": scope, "files": files, "row_counts": counts, "history": history, "kg_version": kg_version, "relations": sorted(relations),
            "edge_files": edge_files, "code_commit": code_commit, "code": code}      # the code is recorded, never compared (change b)
     F._atomic(work / MANIFEST, json.dumps(doc, sort_keys=True, indent=2))
     os.replace(work, final)
@@ -161,7 +182,7 @@ def _read_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def _manifest(folder: Path) -> tuple[dict, str]:
+def _manifest(folder: Path, labels: bool = True) -> tuple[dict, str]:
     import hashlib
     try:
         data = _read_bytes(folder / MANIFEST)
@@ -170,8 +191,11 @@ def _manifest(folder: Path) -> tuple[dict, str]:
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise F.FoldRefusal(f"{folder}: no readable manifest, the folder is unfinished or not one of prepare's ({type(e).__name__})") from e
     there = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()} - {MANIFEST}
-    if there != set(files):
-        raise F.FoldRefusal(f"{folder}: missing {sorted(set(files) - there)[:3]}, extra {sorted(there - set(files))[:3]} against the manifest")
+    absent = set(files) - there
+    if not labels:          # a stage that reads no label does not need the label files (owner, 2026-12-23)
+        absent = {f for f in absent if not f.startswith("labels/")}
+    if absent or there - set(files):
+        raise F.FoldRefusal(f"{folder}: missing {sorted(absent)[:3]}, extra {sorted(there - set(files))[:3]} against the manifest")
     return doc, hashlib.sha256(data).hexdigest()
 
 
@@ -195,9 +219,18 @@ def load(folder, horizon: int, end, *, kg_dir, labels: bool, with_rows: bool = T
     (train-val), and only for decision years before `end`. The session calendar is returned whole: B1's fold function needs a session after the
     test year, and a calendar says nothing about prices."""
     folder, end = Path(folder), pd.Timestamp(end)
-    doc, sha = _manifest(folder)
+    doc, sha = _manifest(folder, labels)
+    scope = doc.get("scope")
+    if not scope:
+        raise F.FoldRefusal(f"{folder}: the manifest records no scope")
+    if end > pd.Timestamp(scope["end"]):
+        raise F.FoldRefusal(f"{folder} ends at {scope['end']}: this stage needs data up to {end.date()}")
+    if horizon not in scope["horizons"]:
+        raise F.FoldRefusal(f"{folder} holds horizon(s) {scope['horizons']}, not horizon {horizon}")
+    if scope["trial"] and labels:
+        raise F.FoldRefusal(f"{folder} is a trial folder: it serves coverage only")
     frozen = dict(raw={}, actions=pd.DataFrame(columns=["symbol", "ex_date", "adjustment_factor"]), history=doc["history"],
-                  edge_shas=doc["edge_files"], manifest_sha=sha)
+                  edge_shas=doc["edge_files"], manifest_sha=sha, trial=scope["trial"])
     if not with_rows:
         return F.FoldInputs([], pd.DataFrame(), [], {}, traded={}, kg_dir=Path(kg_dir), kg_version=doc["kg_version"], **frozen)
     sessions = [d.date() for d in _frame(folder, doc, "sessions.parquet")["session"]]
@@ -206,7 +239,7 @@ def load(folder, horizon: int, end, *, kg_dir, labels: bool, with_rows: bool = T
     cols = [c for c in rows.columns if c not in (*KEYS, "atr_pct_20")]
     if labels:
         first = int(rows["decision_date"].dt.year.min())
-        lab = pd.concat([_frame(folder, doc, label_file(horizon, y)) for y in range(first, end.year)], ignore_index=True)
+        lab = pd.concat([_frame(folder, doc, label_file(horizon, y)) for y in range(first, min(end, SEALED).year)], ignore_index=True)
         rows = rows.merge(lab, on=KEYS, how="left", validate="one_to_one")
 
     bars = _frame(folder, doc, "bars.parquet")

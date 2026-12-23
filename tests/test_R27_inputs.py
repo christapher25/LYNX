@@ -48,7 +48,7 @@ def _kg(tmp, adj, act, history=None):
 def _prepare(tmp, b1=None, version="f1", **kw):
     adj, act = _write_market(tmp)
     args = dict(b1=b1 or _B1(_inputs(tmp).rows), adjusted_dir=adj, actions_dir=act, kg_dir=_kg(tmp, adj, act), kg_version="v1",
-                relations=("same_sector", "corr_knn"), code_commit="c" * 40, tree=dict)
+                relations=("same_sector", "corr_knn"), code_commit="c" * 40, tree=dict, fold=None, horizons=I.HORIZONS)
     args.update(kw)
     return I.prepare(tmp / "inputs", version, **args)
 
@@ -323,3 +323,120 @@ def test_the_command_runs_coverage_from_the_folder(frozen, tmp_path):
             "--device", "cpu", "--out-root", str(tmp_path / "out"), "--i-am-lead"]
     assert P.main(args, check_gates=lambda **k: None, commit=lambda: "abc", tree=dict, encoder=lambda *a: Encoder()) == 0
     assert (tmp_path / "out" / "fold2015" / "h20" / "coverage.csv").is_file()
+
+
+# ---- INPUTS2: the trial folder (owner's ruling of 2026-12-23) -----------------------------------------------------------------------------
+TRIAL_FOLD = 2015                       # the synthetic calendar's stand-in for 2016
+
+
+class _Seen(_B1):
+    def __init__(self, rows):
+        super().__init__(rows)
+        self.labelled = []
+
+    def _labels(self, cands, h, sessions):
+        self.labelled.append((h, cands["decision_date"].max()))
+        return super()._labels(cands, h, sessions)
+
+
+@pytest.fixture(scope="module")
+def trial(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("trial")
+    b1 = _Seen(_inputs(tmp).rows)
+    return tmp, _prepare(tmp, b1=b1, fold=TRIAL_FOLD, horizons=(20,)), b1
+
+
+def test_a_trial_prepare_writes_only_its_horizon_and_the_years_before_its_fold(trial):
+    _, folder, b1 = trial
+    end = pd.Timestamp(f"{TRIAL_FOLD}-01-01")
+    labels = sorted(p.relative_to(folder).as_posix() for p in (folder / "labels").rglob("*.parquet"))
+    assert labels and all(p.startswith("labels/h20/") and int(Path(p).stem) < TRIAL_FOLD for p in labels)
+    assert [h for h, _ in b1.labelled] == [20] and b1.labelled[0][1] < end
+    assert pd.read_parquet(folder / "rows.parquet")["decision_date"].max() < end
+    assert pd.read_parquet(folder / "bars.parquet")["DATE"].max() < end
+    scope = json.loads((folder / "manifest.json").read_text())["scope"]
+    assert scope == {"fold": TRIAL_FOLD, "end": f"{TRIAL_FOLD}-01-01", "horizons": [20], "trial": True}
+
+
+def test_no_2025_candidate_ever_reaches_the_labeller(tmp_path):
+    rows = _inputs(tmp_path).rows
+    extra = rows[rows["decision_date"] == rows["decision_date"].max()]
+    later = [extra.assign(decision_date=pd.Timestamp(f"{y}-06-02").date(), label_end_date=pd.Timestamp(f"{y}-07-02").date()) for y in (2024, 2025)]
+    b1 = _Seen(pd.concat([rows, *later], ignore_index=True))
+    folder = _prepare(tmp_path, b1=b1)                                                   # a full prepare: 2025 rows, never 2025 labels
+    assert b1.labelled and all(last < pd.Timestamp("2025-01-01") for _, last in b1.labelled)
+    assert pd.read_parquet(folder / "rows.parquet")["decision_date"].dt.year.max() == 2025
+    assert max(int(p.stem) for p in (folder / "labels").rglob("*.parquet")) == 2024
+
+
+@pytest.mark.parametrize("fold,horizons", [(2026, (20,)), (2027, (20,)), (2007, (20,)), (2015, ()), (2015, (7,))])
+def test_prepare_refuses_a_fold_that_needs_2025_labels_and_unknown_horizons(tmp_path, fold, horizons):
+    with pytest.raises(F.FoldRefusal):
+        _prepare(tmp_path, fold=fold, horizons=horizons)
+    assert not (tmp_path / "inputs" / "f1").exists()
+
+
+def _trial_load(folder, trial, year=TRIAL_FOLD, h=20, *, labels=False, **kw):
+    return I.load(folder, h, F.data_end(year), kg_dir=trial[0] / "kg_two", labels=labels, **kw)
+
+
+@pytest.mark.parametrize("how", ["removed", "garbage", "unopenable"])
+def test_coverage_passes_without_the_label_files(trial, tmp_path, monkeypatch, how):
+    import builtins
+    folder = tmp_path / "frozen"
+    shutil.copytree(trial[1], folder)
+    if how == "removed":
+        shutil.rmtree(folder / "labels")
+    if how == "garbage":
+        for p in (folder / "labels").rglob("*.parquet"):
+            p.write_bytes(b"not a parquet file")
+    if how == "unopenable":
+        def guard(real):
+            def opened(path, *a, **k):
+                assert "labels" not in Path(str(path)).parts, f"label file opened: {path}"
+                return real(path, *a, **k)
+            return opened
+        import io
+        monkeypatch.setattr(builtins, "open", guard(builtins.open))
+        monkeypatch.setattr(io, "open", guard(io.open))
+    table = F.run_coverage(_trial_load(folder, trial), _fold_spec(tmp_path), Encoder(), tmp_path / "out")
+    assert len(table) and (table["kept"] > 0).all()
+
+
+def test_a_missing_input_file_still_stops_coverage_on_the_trial_folder(trial, tmp_path):
+    folder = tmp_path / "frozen"
+    shutil.copytree(trial[1], folder)
+    (folder / "bars.parquet").unlink()
+    with pytest.raises(F.FoldRefusal, match="missing"):
+        _trial_load(folder, trial)
+
+
+def test_a_trial_folder_serves_nothing_but_its_coverage(trial, tmp_path, monkeypatch):
+    opened, real = [], I._read_bytes
+    monkeypatch.setattr(I, "_read_bytes", lambda p: (opened.append(Path(p).parts), real(p))[1])
+    with pytest.raises(F.FoldRefusal, match="this stage needs data up to"):
+        _trial_load(trial[1], trial, TRIAL_FOLD + 1)
+    with pytest.raises(F.FoldRefusal, match="not horizon 60"):
+        _trial_load(trial[1], trial, h=60)
+    with pytest.raises(F.FoldRefusal, match="serves coverage only"):
+        _trial_load(trial[1], trial, labels=True)
+    assert not any("labels" in parts for parts in opened)
+    inp = _trial_load(trial[1], trial)
+    spec, out = _fold_spec(tmp_path), tmp_path / "out"
+    with pytest.raises(F.FoldRefusal, match="serves coverage only"):
+        F.train_val(inp, spec, Encoder(), out)
+    with pytest.raises(F.FoldRefusal, match="serves coverage only"):
+        F.test_year(inp, spec, Encoder(), out)
+    with pytest.raises(F.FoldRefusal, match="serves coverage only"):
+        F.decide(lambda h, end: _trial_load(trial[1], trial, with_rows=False), out, years=(TRIAL_FOLD,), horizons=(20,))
+    assert not out.exists() or not list(out.rglob("*.*"))
+
+
+def test_the_command_needs_a_fold_and_horizons_to_prepare(capsys):
+    from scripts import prism_fold as P
+    deps = dict(check_gates=lambda **k: pytest.fail("reached the gates"), commit=lambda: "abc", tree=dict)
+    args = ["prepare", "--i-am-lead", "--version", "x", "--kg-version", "v1", "--edge-types", "same_sector", "corr_knn"]
+    assert P.main(args, **deps) == 2
+    err = capsys.readouterr().err
+    assert "--fold" in err and "--horizons" in err
+    assert P.main(args + ["--fold", "2026", "--horizons", "20"], **deps) == 2 and "2025" in capsys.readouterr().err

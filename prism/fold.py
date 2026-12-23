@@ -46,6 +46,7 @@ class FoldInputs:
     history: dict | None = None  # frozen inputs (prism/fold_inputs.py): {"Y-01-01": fingerprint}; raw and actions are then empty
     edge_shas: dict | None = None          # frozen inputs: {edge file name: sha256} that prepare checked against the live history
     manifest_sha: str | None = None        # frozen inputs: sha256 of the folder's manifest; one for all runs
+    trial: bool = False                    # frozen inputs: a trial folder serves coverage only
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,11 @@ class Spec:
     tree: object = dict                        # () -> {repo path: git blob id at HEAD}; what was imported is recorded and compared
     atr_definition: str | None = None          # owner item D-13: what scales the gain
     empty_inputs: str | None = None            # owner item D-14: what an input with no training value is
+
+
+def _refuse_trial(inp: FoldInputs) -> None:
+    if inp.trial:
+        raise FoldRefusal("a trial folder serves coverage only (owner, 2026-12-23)")
 
 
 def run_dir(out_root, year: int, horizon: int, run: int) -> Path:
@@ -285,6 +291,7 @@ def _score(models, inp: FoldInputs, spec: Spec, x: dict, edges: dict) -> pd.Data
 
 def train_val(inp: FoldInputs, spec: Spec, encoder, out_root, device: str = "cpu") -> Path:
     """Train the run's head on the training years and score the VALIDATION year. No row of the test year is read."""
+    _refuse_trial(inp)
     _check_spec(spec)
     _check_atr(spec)
     _check_empty(spec)
@@ -390,6 +397,7 @@ def decide(load, out_root, *, years=DECIDE_YEARS, horizons=DECIDE_HORIZONS, tree
         per_fold = []
         for year in years:
             inp = load(h, data_end(year))
+            _refuse_trial(inp)
             per_run, history = [], fingerprint(inp, data_end(year))
             for r in range(head_train.RUNS):
                 folder = run_dir(out_root, year, h, r)
@@ -429,6 +437,7 @@ def decide(load, out_root, *, years=DECIDE_YEARS, horizons=DECIDE_HORIZONS, tree
 
 def test_year(inp: FoldInputs, spec: Spec, encoder, out_root, device: str = "cpu") -> Path:
     """Score the test year with the saved head, only behind a `continue` decision whose inputs are all unchanged."""
+    _refuse_trial(inp)
     _check_spec(spec)
     out_root = Path(out_root)
     try:
