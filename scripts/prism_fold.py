@@ -2,6 +2,8 @@
 
     python -m scripts.prism_fold prepare   --version N --kg-version V --fold 2016 --horizons 20 --i-am-lead
                                            writes PRISM_DIR/inputs/N, a TRIAL folder for coverage only; never a 2025 label
+    python -m scripts.prism_fold prepare   --version N --kg-version V --all-folds --horizons 20 60 --i-am-lead
+                                           the FULL folder, for every fold's stages (owner, 2026-12-23): labels up to 2024 only, never 2025
     python -m scripts.prism_fold coverage  --inputs F --fold Y --horizon h --run r --encoder-manifest P --edge-types same_sector corr_knn
                                            --corr-direction target_to_source --i-am-lead
     python -m scripts.prism_fold train-val ... the same, with --atr-definition wilder20 --empty-inputs missing
@@ -109,6 +111,7 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("stage", choices=["prepare", "coverage", "train-val", "decide", "test"])
     ap.add_argument("--fold", type=int)
+    ap.add_argument("--all-folds", action="store_true", help="prepare only, instead of --fold: the full folder; still no 2025 label")
     ap.add_argument("--horizon", type=int, choices=[5, 20, 60])
     ap.add_argument("--run", type=int, choices=range(head_train.RUNS))
     ap.add_argument("--encoder-manifest", type=Path)
@@ -141,9 +144,12 @@ def main(argv=None, *, check_gates=gates.check_gates, commit=commit_of_clean_tre
     try:
         if args.stage == "prepare":
             head = commit()                  # change d: prepare refuses a tree with changes
-            missing = [n for n in ("version", "kg_version", "fold", "horizons") if getattr(args, n) is None]
+            if args.all_folds and args.fold is not None:
+                raise F.FoldRefusal("prepare takes --fold (a trial folder) or --all-folds, not both")
+            missing = [n for n in ("version", "kg_version", "fold", "horizons") if getattr(args, n) is None and not (n == "fold" and args.all_folds)]
             if missing:
-                raise F.FoldRefusal(f"prepare needs: {', '.join('--' + n.replace('_', '-') for n in missing)}")
+                named = ", ".join("--" + n.replace("_", "-") + (" (or --all-folds)" if n == "fold" else "") for n in missing)
+                raise F.FoldRefusal(f"prepare needs: {named}")
             _check_edge_types(args.edge_types)
             fold_inputs.check_scope(args.fold, args.horizons)
             check_gates(need_gpu=False, real_fold=True)
@@ -163,6 +169,8 @@ def main(argv=None, *, check_gates=gates.check_gates, commit=commit_of_clean_tre
         missing = [n for n in ("fold", "horizon", "run", "encoder_manifest", "inputs") if getattr(args, n) is None]
         if missing:
             raise F.FoldRefusal(f"{args.stage} needs: {', '.join('--' + n.replace('_', '-') for n in missing)}")
+        if args.stage == "train-val" and args.fold > F.DECIDE_YEARS[-1]:          # its validation year would be 2025, which has no label
+            raise F.FoldRefusal(f"train-val of fold {args.fold} would need labels of 2025 or later: they stay unopened (owner, 2026-12-23)")
         _check_edge_types(args.edge_types)
         if args.corr_direction not in (None, OWNER_CORR_DIRECTION):
             raise F.FoldRefusal(f"the owner decided D-10: --corr-direction {OWNER_CORR_DIRECTION}")
