@@ -71,9 +71,11 @@ class M4Provider:
         last = [pd.Timestamp(d) for d in last if pd.notna(d)]
         return max(last).normalize() if last else None
 
-    def require_refresh(self, day=None, at_least: bool = False) -> list:
+    def require_refresh(self, day=None, at_least: bool = False, *, newest: bool = False) -> list:
         """DECIDE-GATE: refused (nothing written, retryable) unless the refresh's own record covers `day` and every file is as it left it."""
         from scripts import refresh_record
+        if newest:          # the record must cover the newest session on disk
+            day, at_least = self.last_price_date(), True
         reason, lost = refresh_record.problem(day, at_least)
         if reason:
             raise fl.Refused(f"{reason} (nothing was written; run python -m scripts.run_data_refresh_daily"
@@ -322,7 +324,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 _REAL_GUARD = object()
-READING = {"calibrate", "mature-calibration", "decide", "mature", "recheck"}          # they read the data: under the refresh lock
+READING = {"fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}          # they read the data: under the refresh lock
 WRITING = {"go-live", "fit-models", "calibrate", "mature-calibration", "decide", "mature", "recheck"}
 
 
@@ -376,6 +378,8 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             fl.judge(log, args.horizon)
             return EXIT_OK
         if cmd == "fit-models":
+            # the models are fitted once and frozen: only on proven data (an injected trainer, in tests, has no data to prove)
+            fl._require_refresh(provider if provider is not None else (M4Provider() if trainer is None else None))
             if trainer is None:
                 trainer, training_panel, real_cols = m4_training(args.year)
                 models.cols = list(real_cols)

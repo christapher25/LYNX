@@ -290,7 +290,9 @@ def _log_wrapup(rows: list[tuple[str, str, float]], orphans: list[str], guard_li
 
 def _run_downstream(args, start: date, today: date, timeout: int, rows: list, t0: float, *, commands=None, key=None, on_step=None, checkpoint=None) -> int:
     """`commands`, `key` and `on_step` are for the daily run (R26): its own command list, its own checkpoint key, a callback before each child."""
-    key = key or {"start": start.isoformat(), "today": today.isoformat()}
+    if key is None:          # the weekly run: a daily run since its last attempt changes the key, so nothing is skipped
+        writes = read_state().get("daily_writes")
+        key = {"start": start.isoformat(), "today": today.isoformat(), **({"daily_writes": writes} if writes else {})}
     completed = [] if args.restart_downstream else _read_checkpoint(key, checkpoint)
     if completed:
         logger.info("downstream checkpoint found for {}: skipping {}", key, completed)
@@ -750,14 +752,23 @@ def print_refusals() -> None:
 
 
 def _record_weekly() -> None:
-    """A full weekly run rebuilt the blocks and passed the guard: it is evidence for the newest session on disk, if no session is missing."""
+    """A full weekly run is evidence for the newest session on disk only if no session is missing and EVERY source passes the daily run's
+    check for that day (only a lost one may fail, and is written as lost). Otherwise: no record, and a notice naming what is wrong."""
     from scripts import refresh_record as rec
+    from scripts import run_data_refresh_daily as daily
     day = newest_on_disk(DATA_DIRS["bhavcopy"])
-    holes = rec.missing_sessions(day) if day else []
-    if day and not holes:
-        rec.write(day, "weekly")
-    else:
-        logger.warning("no refresh record written: {}", f"no bhavcopy for {holes[:10]}" if holes else "no bhavcopy file")
+    try:
+        holes = rec.missing_sessions(day) if day else []
+        lost, blocked = daily.day_problems(day) if day else ([], {})
+        why = ("no bhavcopy file" if not day else f"no bhavcopy for {holes[:10]}" if holes else
+               "; ".join(f"{name}: {problem}" for name, problem in blocked.items()))
+    except Exception as exc:                                       # noqa: BLE001 - a check that cannot run is no evidence
+        lost, why = [], f"the sources could not be checked ({type(exc).__name__})"
+    if not why:
+        rec.write(day, "weekly", lost)
+        return
+    logger.warning("no refresh record written: {}", why)
+    daily.write_notice(day or _today(), "weekly record", 1, [f"the weekly run gives no refresh record: {why}"], True, daily._now())
 
 
 def main(argv=None) -> int:

@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 import pytest
 
+import config
 from scripts import refresh_record as rec
 from scripts import run_data_refresh as rdr
 from scripts import run_data_refresh_daily as daily
@@ -261,13 +262,23 @@ def test_an_unreadable_state_file_is_kept_aside_and_named(world):
     assert [p.read_bytes() for p in path.parent.glob(path.name + ".bad-*")] == [b"\x00" * 20]
 
 
-def test_a_half_rebuilt_adjusted_folder_stops_maturing_and_the_verdict(world, tmp_path):
+def _real_bhavcopy(tmp_path, monkeypatch, world, *extra):
+    """The real provider reads the files' rows: a copy of the world's days with one EQ row each."""
+    folder = tmp_path / "real_bhavcopy"
+    folder.mkdir(exist_ok=True)
+    for day in [*(f.stem for f in world.dirs["bhavcopy"].glob("*.parquet")), *extra]:
+        pd.DataFrame({"SERIES": ["EQ"], "DATE": [pd.Timestamp(str(day))]}).to_parquet(folder / f"{day}.parquet")
+    monkeypatch.setattr(config, "BHAVCOPY_DIR", folder)
+
+
+def test_a_half_rebuilt_adjusted_folder_stops_maturing_and_the_verdict(world, tmp_path, monkeypatch):
     """The newest date of ANY adjusted file passes the date guard, so only the refresh's record can tell (VERIFIER, 2026-12-23)."""
     assert world.on(D) == 0
     (world.state_dir / "adjusted" / "BBB.parquet").write_bytes(b"old")
     rec.write(D, "daily")
     rec.invalidate("the daily run for the next day started")
     (world.state_dir / "adjusted" / "AAA.parquet").write_bytes(b"rebuilt, then the run died")
+    _real_bhavcopy(tmp_path, monkeypatch, world)
     provider = rfl.M4Provider(tmp_path / "work")
     log = type("Log", (), {"require_clean": lambda self: None})()
     for call in (lambda: fl.mature(log, provider), lambda: fl.mature_calibration(None, provider),
@@ -333,3 +344,91 @@ def test_a_lock_taken_between_judging_and_breaking_is_left_alone(world, monkeypa
         return real(path, *a, **kw)
     monkeypatch.setattr(daily.os, "open", other_run_got_there_first)
     assert not lock.acquire(600) and lock.path.read_bytes() == fresh
+
+
+# ---------------------------------------------------------------------------------------------- review round (VERIFIER, TESTER, LEAD)
+def test_the_rehearsal_view_alone_accepts_a_later_record_and_still_needs_one(world, tmp_path, monkeypatch):
+    from scripts import rehearse_forward_log as reh
+    real = rfl.M4Provider(tmp_path / "work")
+    view = reh.ClockView(real, reh.at(pd.Timestamp("2026-12-04"), "20:00"))
+    past = pd.Timestamp("2026-12-04")
+    with pytest.raises(fl.Refused, match="no finished refresh"):
+        view.require_refresh(past)
+    assert world.on(D) == 0 and view.require_refresh(past) == []
+    with pytest.raises(fl.Refused, match="not for 2026-12-04"):          # the real decide stays at exactly T
+        real.require_refresh(past)
+
+
+def test_maturing_needs_the_record_of_the_newest_session_on_disk(world, tmp_path, monkeypatch):
+    provider = rfl.M4Provider(tmp_path / "work")
+    assert world.on(D) == 0
+    _real_bhavcopy(tmp_path, monkeypatch, world)
+    assert provider.require_refresh(newest=True) == []
+    _real_bhavcopy(tmp_path, monkeypatch, world, NEXT)          # a newer session on disk than the record's
+    with pytest.raises(fl.Refused, match=f"not for {NEXT}"):
+        provider.require_refresh(newest=True)
+    assert provider.require_refresh() == []
+
+
+def test_recheck_and_fit_models_need_the_record(tmp_path, capsys):
+    class Gate:
+        def require_refresh(self, *a, **k):
+            raise fl.Refused("no finished refresh")
+
+    log = type("Log", (), {"require_clean": lambda self: None, "_of": lambda self, *a: []})()
+    with pytest.raises(fl.Refused, match="no finished refresh"):
+        fl.recheck(log, Gate())
+
+    def trainer(*a):
+        raise AssertionError("fitted without evidence")
+    code = rfl.main(["--root", str(tmp_path / "log"), "fit-models", "--year", "2027"], provider=Gate(), guard=None, trainer=trainer,
+                    training_panel=pd.DataFrame())
+    assert code == rfl.EXIT_REFUSED and "no finished refresh" in capsys.readouterr().err
+
+
+def test_fii_dii_is_not_lost_while_it_can_still_be_had(world):
+    world.late = {"fii_dii"}
+    world.day, world.now = NEXT, datetime(2026, 12, 10, 23, 0, tzinfo=IST)
+    assert world.run() != 0                                      # not the final attempt, same day
+    world.now = datetime(2026, 12, 10, 23, 59, tzinfo=IST)
+    assert world.run() != 0
+    world.now = datetime(2026, 12, 11, 0, 5, tzinfo=IST)          # the next session's day has begun
+    assert world.run() == 0 and rec.problem(NEXT) == (None, ["fii_dii"])
+
+
+def test_fii_dii_of_a_friday_is_not_lost_on_saturday(world):
+    world.late = {"fii_dii"}
+    world.day, world.now = AFTER, datetime(2026, 12, 12, 10, 0, tzinfo=IST)          # Saturday; next session is Monday the 14th
+    assert world.run() != 0
+
+
+def test_a_weekly_run_that_cannot_give_evidence_names_the_source(world, monkeypatch):
+    world.late = {"sec_list"}
+    assert world.on(D) != 0
+    monkeypatch.setattr(rdr, "_run", lambda args: 0)
+    assert rdr.main(["--downstream"]) == 0 and why() is not None
+    assert "weekly record" in world.owner_text() and "sec_list" in world.owner_text().split("weekly record")[1]
+
+
+def test_the_interim_counts_weeks_with_a_lost_source(tmp_path):
+    A = _core()
+    w = A.make_world(tmp_path)
+
+    class Gate(A.FakeProvider):
+        def require_refresh(self, *a, **k):
+            return ["fii_dii"]
+    assert "Weeks with a lost source: 0" in fl.interim(w["log"])
+    A.run_decide(w, Gate())
+    assert "Weeks with a lost source: 1" in fl.interim(w["log"])
+
+
+@pytest.mark.parametrize("gone", ["sec_list", "announcements"])
+def test_a_weekly_run_stays_strict_after_the_next_session_has_begun(world, monkeypatch, gone):
+    assert world.on(D) == 0
+    for folder in (world.dirs[gone], world.provisional if gone == "announcements" else world.dirs[gone]):
+        for f in folder.glob("*.parquet"):
+            f.unlink()
+    world.now = datetime(2026, 12, 13, 10, 0, tzinfo=IST)          # Sunday after: only FII/DII may be written off
+    monkeypatch.setattr(rdr, "_run", lambda args: 0)
+    assert rdr.main(["--downstream"]) == 0
+    assert "no finished refresh" in why() and gone in world.owner_text()

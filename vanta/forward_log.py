@@ -865,11 +865,11 @@ def _refuse_inputs(X: pd.DataFrame, cols) -> None:
         raise Refused(f"inputs empty over the candidates: {empty}")
 
 
-def _require_refresh(provider, day=None, at_least: bool = False) -> list:
+def _require_refresh(provider, *what, **kw) -> list:
     """DECIDE-GATE: the data side proves that a finished refresh with a passed history guard stands behind what is about to be read (raises
     Refused otherwise; returns the sources recorded as lost). The real provider always has it; synthetic ones have no refresh to prove."""
     gate = getattr(provider, "require_refresh", None)
-    return gate(day, at_least) if gate else []
+    return gate(*what, **kw) if gate else []
 
 
 def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Calibration) -> dict:
@@ -984,7 +984,7 @@ def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = 
     """Append the calibration weeks' outcomes as they mature (never revised): one batch per (week, horizon) the data can give now."""
     if guard is not None:
         guard.check()
-    _require_refresh(provider)
+    _require_refresh(provider, newest=True)
     s = pd.read_parquet(cal.scores_path, columns=["decision_date", "horizon"]).drop_duplicates()
     have = cal._existing_keys()
     done = {(pd.Timestamp(d), str(x), int(h)) for d, x, h in zip(have["decision_date"], have["symbol"], have["horizon"])}
@@ -1026,7 +1026,7 @@ def mature(log: ForwardLog, provider) -> dict:
     """Write each decided week's outcome rows as they resolve, from the data the provider reads now. Never rewrites one, never asks about a
     MISSED week. `waiting` names every row that could not be written and since how many sessions."""
     log.require_clean()
-    _require_refresh(provider)
+    _require_refresh(provider, newest=True)
     out = {"written": 0, "not_yet": 0, "already": 0}
     waiting: list = []
     for b in log._of("decision"):
@@ -1073,7 +1073,7 @@ def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
     """The rows the verdict is computed on, per the owner's rule of 2026-12-23 04:25: {"line1", "line2" (UNRESOLVED_EXIT as a total loss),
     "unresolved"}. Reads the log and the data, writes nothing. Refused while the verdict is not due or still waiting for open trades."""
     log.require_clean()
-    _require_refresh(provider)          # any adjusted file at the newest date passes the date guard below: a half rebuild must not
+    _require_refresh(provider, newest=True)          # any adjusted file at the newest date passes the date guard below: a half rebuild must not
     weeks = log.counted_weeks()[:COUNTED_WEEKS_NEEDED]
     if len(weeks) < COUNTED_WEEKS_NEEDED:
         raise Refused(f"h{horizon}: {len(weeks)} of {COUNTED_WEEKS_NEEDED} counted weeks on file; no verdict before that")
@@ -1116,6 +1116,7 @@ def recheck(log: ForwardLog, provider) -> dict:
     """Re-read the data for outcomes already on file. A difference goes to the corrections list (once per distinct content); the outcome
     itself is never changed and corrections are never judged."""
     log.require_clean()
+    _require_refresh(provider)
     out = {"corrections": 0, "same": 0}
     vanished: list = []
     for w, h in sorted({(pd.Timestamp(b["week"]), int(b["horizon"])) for b in log._of("outcome")}):
@@ -1168,6 +1169,7 @@ def interim(log: ForwardLog) -> str:
     L += [f"Matured outcomes: {len(done)}"]
     for h in HORIZONS:
         L.append(f"  h{h}: {sum(1 for b in done if b['horizon'] == h)}")
+    L += [f"Weeks with a lost source: {sum(1 for b in dec if b['meta'].get('lost_sources'))}"]
     L += [f"Weeks with open trades: {', '.join(f'h{h} {len(_open_weeks(log, h))}' for h in HORIZONS)}"]
     L += [f"Corrections listed apart: {len(corr)}", f"Rows written: {rows}", "", "Publications per arm and horizon (published rows summed over "
           "the five runs; run-weeks with at least one publication):"]

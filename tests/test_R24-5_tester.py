@@ -90,7 +90,7 @@ def test_a_view_does_not_mutate_or_cache_the_provider():
 
 def test_the_view_has_no_other_overridden_methods():
     own = {k for k in vars(R.ClockView) if not k.startswith("__")}
-    assert own == {"last_price_date"}
+    assert own == {"last_price_date", "require_refresh"}          # DECIDE-GATE: a past week has no record of its own day
 
 
 def test_decide_guard_text_and_order_unchanged_in_live_code():

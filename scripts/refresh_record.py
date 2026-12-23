@@ -56,6 +56,12 @@ def drop_daily_checkpoint() -> None:
     _put(DAILY_CHECKPOINT, {})
 
 
+def note_daily_write() -> None:
+    """A daily run rewrites what a part-finished weekly run had built. The weekly checkpoint's key carries this count, so that run's retry
+    no longer matches its checkpoint and redoes its steps (the file itself is not touched)."""
+    rdr.update_state(daily_writes=int(rdr.read_state().get("daily_writes") or 0) + 1)
+
+
 def write(day: date, job: str, lost: list | None = None) -> None:
     _put(RECORD_NAME, {"day": str(day), "job": job, "guard": "passed", "lost": list(lost or []), "files": current_files()})
 

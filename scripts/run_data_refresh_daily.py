@@ -343,6 +343,37 @@ def is_session(day: date) -> bool:
     return d in calendar
 
 
+def next_session_begun(day: date) -> bool:
+    """True once the calendar date of the first session after `day` has started. An unreadable calendar says no."""
+    d = pd.Timestamp(day)
+    try:
+        calendar = fl.extend_calendar(pd.DatetimeIndex([d]), d + pd.Timedelta(days=14), nse_holidays_path)
+    except fl.Refused:
+        return False
+    later = calendar[calendar > d]
+    return bool(len(later)) and _now().date() >= later[0].date()
+
+
+def day_problems(day: date) -> tuple[list[str], dict]:
+    """(sources recorded as lost, {source: problem} that forbid evidence) for `day`, from the checks the daily run applies to each step.
+    For a run that did not ingest day by day (the weekly one)."""
+    known = (rdr.read_state().get("lost_sources") or {}).get(str(day), [])
+    lost, blocked = [], {}
+    for step in rdr.STEPS:
+        if step.range_chunks:          # announcements: a final chunk holds the day, or (the day is today) the provisional file does
+            have = _has_file(step, day) or (Path(ANNOUNCEMENTS_PROVISIONAL_DIR) / f"announcements_{day}_{day}.parquet").exists()
+            problem = None if have else f"no announcements file for {day}"
+        else:
+            problem = ingest_problem(step, day)
+        if not problem:
+            continue
+        if step.name in LOSABLE and (step.name in known or next_session_begun(day)):
+            lost.append(step.name)
+        else:
+            blocked[step.name] = problem
+    return lost, blocked
+
+
 def _has_file(step: rdr.Step, day: date) -> bool:
     """A data file of the step that holds day D: its name carries D, or a range name <prefix>_<a>_<b> covers it."""
     for path in Path(rdr.DATA_DIRS[step.name]).glob("*.parquet"):
@@ -543,6 +574,7 @@ def _run_daily(args, day: date, tail) -> int:
         return 0
 
     rec.invalidate(f"the daily run for {day} started")
+    rec.note_daily_write()
     key = {"daily": str(day)}
     cp = rdr.state_dir() / rec.DAILY_CHECKPOINT          # its own file: a weekly run's checkpoint is never touched
     completed = rdr._read_checkpoint(key, cp)
@@ -579,8 +611,8 @@ def _run_daily(args, day: date, tail) -> int:
                 logger.error("step {}: timed out after {}s", step.name, timeout)
                 rc = 124
             problem = ingest_problem(step, day) if rc == 0 else f"exit code {rc}"
-            # a capture that can no longer be had (the last attempt of the day, or a later day) is recorded as lost, not waited for
-            if problem and step.name in LOSABLE and (final or day < _now().date()):
+            # lost only on the final attempt, or once the next session's day has begun; before that the run fails and can be retried
+            if problem and step.name in LOSABLE and (final or next_session_begun(day)):
                 logger.warning("LOST SOURCE {} for {}: {}; the run goes on without it and records the loss", step.name, day, problem)
                 lost.append(step.name)
                 rows.append((name, "LOST", time.monotonic() - began))
@@ -636,6 +668,10 @@ def _run_daily(args, day: date, tail) -> int:
         return _fail(day, failed, rc, tail, final)
     rdr.update_state(last_complete_day=str(day), in_progress=None)
     resolve_notice(day, _now())
+    losses = {d: v for d, v in (rdr.read_state().get("lost_sources") or {}).items() if d != str(day)}
+    if lost:
+        losses[str(day)] = lost
+    rdr.update_state(lost_sources=dict(sorted(losses.items())[-30:]))          # a weekly run that cannot recover them keeps them
     rec.write(day, "daily", lost)          # last, and atomically: the forward log's evidence
     logger.info("data refresh daily complete for {}: ten ingesters, corporate actions, downstream chain and the history guard passed{}", day,
                 f"; LOST: {', '.join(lost)}" if lost else "")
