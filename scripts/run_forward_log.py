@@ -63,7 +63,11 @@ class M4Provider:
 
     def last_price_date(self) -> pd.Timestamp:
         from scripts.history_guard import _market_last_date
-        return pd.Timestamp(_market_last_date(config.BHAVCOPY_DIR)).normalize()
+        try:
+            last = _market_last_date(config.BHAVCOPY_DIR)
+        except ValueError as exc:
+            raise fl.Refused(f"{exc} (nothing was written)") from None
+        return pd.Timestamp(last).normalize()
 
     def adjusted_last_date(self) -> pd.Timestamp | None:
         """The newest DATE in any adjusted price file (a delisted symbol ends earlier); None when there is no file."""
