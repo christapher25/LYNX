@@ -944,6 +944,29 @@
       "max_hours": 4,
       "log_dir": "logs/jobs"
     },
+    "ca_combined_apply": {
+      "description": "D-11, D-3 and VERTOZ (owner's answer recorded in the file): apply ONLY the approved corporate-action corrections. Refuses without the dated approval and the hash of the rows. Old values checked, backup of every file first, a rerun is a no-op. Then adjust_prices, build_universe, the feature blocks, then history_guard_verify_ca_combined.",
+      "module": "scripts.ca_correction",
+      "args": ["apply", "--approved", "docs/agent-team/corrections/2026-12-22_ca_combined_approved.json", "--backup-dir", "../LYNX-team/out/CA-COMBINED/backup_20261222"],
+      "resume_args": ["apply", "--approved", "docs/agent-team/corrections/2026-12-22_ca_combined_approved.json", "--backup-dir", "../LYNX-team/out/CA-COMBINED/backup_20261222"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_verify_ca_combined": {
+      "description": "History guard after ca_combined_apply and the rebuilds: the standing baseline plus exactly the approved list. No exemption. Any failure = stop and ask the owner. Read-only.",
+      "module": "scripts.history_guard",
+      "args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-12-22_ca_combined_additions.json", "--expected-reparse", "docs/agent-team/corrections/2026-12-22_ca_combined_approved.json"],
+      "resume_args": ["verify", "--skip-db", "--expected-changes", "docs/agent-team/corrections/2026-12-22_ca_combined_additions.json", "--expected-reparse", "docs/agent-team/corrections/2026-12-22_ca_combined_approved.json"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_snapshot_ca_combined": {
+      "description": "ONE RUN ONLY, after history_guard_verify_ca_combined is accepted: new history-guard baseline, cutoff 2026-09-29, of the corrected data. The old snapshot is moved aside first and kept. No --force. Read-only on data.",
+      "module": "scripts.history_guard",
+      "args": ["snapshot", "--cutoff", "2026-09-29", "--skip-db"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
     "invariants": {
       "description": "Full invariant suite (tests/invariants)",
       "module": "pytest",
