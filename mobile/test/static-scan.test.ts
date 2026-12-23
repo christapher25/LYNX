@@ -170,7 +170,7 @@ test("text is never cut off or kept from scaling at large sizes", () => {
 
 test("errors and state changes are announced; busy and selected states are exposed", () => {
   const parts = read(join(APP, "components", "Parts.tsx"));
-  assert.match(parts, /accessibilityLiveRegion="assertive"/);
+  assert.match(parts, /accessibilityLiveRegion=\{kind === "error" \? "assertive" : "polite"\}/);   // StateBlock (APP-4)
   assert.match(parts, /announceForAccessibility/);
   const screen = read(join(APP, "components", "DataScreen.tsx"));
   assert.match(screen, /accessibilityState=\{\{ busy: state\.busy \}\}/);

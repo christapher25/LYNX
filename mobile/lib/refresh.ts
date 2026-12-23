@@ -5,7 +5,7 @@
 // still live: answers that arrive after sign-out (dispose), a tab change, a background drop or a newer request are discarded. Every
 // request first clears the old numbers, and every answer (a failure included) replaces them, so old numbers never look current.
 import { type ApiState, ENDPOINTS, callApi } from "./client.ts";
-import { type PageModel, type PageName, pageModel } from "./views.ts";
+import { type PageModel, type PageName, disclaimerOf, pageModel } from "./views.ts";
 
 export type ScreenState = { page: PageName; model: PageModel | null; busy: boolean };
 export type Fetcher = (page: PageName) => Promise<ApiState>;
@@ -19,6 +19,7 @@ export class PageLoader {
   #seq = 0;
   #live = true;
   #state: ScreenState = { page: "summary", model: null, busy: false };
+  #disclaimer: string | null = null;
 
   readonly fetcher: Fetcher;
   readonly onChange: (s: ScreenState) => void;
@@ -26,6 +27,11 @@ export class PageLoader {
   constructor(fetcher: Fetcher, onChange: (s: ScreenState) => void) {
     this.fetcher = fetcher;
     this.onChange = onChange;
+  }
+
+  /** The disclaimer the API last sent in this session, for Settings. It is not data about anyone, so a drop keeps it. */
+  get disclaimer(): string | null {
+    return this.#disclaimer;
   }
 
   get state(): ScreenState {
@@ -50,7 +56,9 @@ export class PageLoader {
       .catch((): ApiState => ({ kind: "network" }))
       .then((answer) => {
         if (!this.#live || mine !== this.#seq) return;               // late: sign-out, tab change, drop or a newer request
-        this.#set({ page, model: pageModel(page, answer), busy: false });
+        const model = pageModel(page, answer);
+        this.#disclaimer = disclaimerOf(model) ?? this.#disclaimer;
+        this.#set({ page, model, busy: false });
       });
   }
 

@@ -29,10 +29,10 @@ test("a trailing slash on the address is not doubled", async () => {
 });
 
 test("the three endpoints are the API's", () => {
-  assert.deepEqual({ ...ENDPOINTS }, { summary: "/v1/lite/summary", signals: "/v1/pro/signals", watchlist: "/v1/max/watchlist" });
+  assert.deepEqual({ ...ENDPOINTS }, { summary: "/v1/lite/summary", signals: "/v1/pro/signals", watchlist: "/v1/max/watchlist", settings: "/v1/me" });
 });
 
-for (const [status, kind] of [[401, "unauthorized"], [403, "forbidden"], [500, "bad_response"], [404, "bad_response"], [302, "bad_response"]] as const) {
+for (const [status, kind] of [[401, "unauthorized"], [403, "forbidden"], [500, "try_again"], [404, "bad_response"], [302, "bad_response"]] as const) {
   test(`status ${status} -> ${kind}`, async () => {
     const s = await callApi(ENDPOINTS.signals, TOKEN, BASE, fakeFetch(status, "{}"));
     assert.equal(s.kind, kind);

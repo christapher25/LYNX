@@ -1,0 +1,179 @@
+{
+ "lite:summary": {
+  "route": "/v1/lite/summary",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "published_counts": {
+    "20": 0,
+    "60": 0
+   },
+   "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns."
+  }
+ },
+ "lite:signals": {
+  "route": "/v1/pro/signals",
+  "status": 403,
+  "body": null
+ },
+ "lite:watchlist": {
+  "route": "/v1/max/watchlist",
+  "status": 403,
+  "body": null
+ },
+ "pro:summary": {
+  "route": "/v1/lite/summary",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "published_counts": {
+    "20": 0,
+    "60": 0
+   },
+   "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns."
+  }
+ },
+ "pro:signals": {
+  "route": "/v1/pro/signals",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "model_version": "m4-b1-2027-test",
+   "gate": {
+    "q": 0.3,
+    "cap": 10,
+    "arm": "a"
+   },
+   "source": "fixture (not real signals)",
+   "horizons": [
+    20,
+    60
+   ],
+   "signals": []
+  }
+ },
+ "pro:watchlist": {
+  "route": "/v1/max/watchlist",
+  "status": 403,
+  "body": null
+ },
+ "max:summary": {
+  "route": "/v1/lite/summary",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "published_counts": {
+    "20": 0,
+    "60": 0
+   },
+   "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns."
+  }
+ },
+ "max:signals": {
+  "route": "/v1/pro/signals",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "model_version": "m4-b1-2027-test",
+   "gate": {
+    "q": 0.3,
+    "cap": 10,
+    "arm": "a"
+   },
+   "source": "fixture (not real signals)",
+   "horizons": [
+    20,
+    60
+   ],
+   "signals": []
+  }
+ },
+ "max:watchlist": {
+  "route": "/v1/max/watchlist",
+  "status": 200,
+  "body": {
+   "decision_date": "2027-01-15",
+   "generated_at_utc": "2027-01-16T04:30:00Z",
+   "stale": false,
+   "model_version": "m4-b1-2027-test",
+   "gate": {
+    "q": 0.3,
+    "cap": 10,
+    "arm": "a"
+   },
+   "source": "fixture (not real signals)",
+   "horizons": [
+    20,
+    60
+   ],
+   "watchlist": [
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "AAAA",
+     "horizon": 20,
+     "percentile": 0.998,
+     "rank": 1,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "BBBB",
+     "horizon": 20,
+     "percentile": 0.991,
+     "rank": 2,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "CCCC",
+     "horizon": 20,
+     "percentile": 0.987,
+     "rank": 3,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "DDDD",
+     "horizon": 20,
+     "percentile": 0.95,
+     "rank": 4,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "EEEE",
+     "horizon": 60,
+     "percentile": 0.996,
+     "rank": 1,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "AAAA",
+     "horizon": 60,
+     "percentile": 0.982,
+     "rank": 2,
+     "published": false
+    },
+    {
+     "disclaimer": "Research output of an academic project. Not investment advice and not a recommendation to buy or sell. LYNX does not execute trades. The selection gate has not met its pre-registered acceptance criteria (M3: NO-GO), so these signals are unvalidated. Past results do not predict future returns.",
+     "symbol": "FFFF",
+     "horizon": 60,
+     "percentile": 0.94,
+     "rank": 3,
+     "published": false
+    }
+   ]
+  }
+ }
+}
