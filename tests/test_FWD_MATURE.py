@@ -377,3 +377,80 @@ def test_the_verdict_never_drops_a_stock_whose_value_cannot_be_read(world, tmp_p
     (config.ADJUSTED_PRICES_DIR / "HALT.parquet").unlink()
     with pytest.raises(fl.Refused, match="no value can be read for .*HALT"):
         fl.verdict_rows(log, provider, H)
+
+
+# ---------------------------------------------------------------------------------------------------- review round (VERIFIER, TESTER)
+def _judged(world, tmp_path, monkeypatch, names):
+    monkeypatch.setattr(fl, "COUNTED_WEEKS_NEEDED", 1)
+    log = A.mklog(tmp_path, A.Clock("2027-01-09 12:00:00"))
+    add_week(log, names)
+    monkeypatch.setattr(fl, "HORIZONS", (H,))
+    return log
+
+
+def test_the_verdict_is_refused_while_adjusted_prices_lag_the_newest_session(world, tmp_path, monkeypatch):
+    """A failed rebuild: a stock that traded again has no adjusted bar yet and must not become a total loss."""
+    log = _judged(world, tmp_path, monkeypatch, ["FULL", "HALT"])
+    provider = world(ALL[P + H + 21])
+    for f in config.ADJUSTED_PRICES_DIR.glob("*.parquet"):
+        df = pd.read_parquet(f)
+        df[df["DATE"] <= ALL[P + H + 20]].to_parquet(f, index=False)
+    with pytest.raises(fl.Refused, match="adjusted prices end on"):
+        fl.verdict_rows(log, provider, H)
+
+
+def test_recheck_lists_a_stock_that_vanished_from_the_data(world, tmp_path, monkeypatch):
+    clock = A.Clock("2027-01-09 12:00:00")
+    log = A.mklog(tmp_path, clock)
+    add_week(log, ["FULL", "LOCKUP"])
+    monkeypatch.setattr(fl, "HORIZONS", (H,))
+    clock.set(f"{ALL[P + H + 1].date()} 20:00:00")
+    assert fl.mature(log, world(ALL[P + H + 1]))["written"] == 1
+    _without(monkeypatch, "LOCKUP")
+    got = fl.recheck(log, world(ALL[P + H + 1]))
+    assert got["vanished"] == [{"week": str(T.date()), "horizon": H, "symbols": ["LOCKUP"]}] and got["corrections"] == 0
+
+
+def _calibrated(tmp_path, names=NAMES):
+    clock = A.Clock("2027-01-09 12:00:00")
+    cal = fl.Calibration(tmp_path / "cal", clock=clock)
+    cal.root.mkdir()
+    pd.DataFrame({"decision_date": T, "symbol": names, "horizon": H, "run": 1, "b1": 0.0}).to_parquet(cal.scores_path, index=False)
+    cal.manifest_path.write_text(json.dumps({"hash": fl.sha256_file(cal.scores_path)}), encoding="utf-8")
+    clock.set(f"{ALL[P + H + 1].date()} 20:00:00")
+    return cal
+
+
+def test_a_scored_stock_the_data_no_longer_gives_is_named(world, tmp_path):
+    cal = _calibrated(tmp_path, [*NAMES, "GONE"])
+    got = fl.mature_calibration(cal, world(ALL[P + H + 1]))
+    assert "GONE" in [w["symbol"] for w in got["waiting"]]
+
+
+def _killed_before_the_index_line(cal, provider, monkeypatch):
+    def killed(line):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as m:
+        m.setattr(fl, "_line_hash", killed)
+        with pytest.raises(KeyboardInterrupt):
+            fl.mature_calibration(cal, provider)
+
+
+def test_a_kill_between_a_batch_file_and_its_index_line_is_recovered_and_the_orphan_kept(world, tmp_path, monkeypatch):
+    cal, provider = _calibrated(tmp_path), world(ALL[P + H + 1])
+    _killed_before_the_index_line(cal, provider, monkeypatch)
+    left = (cal.root / "outcomes_0000.parquet").read_bytes()
+    assert fl.mature_calibration(cal, provider)["written"] == 1 and cal.verify() == []
+    assert [p.read_bytes() for p in cal.root.glob("*.orphan*")] == [left]
+
+
+def test_anything_else_left_over_is_not_touched_and_says_what_to_do(world, tmp_path, monkeypatch):
+    cal, provider = _calibrated(tmp_path), world(ALL[P + H + 1])
+    _killed_before_the_index_line(cal, provider, monkeypatch)
+    (cal.root / "outcomes_0003.parquet").write_bytes(b"x")
+    with pytest.raises(fl.Refused, match="outcomes_0003.parquet.*not in the index"):
+        fl.mature_calibration(cal, provider)
+    assert sorted(p.name for p in cal.root.glob("outcomes_*")) == ["outcomes_0000.parquet", "outcomes_0003.parquet"]
+    cal.index_path.write_text('{"file": "outc', encoding="utf-8")          # killed in the middle of the line itself
+    with pytest.raises(fl.Refused, match="index.*line 1 cannot be read"):
+        fl.mature_calibration(cal, provider)

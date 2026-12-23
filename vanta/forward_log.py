@@ -33,6 +33,7 @@ from typing import Callable
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 from scripts import m4_inputs
 from vanta import m2, m4
@@ -711,7 +712,30 @@ class Calibration:
     def _batches(self) -> list[dict]:
         if not self.index_path.exists():
             return []
-        return [json.loads(l) for l in self.index_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        out = []
+        for i, l in enumerate(self.index_path.read_text(encoding="utf-8").splitlines()):
+            if l.strip():
+                try:
+                    out.append(json.loads(l))
+                except ValueError:
+                    raise Refused(f"the calibration index {self.index_path.name}: line {i + 1} cannot be read (a write cut short?); "
+                                  "nothing was changed, the file needs the owner's repair") from None
+        return out
+
+    def _set_aside_orphan(self) -> None:
+        """A kill between a batch file and its index line leaves a file no line names. Only when that is the single such file and carries
+        the next number is it moved aside (kept, not deleted) so the batch can be written again; anything else is left and reported."""
+        batches = self._batches()
+        listed = {b.get("file") for b in batches}
+        loose = sorted(f.name for f in self.root.glob("outcomes_*.parquet") if f.name not in listed)
+        if not loose:
+            return
+        if loose != [f"outcomes_{len(batches):04d}.parquet"]:
+            raise Refused(f"calibration batch file(s) {', '.join(loose)} are not in the index and are not the trace of one interrupted "
+                          "write; nothing was changed, they need the owner's look")
+        aside = self.root / f"{loose[0]}.orphan-{self.clock().astimezone(IST):%Y%m%d%H%M%S%f}"
+        os.replace(self.root / loose[0], aside)
+        logger.warning("calibration: {} was written but never entered in the index (an interrupted run); kept as {}", loose[0], aside.name)
 
     def outcomes_head(self) -> str:
         """The hash of the newest index line (GENESIS before any batch): each decision block records it, so the whole index is anchored."""
@@ -755,6 +779,7 @@ class Calibration:
         have = self._existing_keys()
         if len(have) and len(new.merge(have, on=key)):
             raise Refused("some calibration outcomes are already on file; they are never revised")
+        self._set_aside_orphan()
         n = len(self._batches())
         name = f"outcomes_{n:04d}.parquet"
         data = _parquet_bytes(outcomes[[*OUTCOME_COLUMNS, *(c for c in EXTRA_OUTCOME_COLUMNS if c in outcomes.columns)]])
@@ -968,7 +993,9 @@ def mature_calibration(cal: Calibration, provider, *, guard: CodeGuard | None = 
             continue
         open_ = _unresolved(frame)
         waiting += _waiting(d, h, open_)
-        # row by row: what is resolved and not yet on file; a scored row the data no longer gives stays pending
+        # row by row: what is resolved and not yet on file; a scored row the data no longer gives stays pending, and is named
+        waiting += [{"week": _day(d), "horizon": h, "symbol": x, "sessions_waited": None, "reason": "the data no longer gives the stock"}
+                    for x in sorted(left - set(frame["symbol"].astype(str)))]
         frame = frame[frame["symbol"].astype(str).isin(left - set(open_["symbol"].astype(str)))]
         if not len(frame):
             not_yet += 1
@@ -1041,6 +1068,10 @@ def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
     if due >= len(sessions):
         raise Refused(f"h{horizon}: the last judged week ({_day(weeks[-1])}) is not due yet")
     waited = len(sessions) - 1 - due
+    last = provider.adjusted_last_date()          # a lagging rebuild would make a stock that traded again look like it never did
+    if last is None or pd.Timestamp(last) < sessions[-1]:
+        have = "there is no adjusted price file" if last is None else f"the adjusted prices end on {_day(last)}"
+        raise Refused(f"h{horizon}: {have} but the newest session is {_day(sessions[-1])}: rebuild them first")
     pending = open_trades(log, horizon)
     if pending and waited < VERDICT_WAIT_SESSIONS:
         raise Refused(f"h{horizon}: {len(pending)} open trade(s); the verdict waits up to {VERDICT_WAIT_SESSIONS} sessions after it is due "
@@ -1054,7 +1085,7 @@ def verdict_rows(log: ForwardLog, provider, horizon: int) -> dict:
             rows = None if frame is None else frame[frame["symbol"].astype(str).isin(left)]
             stuck = left if rows is None else (left - set(rows["symbol"].astype(str))) | set(_unresolved(rows)["symbol"].astype(str))
             if stuck:          # never dropped, never guessed
-                raise Refused(f"h{horizon}: week {_day(w)}: no value can be read for {sorted(stuck)[:20]}; repair the data first")
+                raise Refused(f"h{horizon}: week {_day(w)}: no value can be read for {sorted(stuck)[:20]}; repair the data first (a stock first sold today can be read from the next session)")
             have.append(rows)
         parts += have
     line1 = pd.concat(parts, ignore_index=True)
@@ -1072,11 +1103,18 @@ def recheck(log: ForwardLog, provider) -> dict:
     itself is never changed and corrections are never judged."""
     log.require_clean()
     out = {"corrections": 0, "same": 0}
+    vanished: list = []
     for w, h in sorted({(pd.Timestamp(b["week"]), int(b["horizon"])) for b in log._of("outcome")}):
         new = provider.outcomes(w, h)
         if new is None:
             continue
-        new = new[new["symbol"].astype(str).isin(log._symbols_on_file(w, h))]
+        on_file = log._symbols_on_file(w, h)
+        gone = sorted(set(on_file) - set(new["symbol"].astype(str)))
+        if gone:          # listed for the owner, never dropped silently; the stored outcome stands
+            vanished.append({"week": _day(w), "horizon": h, "symbols": gone})
+        new = new[new["symbol"].astype(str).isin(on_file)]
+        if not len(new):
+            continue
         cols = [c for c in OUTCOME_COLUMNS if c not in ("matured_at",)]
         listed = [log.read_outcome(w, h)] + [log._read_block_file(c) for c in log._of("correction", w, h)]
         current = pd.concat(listed, ignore_index=True).drop_duplicates("symbol", keep="last")
@@ -1085,7 +1123,7 @@ def recheck(log: ForwardLog, provider) -> dict:
             continue
         log.append_correction(w, h, new, note="re-read after the outcome was written; differs from the last version on file")
         out["corrections"] += 1
-    return out
+    return {**out, **({"vanished": vanished} if vanished else {})}
 
 
 def _same_outcome(a: pd.DataFrame, b: pd.DataFrame, cols) -> bool:
