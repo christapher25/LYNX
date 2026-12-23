@@ -102,21 +102,26 @@ def main() -> None:
     years = sorted(panel["DATE"].dt.year.unique())
     years = [y for y in years if y >= 1996]   # need >=1yr trailing history first
 
+    written = on_disk = empty = 0
     for year in years:
         out_path = OUTPUT_DIR / f"{year}.parquet"
         if out_path.exists():
+            on_disk += 1
             continue
 
         universe = build_year_universe(panel, year, UNIVERSE_SIZE, TRAILING_DAYS)
         if universe.empty:
             logger.warning(f"{year}: no trailing data, skipped")
+            empty += 1
             continue
 
         write_parquet_atomic(universe, out_path)
+        written += 1
         n_delisted = int(universe["IS_DELISTED"].sum())
         logger.info(f"{year}: {len(universe)} symbols, {n_delisted} delisted-by-then")
 
-    logger.info(f"Complete. {len(years)} yearly universe snapshots written.")
+    logger.info(f"Complete. {written} yearly universe snapshot(s) written, {on_disk} already on disk and left as they are, "
+                f"{empty} with no trailing data.")
 
 
 if __name__ == "__main__":
