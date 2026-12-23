@@ -16,7 +16,7 @@ export type SecureStoreLike = {
 };
 
 export type Session = { address: string; token: string };
-export type SignInError = "address" | "invalid" | "unavailable" | "network" | "bad_response" | "storage";
+export type SignInError = "address" | "invalid" | "unavailable" | "network" | "bad_response" | "storage" | "rate_limited" | "try_again";
 export type SignInResult = { ok: true; session: Session } | { ok: false; error: SignInError; text: string };
 export type SignInDeps = { store: SecureStoreLike; dev: boolean; fetchImpl?: typeof fetch };
 
@@ -36,6 +36,8 @@ const ERROR_TEXT: Readonly<Record<string, string>> = Object.freeze({
   network: "The LYNX API could not be reached. Check the address and the connection.",
   bad_response: "The LYNX API gave an answer the app could not read.",
   storage: "The access token could not be saved in this device's secure storage.",
+  rate_limited: "Too many requests. Wait a moment, then sign in again.",
+  try_again: "The LYNX API could not answer. Try again.",
 });
 
 function fail(error: Exclude<SignInError, "address">): SignInResult {
@@ -64,6 +66,9 @@ export async function signIn(addressRaw: unknown, tokenRaw: unknown, deps: SignI
       return fail("invalid");
     case "network":
       return fail("network");
+    case "rate_limited":
+    case "try_again":
+      return fail(state.kind);
     default:
       return fail("bad_response");
   }

@@ -1,0 +1,42 @@
+{
+ "no_snapshot": {
+  "route": "/v1/pro/signals",
+  "status": 503,
+  "body": {
+   "detail": "no valid snapshot"
+  }
+ },
+ "bad_token": {
+  "route": "/v1/lite/summary",
+  "status": 401,
+  "body": null
+ },
+ "rate_limited": {
+  "route": "/v1/lite/summary",
+  "status": 429,
+  "body": {
+   "detail": "rate limit exceeded"
+  },
+  "retryAfter": "52"
+ },
+ "me_passkey": {
+  "route": "/v1/me",
+  "status": 200,
+  "body": {
+   "user_id": "example-user",
+   "tier": "pro"
+  }
+ },
+ "me_static_token": {
+  "route": "/v1/me",
+  "status": 401,
+  "body": null
+ },
+ "me_passkeys_off": {
+  "route": "/v1/me",
+  "status": 503,
+  "body": {
+   "detail": "sign-in not configured"
+  }
+ }
+}

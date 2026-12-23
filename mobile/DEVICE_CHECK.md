@@ -61,3 +61,17 @@ Example address: `https://lynx.example.org` · example tokens: `lite-EXAMPLE-000
 ## 8. Sign out
 - [ ] Sign out returns to the sign-in screen; reopening the app does not sign you in again.
 - [ ] Sign out while a tab is still loading: no data appears afterwards.
+
+## APP-4: detail, Settings and the look (not yet seen on any device)
+- [ ] Watchlist rows say "Published" or "Not published" in words; an unpublished row says why it has no entry or exit rule.
+- [ ] Tap a card or row: Details opens with only that row's facts and the full disclaimer; there is no chart and no calculated number.
+- [ ] Details closes with "Close details" and with the Android back button, and the list is where you left it.
+- [ ] With a screen reader: focus moves to the heading when Details opens and back to the same row when it closes (the platform may not honour this).
+- [ ] With a screen reader: each card is one sentence; loading, empty and error states are spoken; each screen has one heading.
+- [ ] Put the app away for 5 minutes with Details open: on return Details is closed and the data is loaded again.
+- [ ] A stale snapshot: the banner is first on every data screen and on Details.
+- [ ] Send many requests: "Too many requests", with the wait in seconds when the server sends one.
+- [ ] Settings with a static token: "Your plan is not reported for this kind of sign-in.", and you stay signed in.
+- [ ] Settings with a passkey account (when the app can sign in that way): the Account tier.
+- [ ] Settings shows the app version and the disclaimer the API last sent; before any data it says none was received.
+- [ ] Light and dark, and text at 200%: every label readable, the greyed Refresh button too, nothing cut off, the tabs wrap.

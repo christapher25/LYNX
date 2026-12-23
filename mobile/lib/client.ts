@@ -5,6 +5,7 @@ export const ENDPOINTS = Object.freeze({
   summary: "/v1/lite/summary",
   signals: "/v1/pro/signals",
   watchlist: "/v1/max/watchlist",
+  settings: "/v1/me",
 } as const);
 
 export type ApiState =
@@ -12,6 +13,8 @@ export type ApiState =
   | { kind: "unauthorized" }
   | { kind: "forbidden" }
   | { kind: "unavailable"; detail: string }
+  | { kind: "rate_limited"; retryAfter: number | null }
+  | { kind: "try_again" }
   | { kind: "network" }
   | { kind: "bad_response" };
 
@@ -42,6 +45,11 @@ export async function callApi(path: string, token: string, base: string, fetchIm
     }
     return { kind: "unavailable", detail };
   }
+  if (res.status === 429) {
+    const wait = res.headers.get("retry-after") ?? "";              // shown only as a whole number of seconds; never retried
+    return { kind: "rate_limited", retryAfter: /^[0-9]{1,6}$/.test(wait) ? Number(wait) : null };
+  }
+  if (res.status === 408 || res.status === 500 || res.status === 504) return { kind: "try_again" };
   if (res.status !== 200) return { kind: "bad_response" };
   try {
     return { kind: "ok", body: await res.json() };

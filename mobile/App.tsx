@@ -3,9 +3,10 @@
 // Whenever the app is not active its content is covered (lib/background.ts); after 5 minutes away the data in memory is dropped and
 // loaded again on return. What the platform does not guarantee is listed in mobile/DEVICE_CHECK.md.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ActivityIndicator, AppState, StatusBar, Text, View, useColorScheme } from "react-native";
+import { AppState, StatusBar, Text, View, useColorScheme } from "react-native";
 
 import DataScreen from "./components/DataScreen.tsx";
+import { StateBlock } from "./components/Parts.tsx";
 import SignInScreen from "./components/SignInScreen.tsx";
 import { DARK, LIGHT, s } from "./components/styles.ts";
 import { BackgroundGuard } from "./lib/background.ts";
@@ -63,7 +64,7 @@ export default function App() {
   return (
     <View style={[s.screen, { backgroundColor: c.bg, paddingTop: StatusBar.currentHeight ?? 44 }]}>
       <StatusBar barStyle={c === DARK ? "light-content" : "dark-content"} />
-      {state.kind === "loading" ? <ActivityIndicator accessibilityLabel="Loading" color={c.accent} /> : null}
+      {state.kind === "loading" ? <StateBlock c={c} kind="loading" text="LYNX is loading" /> : null}
       {state.kind === "signed_out" ? (
         <SignInScreen c={c} dev={DEV} notice={state.notice} onSignedIn={(session) => setState({ kind: "signed_in", session })} />
       ) : null}

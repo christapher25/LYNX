@@ -30,7 +30,7 @@ const REFUSALS: Array<[string, typeof fetch, string]> = [
   ["403", fakeFetch(403, ""), "invalid"],
   ["503 auth not configured", fakeFetch(503, { detail: "auth not configured" }), "unavailable"],
   ["network", failingFetch(), "network"],
-  ["500", fakeFetch(500, ""), "bad_response"],
+  ["500", fakeFetch(500, ""), "try_again"],
 ];
 
 for (const [what, f, error] of REFUSALS) {

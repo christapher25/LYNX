@@ -25,7 +25,7 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
   }
 
   useAnnounce(error);
-  const inputStyle = [s.input, { borderColor: c.border, color: c.fg, backgroundColor: c.card }];
+  const inputStyle = [s.input, { borderColor: c.control, color: c.fg, backgroundColor: c.card }];
   return (
     <ScrollView style={[s.screen, { backgroundColor: c.bg }]} contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
       <Text style={[s.h1, { color: c.fg }]} accessibilityRole="header">LYNX research signals</Text>
@@ -33,7 +33,7 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
         LYNX is an academic research project. It publishes weekly stock signals for the Indian market from a pre-registered model and a
         selection gate, and records them so their results can be checked later.
       </Text>
-      <Text style={[s.body, { color: c.fg, fontWeight: "700" }]}>
+      <Text style={[s.body, s.strong, { color: c.fg }]}>
         LYNX is informational only and is not investment advice. LYNX never places trades and does not connect to any brokerage.
       </Text>
       <Text style={[s.body, { color: c.fg }]}>
@@ -41,7 +41,7 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
       </Text>
       {notice ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert" accessibilityLiveRegion="polite">{notice}</Text> : null}
       {error ? <Text style={[s.body, { color: c.fg }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text> : null}
-      <View style={{ gap: 6 }}>
+      <View style={s.field}>
         <Text style={[s.body, { color: c.fg }]} nativeID="addressLabel">LYNX API address</Text>
         <TextInput
           style={inputStyle}
@@ -58,7 +58,7 @@ export default function SignInScreen({ c, dev, notice, onSignedIn }: { c: Palett
           textContentType="URL"
         />
       </View>
-      <View style={{ gap: 6 }}>
+      <View style={s.field}>
         <Text style={[s.body, { color: c.fg }]} nativeID="tokenLabel">Access token</Text>
         <TextInput
           style={inputStyle}
