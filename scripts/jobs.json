@@ -1054,6 +1054,102 @@
       "max_hours": 1,
       "log_dir": "logs/jobs",
       "parallel_ok": true
+    },
+    "forward_fit_models_2027": {
+      "description": "Forward log: fit the 2027 models (50 files, once, never refitted). Planned 28 Dec 2026 after 11:30 Central, once that day's refresh has passed and the second rehearsal has passed; never so that it runs into 09:00-11:30 Central. Not resumable: a killed run can leave data/processed/forward_log/models/2027.partial, which must be looked at and moved away by hand. At least 3 GB free RAM, checked by hand.",
+      "module": "scripts.run_forward_log",
+      "args": ["fit-models", "--year", "2027"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "forward_calibrate_2026": {
+      "description": "Forward log: build the calibration file (weeks 2026-01-02 to 2026-12-24, 2027 models). Built ONCE, never rebuilt. Planned 29 Dec 2026 after 11:30 Central, once that day's refresh has passed and the fit is checked. About 2.2 h. Not resumable. At least 3 GB free RAM, checked by hand.",
+      "module": "scripts.run_forward_log",
+      "args": ["calibrate", "--from", "2026-01-02", "--to", "2026-12-24", "--model-year", "2027"],
+      "max_hours": 6,
+      "log_dir": "logs/jobs"
+    },
+    "forward_mature_calibration": {
+      "description": "Forward log: append calibration outcomes that have matured (never revised). Resumable, except: a kill between an outcomes file and its index line leaves a file that must be looked at and removed by hand. Run after calibrate, then weekly until every week is on file.",
+      "module": "scripts.run_forward_log",
+      "args": ["mature-calibration"],
+      "resume_args": ["mature-calibration"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "forward_decide_first": {
+      "description": "Forward log: the first decision, T = 2027-01-01, by hand if the scheduled attempts fail. Hard deadline Mon 2027-01-04 09:00 IST (Sun 21:30 Central), after which it records the week as MISSED for good (exit 3). Exit 2: refused, nothing written.",
+      "module": "scripts.run_forward_log",
+      "args": ["decide", "--date", "2027-01-01"],
+      "resume_args": ["decide", "--date", "2027-01-01"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "forward_decide": {
+      "description": "Forward log: weekly decision for the newest completed week, by hand. The scheduled attempts use forward_decide_scheduled. Needs that day's daily refresh (FORWARD_PREREG amendment 4). After 09:00 IST of the next session it records MISSED (exit 3).",
+      "module": "scripts.run_forward_log",
+      "args": ["decide", "--auto"],
+      "resume_args": ["decide", "--auto"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "forward_decide_scheduled": {
+      "description": "Forward log: the scheduled weekly decision (owner, 2026-12-23): decide --auto on Fri 09:45 and 11:45, Sat 10:00, Sun 13:00 Central. If the week has no decision, an alert goes to the top of OWNER.md. Writes only the forward log and the alert.",
+      "module": "scripts.forward_decide_scheduled",
+      "args": [],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "forward_mature": {
+      "description": "Forward log: write each decided week's outcome once matured; never rewrites. Weekly. Resumable.",
+      "module": "scripts.run_forward_log",
+      "args": ["mature"],
+      "resume_args": ["mature"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "forward_recheck": {
+      "description": "Forward log: re-read matured outcomes; a difference goes to the corrections list, never into the outcome. Weekly.",
+      "module": "scripts.run_forward_log",
+      "args": ["recheck"],
+      "resume_args": ["recheck"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "forward_verify_chain": {
+      "description": "Forward log: verify the whole chain, every file hash and the committed head. Read-only. Exit 1 = problems: stop and tell the owner.",
+      "module": "scripts.run_forward_log",
+      "args": ["verify-chain", "--head", "docs/vanta/forward_log_head.txt"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "forward_verify_chain_no_head": {
+      "description": "Forward log: verify the chain before the first head file exists. Read-only.",
+      "module": "scripts.run_forward_log",
+      "args": ["verify-chain"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "forward_write_head": {
+      "description": "Forward log: write the latest block hash to docs/vanta/forward_log_head.txt; the owner commits and pushes it.",
+      "module": "scripts.run_forward_log",
+      "args": ["write-head"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "history_guard_snapshot_amendment6": {
+      "description": "ONE RUN ONLY, 24 Dec 2026, amendment 6: new history-guard baseline, cutoff 2026-09-29, after the circuit rebuild and only if the comparison shows no change beyond the approved one. The old snapshot is moved aside first and kept. No --force: refuses to overwrite. Read-only on data.",
+      "module": "scripts.history_guard",
+      "args": ["snapshot", "--cutoff", "2026-09-29", "--skip-db"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "data_refresh_daily_20261224": {
+      "description": "ONE RUN ONLY, 24 Dec 2026, after the amendment 6 rebuild and new baseline: the daily refresh of 24 Dec again, so that a finished run with a passed guard is on record for the rebuilt files (25 Dec is an NSE holiday and writes no record; the second rehearsal needs one). The date is fixed because it is already 25 Dec in India after 12:30 Central.",
+      "module": "scripts.run_data_refresh_daily",
+      "args": ["--date", "2026-12-24"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
     }
   }
 }
