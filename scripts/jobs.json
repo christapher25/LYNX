@@ -1150,6 +1150,720 @@
       "args": ["--date", "2026-12-24"],
       "max_hours": 2,
       "log_dir": "logs/jobs"
+    },
+    "prism_head_prepare": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. Freeze the inputs of all folds, h=20 and 60, labels up to 2024 only.",
+      "module": "scripts.prism_fold",
+      "args": ["prepare", "--all-folds", "--version", "full_v1", "--kg-version", "20261223_155612", "--horizons", "20", "60", "--i-am-lead"],
+      "max_hours": 3,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2016_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2016, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2016", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2016/20261223_115254/prism_fold2016.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2017_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2017, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2017", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2017/20261223_120901/prism_fold2017.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2018_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2018, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2018", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2018/20261223_122357/prism_fold2018.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2019_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2019, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2019", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2019/20261223_124255/prism_fold2019.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2020_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2020, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2020", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2020/20261223_125902/prism_fold2020.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2021_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2021, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2021", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2021/20261223_131532/prism_fold2021.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2022_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2022, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2022", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2022/20261223_133344/prism_fold2022.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2023_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2023, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2023", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2023/20261223_135046/prism_fold2023.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2024_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2024, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2024", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2024/20261223_140828/prism_fold2024.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h20_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 20, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "20", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h20_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 20, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "20", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h20_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 20, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "20", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h20_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 20, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "20", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h20_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 20, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "20", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h60_r0": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 60, run 0: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "60", "--run", "0", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h60_r1": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 60, run 1: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "60", "--run", "1", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h60_r2": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 60, run 2: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "60", "--run", "2", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h60_r3": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 60, run 3: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "60", "--run", "3", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_2025_h60_r4": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. P3 head, fold 2025, horizon 60, run 4: five models, 30 epochs, scored on the validation year only.",
+      "module": "scripts.prism_fold",
+      "args": ["train-val", "--inputs", "data/processed/prism/inputs/full_v1", "--fold", "2025", "--horizon", "60", "--run", "4", "--encoder-manifest", "data/processed/prism/fold2025/20261223_143731/prism_fold2025.pt.manifest.json", "--edge-types", "same_sector", "corr_knn", "--corr-direction", "target_to_source", "--atr-definition", "wilder20", "--empty-inputs", "missing", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
+    "prism_head_decide": {
+      "description": "Approved by the owner on 2026-12-23, to start only after the calibration is finished and checked. Do not start one that could still be running when a refresh or a forward-log job is due: it would make that job refuse to start. 3 GB RAM free. The one stop-or-continue decision from all 100 stored validation scores (PRISM_PREREG A1.5 rule 5).",
+      "module": "scripts.prism_fold",
+      "args": ["decide", "--inputs", "data/processed/prism/inputs/full_v1", "--out-root", "data/processed/prism/head", "--i-am-lead"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
     }
   }
 }
