@@ -1136,6 +1136,20 @@
       "args": ["write-head"],
       "max_hours": 1,
       "log_dir": "logs/jobs"
+    },
+    "history_guard_snapshot_amendment6": {
+      "description": "ONE RUN ONLY, 24 Dec 2026, amendment 6: new history-guard baseline, cutoff 2026-09-29, after the circuit rebuild and only if the comparison shows no change beyond the approved one. The old snapshot is moved aside first and kept. No --force: refuses to overwrite. Read-only on data.",
+      "module": "scripts.history_guard",
+      "args": ["snapshot", "--cutoff", "2026-09-29", "--skip-db"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
+    },
+    "data_refresh_daily_20261224": {
+      "description": "ONE RUN ONLY, 24 Dec 2026, after the amendment 6 rebuild and new baseline: the daily refresh of 24 Dec again, so that a finished run with a passed guard is on record for the rebuilt files (25 Dec is an NSE holiday and writes no record; the second rehearsal needs one). The date is fixed because it is already 25 Dec in India after 12:30 Central.",
+      "module": "scripts.run_data_refresh_daily",
+      "args": ["--date", "2026-12-24"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
     }
   }
 }
