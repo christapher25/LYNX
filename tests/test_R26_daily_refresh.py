@@ -196,7 +196,7 @@ def test_a_real_day_runs_all_ten_ingesters_for_that_day_only_without_a_weekend_p
         if step.name == "fii_dii":
             assert c == ["-m", "data.ingest_fii_dii"]
         elif step.name == "nsdl_fpi":
-            assert c[2:4] == ["--start", "2026-12-01"] and "--refetch-start-month" in c
+            assert c[2:4] == ["--start", "2026-11-01"] and "--refetch-start-month" in c          # the month before too (forward amendment 8)
         elif step.name != "announcements":
             assert c[2:6] == ["--start", str(D), "--end", str(D)]
     y = str(D - timedelta(days=1))

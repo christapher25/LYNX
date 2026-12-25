@@ -134,8 +134,9 @@ def m4_indicator_panel(df: pd.DataFrame) -> pd.DataFrame:
     return out[["decision_date", "symbol", *INDICATOR_COLUMNS]]
 
 
-def check_inputs(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES) -> None:
-    """Refuse, naming the columns: a raw fut_oi in the list, a missing column, or a column with no non-missing value over the panel."""
+def check_inputs(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES, may_be_empty: Sequence[str] = ()) -> None:
+    """Refuse, naming the columns: a raw fut_oi in the list, a missing column, or a column with no non-missing value over the panel.
+    `may_be_empty` (forward amendments 8 and 9): these columns may be empty, all of them together or none."""
     bad_list = [c for c in cols if c in DROPPED]
     if bad_list:
         raise ValueError(f"M4 inputs must not contain {bad_list}: {[DROPPED[c] for c in bad_list]}")
@@ -143,6 +144,8 @@ def check_inputs(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES) -> None
     if missing:
         raise ValueError(f"M4 inputs missing from the panel: {missing}")
     empty = [c for c in cols if not panel[c].notna().any()]
+    if may_be_empty and set(may_be_empty) <= set(empty):
+        empty = [c for c in empty if c not in may_be_empty]
     if empty:
         raise ValueError(f"M4 inputs with no non-missing value over the whole panel ({len(empty)}): {empty}")
 
@@ -168,9 +171,10 @@ def coverage_report(panel: pd.DataFrame, cols: Sequence[str] = M4_FEATURES, wind
 
 
 def build_m4_inputs(df: pd.DataFrame, sessions: Sequence, *, loader: Callable | None = None,
-                    indicators: Callable | None = None) -> tuple[pd.DataFrame, list]:
+                    indicators: Callable | None = None, may_be_empty: Sequence[str] = ()) -> tuple[pd.DataFrame, list]:
     """(decision_date, symbol, <37 inputs>, <block>_age_sessions) for every candidate row of `df` (decision_date, symbol and the
-    candidate features). Refuses an all-empty or missing input (check_inputs)."""
+    candidate features). Refuses an all-empty or missing input (check_inputs). `may_be_empty`: the FII columns, for one decision date after a
+    day without an NSDL figure; it holds only if the row used is the decision date's own (age 0): a flows file that ends earlier still refuses."""
     load = loader or full_loader()
     ind_fn = indicators or m4_indicator_panel
     cal = pd.DatetimeIndex([pd.Timestamp(s) for s in sessions]).normalize()
@@ -208,5 +212,6 @@ def build_m4_inputs(df: pd.DataFrame, sessions: Sequence, *, loader: Callable | 
     panel = panel.merge(ind[["decision_date", "symbol", *INDICATOR_COLUMNS]], on=["decision_date", "symbol"], how="left",
                         validate="one_to_one")
     cols = list(M4_FEATURES)
-    check_inputs(panel, cols)
+    own_row = bool(may_be_empty) and bool((panel["flows_fii_age_sessions"] == 0).all())
+    check_inputs(panel, cols, may_be_empty if own_row else ())
     return panel[["decision_date", "symbol", *cols, *[f"{b}_age_sessions" for b in M4_BLOCKS]]], cols

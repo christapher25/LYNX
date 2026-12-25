@@ -29,6 +29,7 @@ OUTPUT_DIRS = {"delivery": "features/delivery", "pledging": "features/pledging",
 INPUT_DIRS = {"adjusted": "adjusted", "universe": "universe", **OUTPUT_DIRS}
 ROOT = Path(__file__).resolve().parents[1]
 ACKNOWLEDGED = "scripts/band_list_acknowledged.txt"
+NO_FIGURE = "scripts/nsdl_no_figure_sessions.txt"          # forward amendment 8: days proven to have no NSDL figure
 
 
 def _hashes(folder: Path) -> dict:
@@ -71,8 +72,10 @@ def note_daily_write() -> None:
     rdr.update_state(daily_writes=int(rdr.read_state().get("daily_writes") or 0) + 1)
 
 
-def write(day: date, job: str, lost: list | None = None) -> None:
-    _put(RECORD_NAME, {"day": str(day), "job": job, "guard": "passed", "lost": list(lost or []), "files": current_files()})
+def write(day: date, job: str, lost: list | None = None, nsdl_final: bool = False) -> None:
+    """`nsdl_final`: NSDL was asked on the day's final attempt or after the next session's day had begun (forward amendment 9)."""
+    _put(RECORD_NAME, {"day": str(day), "job": job, "guard": "passed", "lost": list(lost or []), "nsdl_final": bool(nsdl_final),
+                       "files": current_files()})
 
 
 def missing_sessions(upto: date) -> list[date]:
@@ -101,12 +104,36 @@ def unknown_band_mark_days() -> list[str]:
     return sorted(str(pd.Timestamp(d).date()) for d in days)
 
 
-def acknowledged_days() -> set[str]:
-    """The days the owner has acknowledged: lines "YYYY-MM-DD reason" of the file AS COMMITTED. An uncommitted line counts for nothing."""
-    out = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{ACKNOWLEDGED}"], capture_output=True, encoding="utf-8-sig", errors="replace")
+def _committed_days(name: str) -> set[str]:
+    """The days of the lines "YYYY-MM-DD reason" of the file AS COMMITTED. An uncommitted line, or one without a reason, counts for nothing."""
+    out = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{name}"], capture_output=True, encoding="utf-8-sig", errors="replace")
     if out.returncode != 0:
         return set()
     return set(re.findall(r"(?m)^(\d{4}-\d{2}-\d{2})[ \t]+\S", out.stdout))
+
+
+def acknowledged_days() -> set[str]:
+    """Forward amendment 6: the days whose unknown band marks the owner has acknowledged."""
+    return _committed_days(ACKNOWLEDGED)
+
+
+def no_figure_days() -> set[str]:
+    """Forward amendment 8: the sessions the owner has listed as proven to have no NSDL figure."""
+    return _committed_days(NO_FIGURE)
+
+
+def day_without_figure(T, sessions, folder) -> date | None:
+    """The session before T, if the NSDL files in `folder` hold no equity figure from it up to T (the three FII inputs of T are then missing);
+    else None. A figure that is on disk is never treated as missing: an empty input then has another cause."""
+    from features.blocks import flows
+    T = pd.Timestamp(T).normalize()
+    earlier = [d for d in (pd.Timestamp(s).normalize() for s in sessions) if d < T]
+    if not earlier:
+        return None
+    before = max(earlier)
+    have = flows.load_fpi_daily(folder).dropna(subset=["net_cr"])
+    days = pd.to_datetime(have["date"]).dt.normalize()
+    return None if ((days >= before) & (days < T)).any() else before.date()
 
 
 def problem(day=None, at_least: bool = False) -> tuple[str | None, list]:

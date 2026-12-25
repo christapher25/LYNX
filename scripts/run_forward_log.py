@@ -94,6 +94,37 @@ class M4Provider:
                              f"{'' if day is None else f' --date {pd.Timestamp(day).date()}'} and try again)")
         return lost
 
+    def _day_without_figure(self, T):
+        from scripts import refresh_record
+        return refresh_record.day_without_figure(T, self.sessions(), config.NSDL_FPI_DIR)
+
+    def may_be_empty(self, T) -> tuple:
+        """Forward amendment 8: the three FII inputs, if the session before T is on the committed list of days proven to have no NSDL figure."""
+        from pitstore.store import BLOCK_SPECS
+        from scripts import refresh_record
+        earlier = self.sessions()[self.sessions() < pd.Timestamp(T)]
+        if not len(earlier) or str(earlier[-1].date()) not in refresh_record.no_figure_days() or self._day_without_figure(T) is None:
+            return ()
+        return tuple(BLOCK_SPECS["flows_fii"].value_columns)
+
+    def nsdl_outage(self, T, lost) -> tuple[tuple, str]:
+        """Forward amendment 9, for decide only: (the three FII inputs, why they are missing) if NSDL is recorded as lost, or was asked on the
+        final attempt (or after the next session's day had begun) and still had no figure. Otherwise nothing may be empty: the refusal can be
+        retried after `python -m scripts.run_data_refresh_daily --date <T> --final-attempt`."""
+        from pitstore.store import BLOCK_SPECS
+        from scripts import refresh_record
+        before = self._day_without_figure(T)
+        if before is None:
+            return (), ""
+        names = tuple(BLOCK_SPECS["flows_fii"].value_columns)
+        if "nsdl_fpi" in lost:
+            return names, f"NSDL not available (figure of {before})"
+        if refresh_record.read().get("nsdl_final"):
+            return names, f"not yet published (figure of {before})"
+        logger.warning("the NSDL figure of {} is not on disk and NSDL was not asked on a final attempt: run python -m scripts.run_data_refresh_daily "
+                       "--date {} --final-attempt, then decide again", before, pd.Timestamp(T).date())
+        return (), ""
+
     def universe_available(self, year: int) -> bool:
         return (config.UNIVERSE_DIR / f"{int(year)}.parquet").exists()
 
@@ -115,14 +146,15 @@ class M4Provider:
         finally:
             run_m1b.M1B_DIR, run_m1b.M1_DIR, run_m1.M1_DIR, run_m1b.FORCE = saved
 
-    def features(self, T, h: int) -> pd.DataFrame:
-        """(symbol, the 37 M4 inputs) of every candidate on decision date T, M4's candidate builder and input builder."""
+    def features(self, T, h: int, may_be_empty=()) -> pd.DataFrame:
+        """(symbol, the 37 M4 inputs) of every candidate on decision date T, M4's candidate builder and input builder. `may_be_empty`: see
+        m4_inputs.build_m4_inputs."""
         from scripts import m4_inputs, run_m1b, run_m4
         T = pd.Timestamp(T)
         with self._routed():
             cands = run_m1b.build_candidates(pd.DatetimeIndex([T]), run_m4.CLIFF)
             cands["decision_date"] = pd.to_datetime(cands["decision_date"]).astype("datetime64[ns]")
-            panel, cols = m4_inputs.build_m4_inputs(cands, self.sessions())
+            panel, cols = m4_inputs.build_m4_inputs(cands, self.sessions(), may_be_empty=may_be_empty)
         return panel.loc[pd.to_datetime(panel["decision_date"]) == T, ["symbol", *cols]].reset_index(drop=True)
 
     def regime(self, T, h: int):
@@ -252,6 +284,16 @@ def assert_calibration_reaches(provider, weeks, end) -> None:
     if last is None or last < end:
         have = "there is no adjusted price file" if last is None else f"the adjusted prices end on {last.date()}"
         raise fl.Refused(f"--to is {end.date()} but {have}: rebuild them from {bhavcopy} first (nothing was written)")
+
+
+def assert_nsdl_reaches(lost, end) -> None:
+    """Forward amendment 9: the fit may use a refresh without NSDL only if the NSDL files on disk reach the end of the training panel."""
+    from scripts import run_data_refresh as rdr
+    if "nsdl_fpi" not in lost:
+        return
+    newest = rdr.nsdl_newest_day()
+    if newest is None or newest < pd.Timestamp(end).date():
+        raise fl.Refused(f"NSDL is recorded as a lost source and its files end on {newest}, before the training panel ({pd.Timestamp(end).date()})")
 
 
 def assert_before_boundary(train_panel, boundary) -> None:
@@ -391,9 +433,10 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             return EXIT_OK
         if cmd == "fit-models":
             # the models are fitted once and frozen: only on proven data (an injected trainer, in tests, has no data to prove)
-            fl._require_refresh(provider if provider is not None else (M4Provider() if trainer is None else None))
+            lost = fl._require_refresh(provider if provider is not None else (M4Provider() if trainer is None else None))
             if trainer is None:
                 trainer, training_panel, real_cols = m4_training(args.year)
+                assert_nsdl_reaches(lost, pd.to_datetime(training_panel["decision_date"]).max())
                 models.cols = list(real_cols)
             h = models.fit(args.year, trainer, training_panel, guard=guard, provenance=getattr(trainer, "provenance", None))
             print(f"{args.year} models fitted; model hash {h}")
@@ -415,6 +458,8 @@ def main(argv=None, *, provider=None, loader=None, cols=None, clock=None, traine
             print(f"week {b['week']} on file; counted: {b['meta']['complete']}; block {b['block_hash']}")
             if b["meta"].get("lost_sources"):
                 print(f"LOST SOURCES in this week's data (recorded in the block): {', '.join(b['meta']['lost_sources'])}")
+            if b["meta"].get("nsdl_gap"):
+                print(f"THE THREE FII INPUTS ARE MISSING THIS WEEK (recorded in the block): {b['meta']['nsdl_gap']}")
         elif cmd == "mature":
             print(fl.mature(log, provider))
             print(f"open trades in the judged weeks per horizon: {({h: len(fl.open_trades(log, h)) for h in fl.HORIZONS})}")

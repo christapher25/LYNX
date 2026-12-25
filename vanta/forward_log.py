@@ -450,7 +450,7 @@ class ForwardLog:
             raise WeekClosed(f"week {_day(week)} is already on file ({self.week_block(week)['kind']}); it can never be written again")
 
     def append_decision(self, week, frame: pd.DataFrame, next_session, *, model_hash: str, calibration_hash: str,
-                        calibration_outcomes_head: str = "", lost_sources=()) -> dict:
+                        calibration_outcomes_head: str = "", lost_sources=(), nsdl_gap: str = "") -> dict:
         week = pd.Timestamp(week).normalize()
         self._check_open(week)
         bad = [c for c in frame.columns if c in OUTCOME_WORDS or "outcome" in c.lower()]
@@ -473,6 +473,8 @@ class ForwardLog:
                     calibration_outcomes_head=calibration_outcomes_head)
         if lost_sources:          # owner, 2026-12-23: a lost source is written into the record
             meta["lost_sources"] = list(lost_sources)
+        if nsdl_gap:              # forward amendments 8 and 9: the three FII inputs were missing this week, and why
+            meta["nsdl_gap"] = str(nsdl_gap)
         return self._append("decision", week, None, _parquet_bytes(frame), meta, model_hash, calibration_hash)
 
     def record_missed(self, week, next_session, reason: str) -> dict:
@@ -854,15 +856,35 @@ def _score(models: ModelStore, year: int, h: int, r: int, X: pd.DataFrame) -> np
     return b1
 
 
-def _refuse_inputs(X: pd.DataFrame, cols) -> None:
+def _refuse_inputs(X: pd.DataFrame, cols, may_be_empty=()) -> bool:
+    """Refused if an input is missing or empty. `may_be_empty` (forward amendments 8 and 9): these may be empty, all together or none; True if
+    they are."""
     miss = [c for c in cols if c not in X.columns]
     if miss:
         raise Refused(f"inputs missing from the candidate table: {miss}")
     if not len(X) or "symbol" not in X.columns:
         raise Refused("the candidate table is empty")
     empty = [c for c in cols if not X[c].notna().any()]
+    gap = bool(may_be_empty) and set(may_be_empty) <= set(empty)
+    if gap:
+        empty = [c for c in empty if c not in may_be_empty]
     if empty:
         raise Refused(f"inputs empty over the candidates: {empty}")
+    return gap
+
+
+def _may_be_empty(provider, T) -> tuple:
+    """Forward amendment 8: the inputs that may be missing on T, because the day before it is proven to have no NSDL figure (a committed list).
+    The real provider always answers; synthetic ones need not."""
+    ask = getattr(provider, "may_be_empty", None)
+    return tuple(ask(T)) if ask else ()
+
+
+def _features(provider, T, h: int, cols, may_be_empty=()) -> tuple[pd.DataFrame, bool]:
+    """(the inputs, whether those of `may_be_empty` are missing). The provider hears of the allowance only when there is one."""
+    X = provider.features(T, h, may_be_empty=may_be_empty) if may_be_empty else provider.features(T, h)
+    X = X.reset_index(drop=True)
+    return X, _refuse_inputs(X, cols, may_be_empty)
 
 
 def _require_refresh(provider, *what, **kw) -> list:
@@ -915,10 +937,15 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
         raise Refused(f"the {year} universe file is missing")
     cal = calibration.frame()
     cols = models.cols
+    names, reason = _may_be_empty(provider, T), "no figure that day (proven and listed)"
+    outage = getattr(provider, "nsdl_outage", None)
+    if not names and outage:          # forward amendment 9: for the weekly decision only, never for a calibration week
+        names, reason = outage(T, lost)
+    nsdl_gap = ""
     out = []
     for h in HORIZONS:
-        X = provider.features(T, h).reset_index(drop=True)
-        _refuse_inputs(X, cols)
+        X, gap = _features(provider, T, h, cols, names)
+        nsdl_gap = reason if gap else nsdl_gap
         pi, version = provider.regime(T, h)
         symbols = X["symbol"].to_numpy()
         for r in RUNS:
@@ -946,7 +973,7 @@ def decide(T, *, log: ForwardLog, provider, models: ModelStore, calibration: Cal
                 out.append(f)
     frame = pd.concat(out, ignore_index=True)
     return log.append_decision(T, frame, nxt, model_hash=models.model_hash(year), calibration_hash=calibration.hash(),
-                               calibration_outcomes_head=calibration.outcomes_head(), lost_sources=lost)
+                               calibration_outcomes_head=calibration.outcomes_head(), lost_sources=lost, nsdl_gap=nsdl_gap)
 
 
 # ------------------------------------------------------------------------------------------------------------------ calibrate, mature
@@ -969,9 +996,9 @@ def calibrate(cal: Calibration, models: ModelStore, provider, weeks, *, model_ye
         raise Refused("no weeks to score")
     parts = []
     for T in weeks:
+        names = _may_be_empty(provider, T)          # a proven day only: an outage never opens a calibration week (forward amendment 9)
         for h in HORIZONS:
-            X = provider.features(T, h).reset_index(drop=True)
-            _refuse_inputs(X, models.cols)
+            X, _ = _features(provider, T, h, models.cols, names)
             pi, version = provider.regime(T, h)
             for r in RUNS:
                 parts.append(pd.DataFrame({"decision_date": T, "symbol": X["symbol"].to_numpy(), "horizon": h, "run": r,
@@ -1175,6 +1202,8 @@ def interim(log: ForwardLog) -> str:
     for h in HORIZONS:
         L.append(f"  h{h}: {sum(1 for b in done if b['horizon'] == h)}")
     L += [f"Weeks with a lost source: {sum(1 for b in dec if b['meta'].get('lost_sources'))}"]
+    gaps = [b for b in dec if b["meta"].get("nsdl_gap")]
+    L += [f"Weeks without the NSDL figure: {len(gaps)}"] + [f"  {b['week']}: {b['meta']['nsdl_gap']}" for b in gaps]
     L += [f"Weeks with open trades: {', '.join(f'h{h} {len(_open_weeks(log, h))}' for h in HORIZONS)}"]
     L += [f"Corrections listed apart: {len(corr)}", f"Rows written: {rows}", "", "Publications per arm and horizon (published rows summed over "
           "the five runs; run-weeks with at least one publication):"]
