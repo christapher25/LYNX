@@ -528,7 +528,7 @@ def test_the_ingester_command_lines_use_the_day_only_and_never_the_weekend_pass(
         if c[1] in ("data.ingest_fii_dii",):
             assert c[2:] == []
         elif c[1] == "data.ingest_nsdl_fpi":
-            assert c[2:4] == ["--start", f"{D:%Y-%m}-01"]
+            assert c[2:4] == ["--start", "2026-11-01"]          # the month before too (forward amendment 8)
         elif c[1] == "data.ingest_announcements":
             assert c[2:] in (["--start", str(D - timedelta(days=1)), "--end", str(D - timedelta(days=1))],
                              ["--start", str(D), "--end", str(D), "--provisional"])

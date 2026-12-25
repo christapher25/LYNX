@@ -363,8 +363,9 @@ def final_attempt_passed(day: date) -> bool:
 
 def late_figure(day: date) -> bool:
     """Forward amendment 9: is the NSDL figure `day`'s inputs need missing on disk, not proven to be absent, and never asked for on a final
-    attempt? The final attempt of a finished day then runs again, so that a late figure is fetched before a decision goes without it."""
-    if rec.read().get("nsdl_final"):
+    attempt? The day's final attempt then asks NSDL again, so that a late figure is fetched before a decision goes without it."""
+    record = rec.read()
+    if record.get("day") == str(day) and record.get("nsdl_final"):
         return False
     try:
         missing = rec.day_without_figure(day, rdr._sessions_on_disk(day), rdr.DATA_DIRS["nsdl_fpi"])
@@ -583,6 +584,59 @@ def _fail(day: date, step: str, rc: int, tail, final: bool) -> int:
     return rc
 
 
+def _run_ingester(step: rdr.Step, day: date, timeout: int) -> tuple[int, str | None]:
+    """(exit code, why the step's result for `day` is not acceptable or None)."""
+    import subprocess
+    cmd = [sys.executable, "-m", step.module] + _ingest_args(step, day)
+    logger.info("step {}: {}", step.name, " ".join(cmd[1:]))
+    try:
+        rc = subprocess.run(cmd, cwd=str(rdr.REPO_ROOT), timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        logger.error("step {}: timed out after {}s", step.name, timeout)
+        rc = 124
+    if rc != 0:
+        logger.error("step {}: exit code {}", step.name, rc)
+    return rc, ingest_problem(step, day) if rc == 0 else f"exit code {rc}"
+
+
+NSDL_STEP, ASKED_AGAIN = FAIL_PREFIX + "nsdl_fpi", "nsdl_asked_again"
+
+
+def _nsdl_figures():
+    """What the NSDL files on disk say, to see whether a fetch brought anything new (their bytes, if they cannot be read)."""
+    folder = Path(rdr.DATA_DIRS["nsdl_fpi"])
+    try:
+        from features.blocks import flows
+        return flows.load_fpi_daily(folder).to_csv(index=False)
+    except Exception:                                              # noqa: BLE001 - then any changed byte counts as new
+        return rec._hashes(folder)
+
+
+def _ask_nsdl_again(args, day: date) -> bool:
+    """The day is finished and its record holds, but the NSDL figure it needs is late: ask NSDL, and nothing else. True: nothing new came, and
+    the record now says NSDL was asked on the final attempt; it was never invalid. False: new figures came; the checkpoint leaves only the flows
+    block and the guard to do. The state notes the day before the fetch, so a stop between the fetch and the rebuild is found on the next start."""
+    interrupted = rdr.read_state().get(ASKED_AGAIN) == str(day)
+    record, before = rec.read(), _nsdl_figures()
+    rdr.update_state(**{ASKED_AGAIN: str(day)})
+    step = next(s for s in rdr.STEPS if s.name == "nsdl_fpi")
+    _, problem = _run_ingester(step, day, int(args.step_timeout_hours * 3600))
+    lost = [s for s in record.get("lost") or [] if s != step.name] + ([step.name] if problem else [])
+    if interrupted or _nsdl_figures() != before:
+        logger.info("new NSDL figures came for {}: the flows block is built again", day)
+        done = [FAIL_PREFIX + s.name for s in rdr.STEPS if s.name not in lost] + ["corporate_actions"]
+        done += [n for n, _ in daily_chain(day, changed_file()) if n not in ("flows", rdr.GUARD_STEP)]
+        rdr._write_checkpoint({"daily": str(day)}, done, rdr.state_dir() / rec.DAILY_CHECKPOINT)
+        return False
+    if problem:
+        logger.warning("LOST SOURCE {} for {}: {}; the finished day stands and records the loss", step.name, day, problem)
+    losses = {d: v for d, v in (rdr.read_state().get("lost_sources") or {}).items() if d != str(day)}
+    rdr.update_state(lost_sources=dict(sorted({**losses, **({str(day): lost} if lost else {})}.items())[-30:]))
+    rec.write(day, record.get("job") or "daily", lost, True)
+    rdr.update_state(**{ASKED_AGAIN: None})
+    return True
+
+
 def _run_daily(args, day: date, tail) -> int:
     import subprocess
     timeout = int(args.step_timeout_hours * 3600)
@@ -609,7 +663,8 @@ def _run_daily(args, day: date, tail) -> int:
     t0 = time.monotonic()
 
     lost: list = []
-    nsdl_final = False          # was NSDL asked on the final attempt, or once the next session's day had begun?
+    # was NSDL asked on the final attempt, or once the next session's day had begun?
+    nsdl_final = NSDL_STEP in completed and rdr.read_state().get(ASKED_AGAIN) == str(day)
 
     def step_done(name):
         completed.append(name)
@@ -629,14 +684,7 @@ def _run_daily(args, day: date, tail) -> int:
                 logger.error("step {} FAILED with exit code {}", step.name, rc)
                 return _fail(day, step.name, rc, tail, final)
         else:
-            cmd = [sys.executable, "-m", step.module] + _ingest_args(step, day)
-            logger.info("step {}: {}", step.name, " ".join(cmd[1:]))
-            try:
-                rc = subprocess.run(cmd, cwd=str(rdr.REPO_ROOT), timeout=timeout).returncode
-            except subprocess.TimeoutExpired:
-                logger.error("step {}: timed out after {}s", step.name, timeout)
-                rc = 124
-            problem = ingest_problem(step, day) if rc == 0 else f"exit code {rc}"
+            rc, problem = _run_ingester(step, day, timeout)
             if step.name == "nsdl_fpi":
                 nsdl_final = final or next_session_begun(day)
             # lost only on the final attempt, or once the next session's day has begun; before that the run fails and can be retried
@@ -646,7 +694,7 @@ def _run_daily(args, day: date, tail) -> int:
                 rows.append((name, "LOST", time.monotonic() - began))
                 continue
             if rc != 0:
-                logger.error("step {} FAILED with exit code {}: {}", step.name, rc, " ".join(cmd[1:]))
+                logger.error("step {} FAILED with exit code {}", step.name, rc)
                 return _fail(day, step.name, rc, tail, final)
         if problem:
             logger.error("step {} FAILED: {}", step.name, problem)
@@ -701,6 +749,7 @@ def _run_daily(args, day: date, tail) -> int:
         losses[str(day)] = lost
     rdr.update_state(lost_sources=dict(sorted(losses.items())[-30:]))          # a weekly run that cannot recover them keeps them
     rec.write(day, "daily", lost, nsdl_final)          # last, and atomically: the forward log's evidence
+    rdr.update_state(**{ASKED_AGAIN: None})
     logger.info("data refresh daily complete for {}: ten ingesters, corporate actions, downstream chain and the history guard passed{}", day,
                 f"; LOST: {', '.join(lost)}" if lost else "")
     return 0
@@ -751,16 +800,22 @@ def main(argv=None) -> int:
     try:
         if not wait_for(lock, args.step_timeout_hours * 3600):
             return _held(lock.holder, day, args.final_attempt)
-        done = rdr.read_state().get("last_complete_day") == str(day) and rec.intact(day)          # done, and its evidence still holds
-        if done and args.final_attempt and late_figure(day):
-            logger.info("data refresh daily: {} is complete, but NSDL's figure of the session before is not on disk: asked again", day)
-            rec.drop_daily_checkpoint()
-        elif done:
+        intact, state = rec.intact(day), rdr.read_state()
+        late = args.final_attempt and late_figure(day)
+        again = intact and (late or state.get(ASKED_AGAIN) == str(day))
+        if state.get("last_complete_day") == str(day) and intact and not again:          # done, and its evidence still holds
             logger.info("data refresh daily: {} is already complete; exiting 0", day)
             return 0
         if rec.read().get("day") == str(day) and not rec.intact(day):          # it was complete, then files changed: every rebuild runs again
             rec.drop_daily_checkpoint()
         try:
+            if again:
+                logger.info("data refresh daily: {} is complete, but NSDL's figure of the session before is late: NSDL is asked again", day)
+                if _ask_nsdl_again(args, day):
+                    return 0
+            elif late:          # an unfinished day: NSDL and what is built from it are not taken from the checkpoint
+                key, cp = {"daily": str(day)}, rdr.state_dir() / rec.DAILY_CHECKPOINT
+                rdr._write_checkpoint(key, [n for n in rdr._read_checkpoint(key, cp) if n not in (NSDL_STEP, "flows")], cp)
             return _run_daily(args, day, tail)
         except KeyboardInterrupt:
             logger.error("data refresh daily interrupted (Ctrl-C)")

@@ -82,9 +82,65 @@ def test_the_final_attempt_of_a_finished_day_asks_again_only_for_a_late_unlisted
     assert world.on(D, "--final-attempt", hour=22) == 0 and asked() == 1          # proven to have none
     listed.clear()
     before = len(world.child)
-    assert world.on(D, "--final-attempt", hour=22) == 0 and asked() == 2 and "flows" in world.child[before:]
+    assert world.on(D, "--final-attempt", hour=22) == 0 and asked() == 2 and world.child[before:] == []          # nothing new: nothing is rebuilt
     assert why() is None and rec.read()["nsdl_final"] is True
     assert world.on(D, "--final-attempt", hour=22) == 0 and asked() == 2          # asked once on the final attempt: no loop
+
+
+@pytest.fixture
+def late(world, monkeypatch):
+    """D is finished; the figure of the session before is on disk only once the NSDL file reads b"new"."""
+    f = lambda: world.dirs[NSDL] / f"{D:%Y-%m}.parquet"          # noqa: E731
+    monkeypatch.setattr(rec, "day_without_figure", lambda *a: None if f().exists() and f().read_bytes() == b"new" else date(2026, 12, 7))
+    monkeypatch.setattr(rec, "no_figure_days", lambda: set())
+    write = world._write_step
+    world.arrives = False
+
+    def step(s, args):
+        write(s, args)
+        if s.name == NSDL and world.arrives:
+            f().write_bytes(b"new")
+    world._write_step = step
+    assert world.on(D) == 0
+    world.calls.clear(), world.child.clear()
+    return world
+
+
+def test_a_late_figure_that_arrives_rebuilds_the_flows_block_and_nothing_else(late):
+    late.arrives, late.fail_step = True, {"data.ingest_sec_list": 1}          # no other source is asked, so it cannot spoil the day
+    assert late.on(D, "--final-attempt", hour=22) == 0
+    assert [c[1] for c in late.calls] == [MODULE] and late.child == ["flows", "history_guard"]
+    assert rec.problem(D) == (None, []) and rec.read()["nsdl_final"] is True
+    assert late.on(D, "--final-attempt", hour=22) == 0 and len(late.calls) == 1
+
+
+def test_a_stop_between_the_fetch_and_the_rebuild_is_found_on_the_next_start(late, monkeypatch):
+    late.arrives = True
+    run = daily._run_daily
+    monkeypatch.setattr(daily, "_run_daily", lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert late.on(D, "--final-attempt", hour=22) == 130 and why() is None and late.child == []          # figure on disk, flows still old
+    monkeypatch.setattr(daily, "_run_daily", run)
+    assert late.on(D) == 0 and late.child == ["flows", "history_guard"] and why() is None
+    asked = len(late.calls)
+    assert late.on(D) == 0 and len(late.calls) == asked
+
+
+def test_a_failed_rebuild_after_a_late_figure_is_taken_up_by_the_retry(late):
+    late.arrives, late.fail_step = True, {"flows": 1}
+    assert late.on(D, "--final-attempt", hour=22) != 0 and why() is not None          # the flows block may be half written
+    late.fail_step = {}
+    assert late.on(D, "--final-attempt", hour=23) == 0 and rec.problem(D) == (None, [])
+    assert "delivery" not in late.child
+
+
+def test_an_outage_on_the_second_ask_is_recorded_and_the_other_loss_kept(world, monkeypatch):
+    monkeypatch.setattr(rec, "day_without_figure", lambda *a: date(2026, 12, 7))
+    monkeypatch.setattr(rec, "no_figure_days", lambda: set())
+    assert world.on(D) == 0
+    rec.write(D, "daily", ["fii_dii"])
+    nsdl_down(world, "exit")
+    assert world.on(D, "--final-attempt", hour=22) == 0
+    assert rec.problem(D) == (None, ["fii_dii", NSDL]) and rdr.read_state()["lost_sources"][str(D)] == ["fii_dii", NSDL]
 
 
 def test_a_day_whose_figure_is_on_disk_is_not_run_again(world, monkeypatch):
