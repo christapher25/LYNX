@@ -810,6 +810,7 @@ def main(argv=None) -> int:
             rec.drop_daily_checkpoint()
         try:
             if again:
+                args.final_attempt = True          # also when a stopped second ask is taken up without the flag: the day had its final attempt
                 logger.info("data refresh daily: {} is complete, but NSDL's figure of the session before is late: NSDL is asked again", day)
                 if _ask_nsdl_again(args, day):
                     return 0
