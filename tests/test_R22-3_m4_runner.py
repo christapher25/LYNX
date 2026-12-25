@@ -26,6 +26,7 @@ from vanta import m4
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_BEFORE_M4 = "e1f1400"                 # main when R22-3 started
 M1_AFTER_R25_1 = "072e524"
+M4_INPUTS_AFTER_AMENDMENT_8 = "19e1336"
 
 
 # ---------------------------------------------------------------------------------------------------------------- seeds and constants
@@ -711,10 +712,11 @@ def test_report_refuses_a_cell_whose_runs_judge_different_weeks(tree):
 # ---------------------------------------------------------------------------------------------------------------- M3 untouched
 def test_m3_and_shared_files_are_unchanged():
     files = ["scripts/run_m3.py", "vanta/m3.py", "scripts/run_baselines.py", "vanta/baselines.py", "vanta/m2.py",
-             "scripts/run_m1.py", "scripts/run_m1b.py", "scripts/run_m2.py", "vanta/labels.py", "scripts/run_paper_log.py",
-             "scripts/m4_inputs.py"]
+             "scripts/run_m1.py", "scripts/run_m1b.py", "scripts/run_m2.py", "vanta/labels.py", "scripts/run_paper_log.py"]
     # vanta/m1.py changed in the approved R25-1 (01322e6, 072e524): it is pinned to its content after 072e524, so a further change still fails
-    for base, paths in ((MAIN_BEFORE_M4, files), (M1_AFTER_R25_1, ["vanta/m1.py"])):
+    # scripts/m4_inputs.py likewise: forward amendment 8 (owner, 2026-12-25) added the argument may_be_empty, which no M4 or P3 call passes
+    for base, paths in ((MAIN_BEFORE_M4, files), (M1_AFTER_R25_1, ["vanta/m1.py"]),
+                        (M4_INPUTS_AFTER_AMENDMENT_8, ["scripts/m4_inputs.py"])):
         try:
             r = subprocess.run(["git", "diff", "--quiet", base, "--", *paths], cwd=ROOT, capture_output=True)
         except FileNotFoundError:
