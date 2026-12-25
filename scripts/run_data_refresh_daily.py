@@ -62,7 +62,8 @@ PASS_STATUS = {"ok"}
 FAIL_PREFIX = "ingest:"
 READERS = ("decide", "calibrate", "mature", "mature-calibration", "recheck")          # forward-log commands: they read under the lock
 READER_WAIT_SECONDS = 3600
-LOSABLE = ("fii_dii",)          # owner, 2026-12-23: only a lost FII/DII capture may pass (M4 accepts a missing value)
+# owner, 2026-12-23: a lost FII/DII capture may pass (M4 accepts a missing value); owner, 2026-12-25 (forward amendment 9): NSDL too
+LOSABLE = ("fii_dii", "nsdl_fpi")
 _sleep = time.sleep
 
 
@@ -354,6 +355,25 @@ def next_session_begun(day: date) -> bool:
     return bool(len(later)) and _now().date() >= later[0].date()
 
 
+def final_attempt_passed(day: date) -> bool:
+    """True from the time of `day`'s final attempt (22:30 IST) on: a weekly run that asks NSDL later than that may record it as lost."""
+    hour, minute = map(int, RETRY_TIME.split(":"))
+    return _now() >= datetime(day.year, day.month, day.day, hour, minute, tzinfo=rdr.IST)
+
+
+def late_figure(day: date) -> bool:
+    """Forward amendment 9: is the NSDL figure `day`'s inputs need missing on disk, not proven to be absent, and never asked for on a final
+    attempt? The final attempt of a finished day then runs again, so that a late figure is fetched before a decision goes without it."""
+    if rec.read().get("nsdl_final"):
+        return False
+    try:
+        missing = rec.day_without_figure(day, rdr._sessions_on_disk(day), rdr.DATA_DIRS["nsdl_fpi"])
+        return missing is not None and str(missing) not in rec.no_figure_days()
+    except Exception as exc:                                       # noqa: BLE001 - the finished day stands
+        logger.warning("NSDL's figure for {} could not be checked: {}", day, type(exc).__name__)
+        return False
+
+
 def day_problems(day: date) -> tuple[list[str], dict]:
     """(sources recorded as lost, {source: problem} that forbid evidence) for `day`, from the checks the daily run applies to each step.
     For a run that did not ingest day by day (the weekly one)."""
@@ -367,7 +387,7 @@ def day_problems(day: date) -> tuple[list[str], dict]:
             problem = ingest_problem(step, day)
         if not problem:
             continue
-        if step.name in LOSABLE and (step.name in known or next_session_begun(day)):
+        if step.name in LOSABLE and (step.name in known or next_session_begun(day) or (step.name == "nsdl_fpi" and final_attempt_passed(day))):
             lost.append(step.name)
         else:
             blocked[step.name] = problem
@@ -391,7 +411,7 @@ def ingest_problem(step: rdr.Step, day: date) -> str | None:
     """Why the step's result for D is not acceptable, or None. A missing file is a failure even when the ingester exited 0 and recorded
     `empty` or `holiday`: the source has not published it yet."""
     if step.monthly:                                                  # the lag rule: NSDL trails; failed months only
-        bad = rdr.failed_records(rdr.MANIFEST_DIR / f"{step.name}.jsonl", day.replace(day=1), day)
+        bad = rdr.failed_records(rdr.MANIFEST_DIR / f"{step.name}.jsonl", month_before(day), day)
         rdr._check_nsdl_lag(rdr.nsdl_newest_day(), day)
         return f"the manifest records failed for {sorted(bad)}: {list(bad.values())[:1]}" if bad else None
     status = None
@@ -539,11 +559,16 @@ def _parse(argv):
     return p.parse_args(argv)
 
 
+def month_before(day: date) -> date:
+    """The first day of the month before `day`'s month."""
+    return (day.replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
 def _ingest_args(step: rdr.Step, day: date) -> list[str]:
     if not step.takes_range:
         return []
-    if step.monthly:
-        return ["--start", day.replace(day=1).isoformat(), "--refresh-months", "1", "--refetch-start-month"]
+    if step.monthly:          # with the month before: its last figure is published after its own last run (needed on a month's first session)
+        return ["--start", month_before(day).isoformat(), "--refresh-months", "1", "--refetch-start-month"]
     return ["--start", day.isoformat(), "--end", day.isoformat()]
 
 
@@ -584,6 +609,7 @@ def _run_daily(args, day: date, tail) -> int:
     t0 = time.monotonic()
 
     lost: list = []
+    nsdl_final = False          # was NSDL asked on the final attempt, or once the next session's day had begun?
 
     def step_done(name):
         completed.append(name)
@@ -611,6 +637,8 @@ def _run_daily(args, day: date, tail) -> int:
                 logger.error("step {}: timed out after {}s", step.name, timeout)
                 rc = 124
             problem = ingest_problem(step, day) if rc == 0 else f"exit code {rc}"
+            if step.name == "nsdl_fpi":
+                nsdl_final = final or next_session_begun(day)
             # lost only on the final attempt, or once the next session's day has begun; before that the run fails and can be retried
             if problem and step.name in LOSABLE and (final or next_session_begun(day)):
                 logger.warning("LOST SOURCE {} for {}: {}; the run goes on without it and records the loss", step.name, day, problem)
@@ -672,7 +700,7 @@ def _run_daily(args, day: date, tail) -> int:
     if lost:
         losses[str(day)] = lost
     rdr.update_state(lost_sources=dict(sorted(losses.items())[-30:]))          # a weekly run that cannot recover them keeps them
-    rec.write(day, "daily", lost)          # last, and atomically: the forward log's evidence
+    rec.write(day, "daily", lost, nsdl_final)          # last, and atomically: the forward log's evidence
     logger.info("data refresh daily complete for {}: ten ingesters, corporate actions, downstream chain and the history guard passed{}", day,
                 f"; LOST: {', '.join(lost)}" if lost else "")
     return 0
@@ -723,7 +751,11 @@ def main(argv=None) -> int:
     try:
         if not wait_for(lock, args.step_timeout_hours * 3600):
             return _held(lock.holder, day, args.final_attempt)
-        if rdr.read_state().get("last_complete_day") == str(day) and rec.intact(day):          # done, and its evidence still holds
+        done = rdr.read_state().get("last_complete_day") == str(day) and rec.intact(day)          # done, and its evidence still holds
+        if done and args.final_attempt and late_figure(day):
+            logger.info("data refresh daily: {} is complete, but NSDL's figure of the session before is not on disk: asked again", day)
+            rec.drop_daily_checkpoint()
+        elif done:
             logger.info("data refresh daily: {} is already complete; exiting 0", day)
             return 0
         if rec.read().get("day") == str(day) and not rec.intact(day):          # it was complete, then files changed: every rebuild runs again

@@ -652,6 +652,16 @@ def _parse(argv):
 
 
 # ------------------------------------------------------------------------------------------ run
+def _may_lose(args, step: Step) -> bool:
+    """Forward amendment 9: a full weekly run goes on without NSDL only if it asks after the time of the newest session's final attempt. Before
+    that, and for every other source, the run fails as before."""
+    from scripts import run_data_refresh_daily as daily
+    day = newest_on_disk(DATA_DIRS["bhavcopy"])
+    if step.name != "nsdl_fpi" or not args.downstream or args.only is not None or day is None:
+        return False
+    return daily.final_attempt_passed(day)
+
+
 def _run(args) -> int:
     today = _today()
     if args.start is not None:
@@ -664,6 +674,7 @@ def _run(args) -> int:
     t0 = time.monotonic()
     rows: list[tuple[str, str, float]] = []
     excusals: list[str] = []
+    args.lost, args.nsdl_final = [], False
     steps = [s for s in STEPS if args.only in (None, s.name)]
     for step in steps:
         _heartbeat()
@@ -683,17 +694,26 @@ def _run(args) -> int:
                     logger.info("step {}: chunks on disk end {}; starting at {} instead of {} (the ingester refuses a partly "
                                 "overlapping range)", step.name, newest_end, eff_start, start)
                     step_range_args = ["--start", eff_start.isoformat()]
+        problem = None          # why a source that may be lost is lost
+        if step.name == "nsdl_fpi":
+            args.nsdl_final = _may_lose(args, step)
         for cmd in ([] if step_range_args is None else _commands(step, step_range_args)):
             logger.info("step {}: {}", step.name, " ".join(cmd[1:]))
             try:
                 rc = subprocess.run(cmd, cwd=str(REPO_ROOT), timeout=timeout).returncode
             except subprocess.TimeoutExpired:
+                if _may_lose(args, step):
+                    problem = f"timed out after {timeout}s"
+                    break
                 logger.error("step {} FAILED: timed out after {}s: {}", step.name, timeout, " ".join(cmd[1:]))
                 return 124
             if rc != 0:
+                if _may_lose(args, step):
+                    problem = f"exit code {rc}"
+                    break
                 logger.error("step {} FAILED with exit code {}: {}", step.name, rc, " ".join(cmd[1:]))
                 return rc
-        if step.has_manifest:
+        if step.has_manifest and problem is None:
             failed = failed_records(MANIFEST_DIR / f"{step.name}.jsonl", check_start, today)
             # pending = not yet published: the key STARTS today or later. A range that starts earlier covers days that should exist.
             # A month key is never pending: a failed month fetch is a failure.
@@ -719,18 +739,26 @@ def _run(args) -> int:
                                 step.name, k, covering)
             excused = stale_excused + overlap_excused
             bad = [k for k in failed if k not in excused]
-            if bad:
+            if bad and _may_lose(args, step):
+                problem = f"the manifest records failed for {bad[:20]}"
+            elif bad:
                 logger.error("step {} FAILED: the manifest records `failed` for {} date(s) in {}..{} despite exit 0: {}",
                              step.name, len(bad), start, today, bad[:20])
                 _currency(step)
                 return 1
+        if problem is not None:
+            logger.warning("LOST SOURCE {}: {}; the run goes on with the files on disk and records the loss", step.name, problem)
+            args.lost.append(step.name)
+            _currency(step)
+            rows.append((step.name, "LOST", time.monotonic() - began))
+            continue
         _currency(step)
         if step.name == "fii_dii":
             _check_fii_dii(today)
         if step.name == "nsdl_fpi":
             _check_nsdl_lag(nsdl_newest_day(), today)
         rows.append((step.name, "ok", time.monotonic() - began))
-    logger.info("data refresh complete: {} step(s), no failed dates", len(steps))
+    logger.info("data refresh complete: {} step(s), {}", len(steps), f"LOST: {', '.join(args.lost)}" if args.lost else "no failed dates")
     for line in excusals:
         logger.info("excused record: {}", line)
     if args.downstream:
@@ -752,7 +780,7 @@ def print_refusals() -> None:
         logger.warning("REFUSED corporate actions: unknown, the list could not be read ({})", type(exc).__name__)
 
 
-def _record_weekly(skipped=()) -> None:
+def _record_weekly(skipped=(), lost_in_run=(), nsdl_final=False) -> None:
     """A full weekly run is evidence for the newest session on disk only if no session is missing and EVERY source passes the daily run's
     check for that day (only a lost one may fail, and is written as lost). Otherwise: no record, and a notice naming what is wrong."""
     from scripts import refresh_record as rec
@@ -767,7 +795,7 @@ def _record_weekly(skipped=()) -> None:
     except Exception as exc:                                       # noqa: BLE001 - a check that cannot run is no evidence
         lost, why = [], f"the sources could not be checked ({type(exc).__name__})"
     if not why:
-        rec.write(day, "weekly", lost)
+        rec.write(day, "weekly", list(dict.fromkeys([*lost, *lost_in_run])), nsdl_final=nsdl_final)
         return
     logger.warning("no refresh record written: {}", why)
     daily.write_notice(day or _today(), "weekly record", 1, [f"the weekly run gives no refresh record: {why}"], True, daily._now())
@@ -818,7 +846,7 @@ def main(argv=None) -> int:
                 if rc == 0:
                     daily.resolve_notice(_today(), daily._now())
                     if args.downstream and args.only is None:
-                        _record_weekly(getattr(args, "skipped", ()))
+                        _record_weekly(getattr(args, "skipped", ()), getattr(args, "lost", ()), getattr(args, "nsdl_final", False))
             except (OSError, UnicodeError) as e:
                 logger.warning("could not write the refresh state, notice or record: {}: {}", type(e).__name__, e)
                 if rc == 0:               # a good run that could not close: without this nobody hears of it
