@@ -1,0 +1,11 @@
+# Forward amendment 8: sessions for which NSDL published no foreign-investor (FPI) figure, proven from NSDL's own page.
+# If the session AFTER such a day is a decision date or a calibration week, the three FII inputs may be missing there, as in M4's history.
+# Only the owner adds a line, one per day:
+#
+#   YYYY-MM-DD reason
+#
+# The date is the day WITHOUT a figure. The line counts only once it is committed. Never list a day on a guess.
+# A coming day is listed beforehand only if the custodians have announced the holiday.
+2026-02-19 no figure on NSDL's page, later days are there (audit of 8 December 2026)
+2026-03-19 no figure on NSDL's page, later days are there (audit of 8 December 2026)
+2026-04-01 no figure on NSDL's page, later days are there (audit of 8 December 2026)

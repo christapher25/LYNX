@@ -1864,6 +1864,20 @@
       "args": ["decide", "--inputs", "data/processed/prism/inputs/full_v1", "--out-root", "data/processed/prism/head", "--i-am-lead"],
       "max_hours": 1,
       "log_dir": "logs/jobs"
+    },
+    "forward_log_rehearsal_2": {
+      "description": "Second rehearsal of the forward log, on the code with amendments 6, 8 and 9: calibration weeks 2 Jan to 20 Feb 2026 and decided weeks 20 Mar, 27 Mar, 2 Apr and 10 Apr 2026. 20 Feb, 20 Mar and 2 Apr follow a day without an NSDL figure; 3 Apr is a holiday. Writes only into a new rehearsal folder, never the real log. Needs a finished refresh on record. Not during 08:50-11:30 Central or any refresh. At least 3 GB free RAM, checked by hand.",
+      "module": "scripts.rehearse_forward_log",
+      "args": ["--weeks", "4", "--window-start", "2026-03-16", "--window-end", "2026-04-17", "--calibration-from", "2026-01-02", "--calibration-to", "2026-02-20"],
+      "max_hours": 4,
+      "log_dir": "logs/jobs"
+    },
+    "data_refresh_daily_20261224_final": {
+      "description": "ONE RUN ONLY, after amendment 9 is merged: the daily refresh of 24 Dec 2026 again, as its final attempt, so that a finished refresh with a passed guard is on record even if NSDL is still down (NSDL is then recorded as a lost source). NSDL is asked first. Not needed if NSDL answers and data_refresh_daily_20261224 passes.",
+      "module": "scripts.run_data_refresh_daily",
+      "args": ["--date", "2026-12-24", "--final-attempt"],
+      "max_hours": 2,
+      "log_dir": "logs/jobs"
     }
   }
 }
