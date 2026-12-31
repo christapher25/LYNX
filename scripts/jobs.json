@@ -1137,6 +1137,13 @@
       "max_hours": 1,
       "log_dir": "logs/jobs"
     },
+    "forward_go_live": {
+      "description": "Forward log: record the go-live date 2027-01-01, once, never backdated. Runs only after the owner's go. Straight afterwards: forward_write_head, then the owner commits docs/vanta/forward_log_head.txt.",
+      "module": "scripts.run_forward_log",
+      "args": ["go-live", "--date", "2027-01-01"],
+      "max_hours": 1,
+      "log_dir": "logs/jobs"
+    },
     "history_guard_snapshot_amendment6": {
       "description": "ONE RUN ONLY, 24 Dec 2026, amendment 6: new history-guard baseline, cutoff 2026-09-29, after the circuit rebuild and only if the comparison shows no change beyond the approved one. The old snapshot is moved aside first and kept. No --force: refuses to overwrite. Read-only on data.",
       "module": "scripts.history_guard",
